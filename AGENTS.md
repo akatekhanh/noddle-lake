@@ -13,15 +13,22 @@ update `CLAUDE.md` and mirror it here.
    from private or company repositories.
 2. **Decisions before code.** New languages, frameworks, services or major
    dependencies are recorded as ADRs in `contracts/architecture.yaml` first.
-3. **Don't commit during implementation.** Leave changes in the working tree
+   While an ADR is `open`, the files in its `affects` list must not exist.
+3. **Contracts are the source of truth.** `contracts/*.yaml` win over any
+   prose. If one looks wrong, report it; never edit it to fit your code.
+4. **Don't commit during implementation.** Leave changes in the working tree
    for the user to review.
-4. **Back up before touching a database**, and confirm destructive operations
+5. **Back up before touching a database**, and confirm destructive operations
    with the user.
-5. **English** for code, comments, docs and commit messages.
+6. **English** for code, comments, docs and commit messages.
 
 ## Where context lives
 
 - `CLAUDE.md` — index and working agreement (always read).
-- `docs/claude/*.md` — topical briefs (read when relevant).
-- `docs/claude/journal.md` — incident stories behind the rules.
-- `contracts/architecture.yaml` — principles, ADRs, open decisions.
+- `contracts/business-spec.yaml` — domain: actors, privileges, job lifecycle, AC.
+- `contracts/openapi.yaml` — API surface.
+- `contracts/architecture.yaml` — principles, components and placement per
+  deployment mode, data paths, risks, ADRs, rollout.
+- `tests/test_spec.py` — guards that keep the contracts consistent.
+- `docs/claude/conventions.md`, `docs/claude/journal.md` — conventions and
+  incident stories.

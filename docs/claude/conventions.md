@@ -6,12 +6,16 @@ are added here once the matching ADR is accepted.
 
 ## Repository layout
 
-- Top-level folders are created with the first code and listed in
-  `architecture.md` → "Where code goes". Don't add a top-level folder without
-  updating that section.
-- `docs/` holds only `docs/claude/` (briefs and the journal). Long-form plans
-  and specs live in the PR or commit that ships them, not in `docs/`.
-- `contracts/` holds machine-checkable facts only.
+- Every file or folder has one owner row in
+  `contracts/architecture.yaml#ownership`. Don't add a top-level folder
+  without one.
+- `contracts/` holds the design as data (business-spec, openapi,
+  architecture, JSON Schemas). No prose twin of a contract anywhere.
+- `tests/test_spec.py` guards the contracts.
+- `assets/diagrams/` holds generated diagrams (`.svg` plus the editable
+  `.excalidraw`); regenerate them, don't hand-edit them.
+- `docs/` holds only `docs/claude/` (conventions and the journal). Long-form
+  plans and specs live in the PR or commit that ships them.
 - `.local/` is gitignored: scratch notes, backups, private references.
 
 ## Commits and branches
