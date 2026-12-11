@@ -18,6 +18,11 @@ are added here once the matching ADR is accepted.
   plans and specs live in the PR or commit that ships them.
 - `.local/` is gitignored: scratch notes, backups, private references.
 
+## Backend code structure (Rust)
+
+Lives in `contracts/architecture.yaml#code_structure` (ports and adapters,
+P-LAYER-01, guarded). Read it before adding a module.
+
 ## Commits and branches
 
 - Conventional commit subjects: `feat(scope): …`, `fix(scope): …`,
@@ -35,6 +40,8 @@ Framework-independent rules for the web UI.
 - **One UI kit, compact style.** Every page is built from the shared
   components (page header, card, stat tile, status pill, toolbar, empty state,
   slide-over, button, input) and the shared color tokens. No one-off styling.
+- **Colors** live in `contracts/architecture.yaml#ui` (monochrome, Noddle
+  icon palette, P-UI-01, guarded). Never add a color outside `ui.palette`.
 - **Dense metadata tables.** When a table has many sparse flags:
   - Render boolean flags as small chips under the name, only when true.
   - Make the long-text column the only flexible column: it wraps and is

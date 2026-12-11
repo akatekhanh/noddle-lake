@@ -1,0 +1,121 @@
+// Data-plane agent <-> control plane (architecture.yaml#components.data_plane_agent).
+// The agent dials OUT on 443 over mutual TLS (P-AGENT-01, P-BOUNDARY-01); the control
+// plane never connects in. One long-lived bidirectional stream per agent.
+// Job lifecycle follows business-spec.yaml#state_machine.
+syntax = "proto3";
+
+package noddle.lake.agent.v1;
+
+service AgentControl {
+  // The agent opens the stream and sends Hello first. The control plane answers with
+  // Welcome, then pushes JobOffer / CancelJob; the agent sends claims, progress and
+  // results. The stream ending releases nothing by itself: leases expire on their own.
+  rpc Connect(stream AgentMessage) returns (stream ControlMessage);
+}
+
+message AgentMessage {
+  oneof body {
+    Hello hello = 1;
+    Heartbeat heartbeat = 2;
+    ClaimJob claim = 3;
+    JobProgress progress = 4;
+    CompleteJob complete = 5;
+    FailJob fail = 6;
+  }
+}
+
+message ControlMessage {
+  oneof body {
+    Welcome welcome = 1;
+    JobOffer offer = 2;
+    ClaimResult claim_result = 3;
+    CancelJob cancel = 4;
+    LeaseRenewed lease_renewed = 5;
+  }
+}
+
+// The agent's identity comes from its client certificate, not from this message.
+message Hello {
+  string agent_version = 1;
+  repeated string capabilities = 2; // e.g. "duckdb", "serve_copy"
+  uint32 free_slots = 3;
+}
+
+message Welcome {
+  string agent_id = 1;
+  uint32 heartbeat_seconds = 2;
+  uint32 lease_seconds = 3;
+}
+
+// Sent every heartbeat_seconds; renews the leases of every job listed.
+message Heartbeat {
+  repeated string running_job_ids = 1;
+  uint32 free_slots = 2;
+}
+
+message LeaseRenewed {
+  repeated string job_ids = 1;
+  int64 lease_expires_at_unix_ms = 2;
+}
+
+// A pending job the agent may claim. Offers are hints; only ClaimResult.granted counts.
+message JobOffer {
+  string job_id = 1;
+  string kind = 2; // "sql" or "serve_copy"
+}
+
+// pending -> running (business-spec action claim_job). At most one agent wins (AC-JOB-01).
+message ClaimJob {
+  string job_id = 1;
+}
+
+message ClaimResult {
+  string job_id = 1;
+  bool granted = 2;
+  uint32 attempt = 3;
+  int64 lease_expires_at_unix_ms = 4;
+  JobSpec spec = 5; // set only when granted
+}
+
+message JobSpec {
+  string kind = 1;
+  string run_as = 2;          // principal the job acts for; every table check uses it
+  string workspace_id = 3;
+  string catalog = 4;
+  string sql = 5;             // kind "sql"
+  ServeCopy serve_copy = 6;   // kind "serve_copy"
+  // Short-lived token the worker presents to the catalog as the run-as principal
+  // (internal caller, business-spec identity.rules). Never logged.
+  string catalog_token = 7;
+}
+
+// Copy one lake table into the serving engine at a pinned Iceberg snapshot (ADR-007).
+message ServeCopy {
+  string mart_id = 1;
+  string source_table = 2;    // catalog.schema.table
+  int64 snapshot_id = 3;
+  string target_table = 4;    // serving-engine table name
+}
+
+message JobProgress {
+  string job_id = 1;
+  string message = 2;
+  double fraction = 3;        // 0..1, or negative when unknown
+}
+
+// running -> succeeded
+message CompleteJob {
+  string job_id = 1;
+  string result_json = 2;     // small summary only; never table data (P-BOUNDARY-01)
+}
+
+// running -> failed (or pending again while attempts remain)
+message FailJob {
+  string job_id = 1;
+  string error = 2;           // no row values (M2 stays in the data plane)
+  bool retryable = 3;
+}
+
+message CancelJob {
+  string job_id = 1;
+}

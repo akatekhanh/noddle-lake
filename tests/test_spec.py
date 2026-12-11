@@ -8,6 +8,7 @@ Run: uv run --with pytest --with pyyaml --with jsonschema pytest tests/test_spec
 """
 import json
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -127,7 +128,10 @@ def test_acceptance_criteria_are_covered(spec):
     declared = {ac["id"] for ac in spec["acceptance_criteria"]}
     required = {ac["id"] for ac in spec["acceptance_criteria"] if ac.get("status") != "planned"}
     covered = set()
-    for path in (REPO / "tests").rglob("*.py"):
+    # Python guards here, and Rust tests (a `// covers("AC-...")` line above the test fn).
+    sources = list((REPO / "tests").rglob("*.py")) + [
+        p for p in (REPO / "crates").rglob("*.rs") if "target" not in p.parts]
+    for path in sources:
         covered |= set(re.findall(r'covers\(\s*["\'](AC-[A-Z0-9]+-\d+)["\']\s*\)',
                                   path.read_text(encoding="utf-8", errors="replace")))
     assert not required - covered, f"acceptance criteria with no test: {sorted(required - covered)}"
@@ -172,7 +176,8 @@ AUTHZ = re.compile(r"^(?:(check|filter) (\w+) ([A-Z][A-Z_ ]*?)(?: when external)
 def test_every_operation_declares_authz(spec, contract):
     """P-AUTHZ-02: every operation, live or planned, names a check that exists in the
     business-spec (a privilege on a type it applies to, or a workspace-object ACL level)."""
-    levels = {o["type"]: set(o["levels"]) for o in spec.get("workspace_objects", [])}
+    levels = {o["type"]: set(o["levels"])
+              for o in spec.get("workspace_objects", []) + spec.get("admin_scopes", [])}
     grants = {p["name"]: set(p["applies_to"]) for p in spec["privileges"]}
     for section in ("paths", "x-planned-operations"):
         for path, ops in (contract.get(section) or {}).items():
@@ -234,3 +239,48 @@ def test_diagrams_exist(architecture):
     for path in architecture["runtime"]["diagrams"]:
         assert (REPO / path).exists(), f"diagram missing: {path}"
         assert (REPO / path).with_suffix(".excalidraw").exists(), f"editable source missing for {path}"
+
+
+def test_crates_follow_the_layer_rule(architecture):
+    """P-LAYER-01: pure layers never import adapters or framework crates."""
+    rule = architecture["code_structure"]
+    for crate in sorted((REPO / "crates").glob("*/")):
+        for layer in rule["pure_layers"]:
+            for path in sorted((crate / layer).rglob("*.rs")):
+                text = path.read_text(encoding="utf-8")
+                code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("//"))
+                hits = [name for name in rule["forbidden_in_pure_layers"] if re.search(rf"\b{re.escape(name)}\b", code)]
+                assert not hits, f"{path.relative_to(REPO)} imports {hits} (P-LAYER-01)"
+
+
+HEX = re.compile(r"#[0-9A-Fa-f]{6}\b|#[0-9A-Fa-f]{3}\b")
+
+
+def test_web_uses_only_palette_colors(architecture):
+    """P-UI-01: once the web app exists, every hex color in it is a palette token."""
+    ui = architecture["ui"]
+    assert set(ui["roles"]["neutral"] + ui["roles"]["accent"] + ui["roles"]["error"]) == set(ui["palette"])
+    allowed = {v.lower() for v in ui["palette"].values()}
+    files = [p for root in ui["web_roots"] if (REPO / root).exists() for p in sorted((REPO / root).rglob("*"))]
+    for path in files:
+        if path.suffix not in {".css", ".scss", ".ts", ".tsx", ".svg", ".html"} or "node_modules" in path.parts:
+            continue
+        for color in HEX.findall(path.read_text(encoding="utf-8", errors="replace")):
+            assert color.lower() in allowed, f"{path.relative_to(REPO)}: {color} is not in ui.palette (P-UI-01)"
+
+
+def test_docs_reference_pages_are_generated(architecture):
+    """P-DOCS-01: generated reference pages come from real contracts, are gitignored,
+    and are never committed by hand."""
+    site = architecture["docs_site"]
+    for g in site["generated"]:
+        source = g["from"].split("#")[0]
+        assert (REPO / source).exists(), f"{g['page']}: source {source} missing"
+    if not (REPO / site["root"]).exists():
+        return
+    assert (REPO / site["generator"]).exists(), f"generator missing: {site['generator']}"
+    gitignore = (REPO / ".gitignore").read_text(encoding="utf-8")
+    assert site["generated_dir"] in gitignore, f"{site['generated_dir']} must be gitignored"
+    tracked = subprocess.run(["git", "ls-files", site["generated_dir"]], cwd=REPO,
+                             capture_output=True, text=True, check=True).stdout.strip()
+    assert not tracked, f"generated reference pages are committed: {tracked.splitlines()[:3]}"

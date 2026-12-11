@@ -1,0 +1,73 @@
+# Local development stack for phase 1 (ADR-017 default: compose for local dev only).
+# Usage: cp .env.example .env && docker compose -f dev/compose.yaml --env-file .env up -d
+name: noddle-lake
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: lake
+      POSTGRES_PASSWORD: ${LAKE_PG_PASSWORD:?set in .env}
+      POSTGRES_DB: metastore
+    ports: ["127.0.0.1:${LAKE_PG_PORT:-5442}:5432"]
+    volumes:
+      - pg:/var/lib/postgresql/data
+      - ./postgres-init.sql:/docker-entrypoint-initdb.d/10-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lake -d metastore"]
+      interval: 2s
+      retries: 30
+
+  openfga-migrate:
+    image: openfga/openfga:v1.23.1
+    command: migrate
+    environment:
+      OPENFGA_DATASTORE_ENGINE: postgres
+      OPENFGA_DATASTORE_URI: postgres://lake:${LAKE_PG_PASSWORD}@postgres:5432/openfga?sslmode=disable
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  openfga:
+    image: openfga/openfga:v1.23.1
+    command: run
+    environment:
+      OPENFGA_DATASTORE_ENGINE: postgres
+      OPENFGA_DATASTORE_URI: postgres://lake:${LAKE_PG_PASSWORD}@postgres:5432/openfga?sslmode=disable
+      OPENFGA_PLAYGROUND_ENABLED: "false"
+    ports:
+      - "127.0.0.1:${OPENFGA_HTTP_PORT:-8090}:8080"
+      - "127.0.0.1:${OPENFGA_GRPC_PORT:-8091}:8081"
+    depends_on:
+      openfga-migrate: { condition: service_completed_successfully }
+
+  rustfs:
+    image: rustfs/rustfs:1.0.7
+    environment:
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: 0.0.0.0:9000
+      RUSTFS_CONSOLE_ADDRESS: 0.0.0.0:9001
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:?set in .env}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:?set in .env}
+    ports:
+      - "127.0.0.1:${RUSTFS_PORT:-9100}:9000"
+      - "127.0.0.1:${RUSTFS_CONSOLE_PORT:-9101}:9001"
+    volumes:
+      - rustfs:/data
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:26.8
+    environment:
+      CLICKHOUSE_USER: lake_admin
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?set in .env}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+    ports:
+      - "127.0.0.1:${CLICKHOUSE_HTTP_PORT:-8123}:8123"
+    ulimits:
+      nofile: { soft: 262144, hard: 262144 }
+    volumes:
+      - clickhouse:/var/lib/clickhouse
+
+volumes:
+  pg:
+  rustfs:
+  clickhouse:

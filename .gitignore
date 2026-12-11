@@ -26,3 +26,7 @@ __pycache__/
 # Claude Code local state
 .claude/settings.local.json
 .claude/worktrees/
+
+# Docs site (generated reference pages, P-DOCS-01)
+site/src/content/docs/reference/generated/
+site/.astro/

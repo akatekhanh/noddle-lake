@@ -175,8 +175,10 @@ privileges:
       schema's tables (Iceberg REST vended credentials,
       temporary-table-credentials), when the metastore allows external
       access. Explicit only - never implied by ownership or ALL PRIVILEGES;
-      only the catalog owner may grant it. Not needed by platform job workers.
+      only the catalog owner may grant it (granted_by). Not needed by platform
+      job workers.
       A Databricks privilege that OSS UC v0.8.0 lacks (our extension).
+    granted_by: catalog_owner
   - name: EXTERNAL USE LOCATION
     applies_to: [external_location]
     note: >-
@@ -213,6 +215,18 @@ workspace_objects:
       - Any workspace member may create a job and becomes its IS_OWNER.
       - Only IS_OWNER may transfer ownership or change the run-as principal.
       - A job runs as its run-as principal; table access during the run is checked as that principal, not as the caller.
+
+admin_scopes:
+  # Roles that are not grants on a securable. Same ladder rule as workspace_objects.
+  - type: account
+    levels: [ACCOUNT_ADMIN]
+    notes:
+      - Creates workspaces, manages groups and workspace assignments; no data access.
+  - type: workspace
+    levels: [MEMBER, WORKSPACE_ADMIN]
+    notes:
+      - A principal acts only in workspaces it is a MEMBER of; the calling workspace travels in the token.
+      - WORKSPACE_ADMIN manages members and every job in the workspace; no data access.
 
 workspace_binding:
   isolation_modes: [open, isolated]
@@ -306,6 +320,14 @@ errors:
     when: A privilege is granted on a securable type it does not apply to.
     message: "INVALID_PARAMETER_VALUE"
     fe_behaviour: inline
+  - http: 401
+    when: The request has no valid platform token.
+    message: "UNAUTHENTICATED"
+    fe_behaviour: redirect_to_login
+  - http: 500
+    when: An unexpected server error; details go to the log, never to the caller.
+    message: "INTERNAL_ERROR"
+    fe_behaviour: toast
 
 copy:
   permission_denied_select: "PERMISSION_DENIED: you do not have SELECT on this table."
@@ -317,19 +339,15 @@ acceptance_criteria:
   - id: AC-PERM-01
     text: SELECT on a table is effective only with USE SCHEMA on its schema and USE CATALOG on its catalog.
     ref: privileges
-    status: planned
   - id: AC-PERM-02
     text: A SELECT grant on a catalog applies to tables created in it after the grant.
     ref: privileges
-    status: planned
   - id: AC-PERM-03
     text: A catalog owner with no grants can manage a child table but cannot read its data.
     ref: ownership_rules
-    status: planned
   - id: AC-PERM-04
     text: ALL PRIVILEGES never confers MANAGE.
     ref: privileges
-    status: planned
   - id: AC-PERM-05
     text: BROWSE on a catalog lists its tables' metadata but denies reading their data.
     ref: privileges
@@ -341,15 +359,12 @@ acceptance_criteria:
   - id: AC-PERM-07
     text: After a revoke returns, the revoked principal's next request is denied.
     ref: flows.grant
-    status: planned
   - id: AC-LIST-01
     text: Paging through a list returns every object the caller may see and nothing else, even when a page is empty.
     ref: flows.read_table
-    status: planned
   - id: AC-CRED-01
     text: Issued storage credentials grant access to the table's location only and expire within one hour.
     ref: flows.read_table
-    status: planned
   - id: AC-CRED-02
     text: A table with a row filter or column mask is never readable through credentials issued to an external engine.
     ref: flows.read_table
@@ -361,7 +376,6 @@ acceptance_criteria:
   - id: AC-PERM-08
     text: An external engine gets no credentials for a table without EXTERNAL USE SCHEMA on its schema, even when the caller owns the table or holds ALL PRIVILEGES.
     ref: privileges
-    status: planned
   - id: AC-PERM-09
     text: Adding a principal to a group in a token claim changes nothing; removing them from the group in the directory revokes the group's grants on the next request.
     ref: identity
@@ -369,6 +383,21 @@ acceptance_criteria:
   - id: AC-JOB-02
     text: A principal with CAN_VIEW on a job can read its status but cannot cancel it; CAN_MANAGE_RUN can.
     ref: workspace_objects
+  - id: AC-JOB-03
+    text: A running job whose agent stops renewing its lease returns to pending with its attempt count kept, and another agent can claim it.
+    ref: state_machine.invariants
+    status: planned
+  - id: AC-SERVE-01
+    text: A dashboard query returns rows only from tables the caller may SELECT, and no serving-engine credential ever reaches the browser.
+    ref: flows.read_table
+    status: planned
+  - id: AC-SERVE-02
+    text: A served mart equals the lake table at the snapshot it was copied from; a later lake commit changes the mart only after the next refresh.
+    ref: capabilities
+    status: planned
+  - id: AC-WS-01
+    text: A principal who is not a MEMBER of a workspace gets PERMISSION_DENIED for every call made in that workspace, whatever its grants.
+    ref: admin_scopes
     status: planned
   - id: AC-JOB-01
     text: Two agents claiming the same pending job never both succeed.

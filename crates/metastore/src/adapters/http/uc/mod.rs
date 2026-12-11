@@ -1,0 +1,148 @@
+//! UC surface: metastore, catalogs, schemas, tables.
+
+pub mod dto;
+pub mod grants;
+
+use axum::Json;
+use axum::extract::{Path, Query, State};
+
+use super::AppState;
+use super::auth::Caller;
+use super::error::UcError;
+use crate::application::AppError;
+use crate::application::catalogs::{CreateCatalog, CreateSchema, PageRequest};
+use dto::*;
+
+type Res<T> = Result<Json<T>, UcError>;
+
+fn page(q: &PageQuery) -> PageRequest {
+    PageRequest {
+        max_results: q.max_results,
+        page_token: q.page_token.clone(),
+    }
+}
+
+fn required<'a>(v: &'a Option<String>, name: &str) -> Result<&'a str, UcError> {
+    v.as_deref().filter(|s| !s.is_empty()).ok_or_else(|| {
+        UcError(AppError::invalid(format!(
+            "INVALID_PARAMETER_VALUE: {name} is required"
+        )))
+    })
+}
+
+pub async fn metastore_summary(
+    State(s): State<AppState>,
+    Caller(p): Caller,
+) -> Res<MetastoreSummary> {
+    Ok(Json(
+        s.services.catalogs.metastore_summary(&p).await?.into(),
+    ))
+}
+
+pub async fn list_catalogs(
+    State(s): State<AppState>,
+    Caller(p): Caller,
+    Query(q): Query<PageQuery>,
+) -> Res<ListCatalogsResponse> {
+    let (items, next) = s.services.catalogs.list_catalogs(&p, page(&q)).await?;
+    Ok(Json(ListCatalogsResponse {
+        catalogs: items.into_iter().map(Into::into).collect(),
+        next_page_token: next,
+    }))
+}
+
+pub async fn create_catalog(
+    State(s): State<AppState>,
+    Caller(p): Caller,
+    Json(b): Json<CreateCatalog_>,
+) -> Res<CatalogInfo> {
+    let req = CreateCatalog {
+        name: b.name,
+        comment: b.comment,
+        properties: b.properties,
+        storage_root: b.storage_root,
+    };
+    Ok(Json(
+        s.services.catalogs.create_catalog(&p, req).await?.into(),
+    ))
+}
+
+pub async fn get_catalog(
+    State(s): State<AppState>,
+    Caller(p): Caller,
+    Path(name): Path<String>,
+) -> Res<CatalogInfo> {
+    Ok(Json(
+        s.services.catalogs.get_catalog(&p, &name).await?.into(),
+    ))
+}
+
+pub async fn list_schemas(
+    State(s): State<AppState>,
+    Caller(p): Caller,
+    Query(q): Query<PageQuery>,
+) -> Res<ListSchemasResponse> {
+    let catalog = required(&q.catalog_name, "catalog_name")?;
+    let (items, next) = s
+        .services
+        .catalogs
+        .list_schemas(&p, catalog, page(&q))
+        .await?;
+    Ok(Json(ListSchemasResponse {
+        schemas: items.into_iter().map(Into::into).collect(),
+        next_page_token: next,
+    }))
+}
+
+pub async fn create_schema(
+    State(s): State<AppState>,
+    Caller(p): Caller,
+    Json(b): Json<CreateSchema_>,
+) -> Res<SchemaInfo> {
+    if b.storage_root.is_some() {
+        return Err(UcError(AppError::invalid(
+            "INVALID_PARAMETER_VALUE: storage_root is not supported (managed storage only)",
+        )));
+    }
+    let req = CreateSchema {
+        catalog_name: b.catalog_name,
+        name: b.name,
+        comment: b.comment,
+        properties: b.properties,
+    };
+    Ok(Json(
+        s.services.catalogs.create_schema(&p, req).await?.into(),
+    ))
+}
+
+pub async fn list_tables(
+    State(s): State<AppState>,
+    Caller(p): Caller,
+    Query(q): Query<PageQuery>,
+) -> Res<ListTablesResponse> {
+    let catalog = required(&q.catalog_name, "catalog_name")?;
+    let schema = required(&q.schema_name, "schema_name")?;
+    let (items, next) = s
+        .services
+        .catalogs
+        .list_tables(&p, catalog, schema, page(&q))
+        .await?;
+    Ok(Json(ListTablesResponse {
+        tables: items.into_iter().map(Into::into).collect(),
+        next_page_token: next,
+    }))
+}
+
+pub async fn get_table(
+    State(s): State<AppState>,
+    Caller(p): Caller,
+    Path(full_name): Path<String>,
+) -> Res<TableInfo> {
+    Ok(Json(
+        s.services.catalogs.get_table(&p, &full_name).await?.into(),
+    ))
+}
+
+// DTO names that clash with the application request types.
+use dto::CreateCatalog as CreateCatalog_;
+use dto::CreateSchema as CreateSchema_;

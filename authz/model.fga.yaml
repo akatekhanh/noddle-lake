@@ -1,0 +1,383 @@
+# OpenFGA model tests (ADR-005). Each test encodes one rule from
+# contracts/business-spec.yaml (privileges, ownership_rules, workspace_objects,
+# identity.rules). Run from the repo root:
+#   docker run --rm -v "$PWD/authz:/authz" openfga/cli model test --tests /authz/model.fga.yaml
+#
+# Shared fixture: metastore m > catalog c > schemas s, s2 > tables t (in s), t2 (in s2).
+name: noddle-lake privilege model
+model_file: ./model.fga
+
+tuples:
+  - { user: metastore:m, relation: parent, object: catalog:c }
+  - { user: catalog:c, relation: parent, object: schema:s }
+  - { user: catalog:c, relation: parent, object: schema:s2 }
+  - { user: schema:s, relation: parent, object: table:t }
+  - { user: schema:s2, relation: parent, object: table:t2 }
+
+tests:
+  - name: SELECT needs USE SCHEMA and USE CATALOG (AC-PERM-01)
+    tuples:
+      - { user: user:only_select, relation: g_select, object: table:t }
+      - { user: user:no_catalog, relation: g_select, object: table:t }
+      - { user: user:no_catalog, relation: g_use_schema, object: schema:s }
+      - { user: user:no_schema, relation: g_select, object: table:t }
+      - { user: user:no_schema, relation: g_use_catalog, object: catalog:c }
+      - { user: user:full, relation: g_select, object: table:t }
+      - { user: user:full, relation: g_use_schema, object: schema:s }
+      - { user: user:full, relation: g_use_catalog, object: catalog:c }
+    check:
+      - user: user:only_select
+        object: table:t
+        assertions: { can_select: false }
+      - user: user:no_catalog
+        object: table:t
+        assertions: { can_select: false }
+      - user: user:no_catalog
+        object: schema:s
+        assertions: { can_use_schema: false }
+      - user: user:no_schema
+        object: table:t
+        assertions: { can_select: false }
+      - user: user:full
+        object: table:t
+        assertions: { can_select: true, can_modify: false, can_manage: false }
+      - user: user:full
+        object: table:t2
+        assertions: { can_select: false }
+
+  - name: USE SCHEMA granted on a catalog still needs USE CATALOG
+    tuples:
+      - { user: user:a, relation: g_use_schema, object: catalog:c }
+      - { user: user:b, relation: g_use_schema, object: catalog:c }
+      - { user: user:b, relation: g_use_catalog, object: catalog:c }
+    check:
+      - user: user:a
+        object: schema:s
+        assertions: { can_use_schema: false }
+      - user: user:b
+        object: schema:s
+        assertions: { can_use_schema: true }
+      - user: user:b
+        object: schema:s2
+        assertions: { can_use_schema: true }
+
+  - name: catalog grants inherit to every current and future child (AC-PERM-02)
+    tuples:
+      - { user: user:reader, relation: g_use_catalog, object: catalog:c }
+      - { user: user:reader, relation: g_use_schema, object: catalog:c }
+      - { user: user:reader, relation: g_select, object: catalog:c }
+      # A table created after the grant: only its parent tuple is new.
+      - { user: schema:s2, relation: parent, object: table:later }
+    check:
+      - user: user:reader
+        object: table:t
+        assertions: { can_select: true, can_modify: false, can_manage: false }
+      - user: user:reader
+        object: table:t2
+        assertions: { can_select: true }
+      - user: user:reader
+        object: table:later
+        assertions: { can_select: true }
+
+  - name: schema grants inherit to that schema's tables only
+    tuples:
+      - { user: user:sch, relation: g_use_catalog, object: catalog:c }
+      - { user: user:sch, relation: g_use_schema, object: schema:s }
+      - { user: user:sch, relation: g_select, object: schema:s }
+    check:
+      - user: user:sch
+        object: table:t
+        assertions: { can_select: true }
+      - user: user:sch
+        object: table:t2
+        assertions: { can_select: false }
+
+  - name: catalog owner manages children but cannot read them (AC-PERM-03)
+    tuples:
+      - { user: user:cowner, relation: owner, object: catalog:c }
+    check:
+      - user: user:cowner
+        object: catalog:c
+        assertions:
+          can_manage: true
+          can_use_catalog: true
+          can_browse: true
+          can_create_schema: true
+      - user: user:cowner
+        object: schema:s
+        assertions:
+          can_manage: true
+          can_use_schema: false
+          can_create_table: false
+          can_external_use_schema: false
+      - user: user:cowner
+        object: table:t
+        assertions: { can_manage: true, can_select: false, can_modify: false }
+
+  - name: schema owner manages its tables but cannot read them
+    tuples:
+      - { user: user:sowner, relation: owner, object: schema:s }
+      - { user: user:sowner, relation: g_use_catalog, object: catalog:c }
+    check:
+      - user: user:sowner
+        object: schema:s
+        assertions: { can_manage: true, can_use_schema: true, can_create_table: true }
+      - user: user:sowner
+        object: table:t
+        assertions: { can_manage: true, can_select: false }
+      - user: user:sowner
+        object: table:t2
+        assertions: { can_manage: false }
+
+  - name: table owner holds every privilege on it, still behind the usage chain
+    tuples:
+      - { user: user:towner, relation: owner, object: table:t }
+      - { user: user:towner_used, relation: owner, object: table:t }
+      - { user: user:towner_used, relation: g_use_catalog, object: catalog:c }
+      - { user: user:towner_used, relation: g_use_schema, object: schema:s }
+    check:
+      - user: user:towner
+        object: table:t
+        assertions: { can_manage: true, can_select: false, can_modify: false }
+      - user: user:towner_used
+        object: table:t
+        assertions: { can_manage: true, can_select: true, can_modify: true }
+
+  - name: ALL PRIVILEGES never confers MANAGE or EXTERNAL USE SCHEMA (AC-PERM-04)
+    tuples:
+      - { user: user:all, relation: g_all, object: catalog:c }
+      - { user: user:all_t, relation: g_all, object: table:t }
+      - { user: user:all_t, relation: g_use_catalog, object: catalog:c }
+      - { user: user:all_t, relation: g_use_schema, object: schema:s }
+    check:
+      - user: user:all
+        object: catalog:c
+        assertions:
+          can_use_catalog: true
+          can_browse: true
+          can_create_schema: true
+          can_manage: false
+      - user: user:all
+        object: schema:s
+        assertions:
+          can_use_schema: true
+          can_create_table: true
+          can_manage: false
+          can_external_use_schema: false
+      - user: user:all
+        object: table:t
+        assertions: { can_select: true, can_modify: true, can_manage: false }
+      - user: user:all_t
+        object: table:t
+        assertions: { can_select: true, can_modify: true, can_manage: false }
+
+  - name: MANAGE grants manage without data access and inherits downward
+    tuples:
+      - { user: user:mgr, relation: g_manage, object: schema:s }
+      - { user: user:mgr_t, relation: g_manage, object: table:t }
+    check:
+      - user: user:mgr
+        object: schema:s
+        assertions: { can_manage: true, can_use_schema: false }
+      - user: user:mgr
+        object: table:t
+        assertions: { can_manage: true, can_select: false }
+      - user: user:mgr
+        object: table:t2
+        assertions: { can_manage: false }
+      - user: user:mgr_t
+        object: table:t
+        assertions: { can_manage: true, can_select: false }
+
+  - name: BROWSE shows metadata but grants no data (AC-PERM-05)
+    tuples:
+      - { user: user:browser, relation: g_browse, object: catalog:c }
+    check:
+      - user: user:browser
+        object: catalog:c
+        assertions: { can_browse: true, can_use_catalog: false, can_manage: false }
+      - user: user:browser
+        object: table:t
+        assertions: { can_select: false }
+
+  - name: metastore admin manages everything but reads nothing
+    tuples:
+      - { user: user:madmin, relation: admin, object: metastore:m }
+    check:
+      - user: user:madmin
+        object: metastore:m
+        assertions: { can_manage: true, can_create_catalog: true }
+      - user: user:madmin
+        object: catalog:c
+        assertions: { can_manage: true, can_use_catalog: false, can_browse: true }
+      - user: user:madmin
+        object: schema:s
+        assertions: { can_manage: true, can_use_schema: false }
+      - user: user:madmin
+        object: table:t
+        assertions: { can_manage: true, can_select: false, can_modify: false }
+
+  - name: metastore grants do not inherit to catalogs
+    tuples:
+      - { user: user:creator, relation: g_create_catalog, object: metastore:m }
+    check:
+      - user: user:creator
+        object: metastore:m
+        assertions: { can_create_catalog: true, can_manage: false }
+      - user: user:creator
+        object: catalog:c
+        assertions: { can_manage: false, can_use_catalog: false, can_browse: false }
+
+  - name: EXTERNAL USE SCHEMA is explicit only and needs usage (AC-PERM-08)
+    tuples:
+      # Owner of everything plus ALL PRIVILEGES: still no external use.
+      - { user: user:boss, relation: owner, object: catalog:c }
+      - { user: user:boss, relation: owner, object: schema:s }
+      - { user: user:boss, relation: owner, object: table:t }
+      - { user: user:boss, relation: g_all, object: catalog:c }
+      # Explicit on the schema, with usage.
+      - { user: user:ext, relation: g_external_use_schema, object: schema:s }
+      - { user: user:ext, relation: g_use_catalog, object: catalog:c }
+      - { user: user:ext, relation: g_use_schema, object: catalog:c }
+      # Explicit on the catalog inherits to its schemas.
+      - { user: user:ext_c, relation: g_external_use_schema, object: catalog:c }
+      - { user: user:ext_c, relation: g_use_catalog, object: catalog:c }
+      - { user: user:ext_c, relation: g_use_schema, object: catalog:c }
+      # Explicit but without usage.
+      - { user: user:ext_bare, relation: g_external_use_schema, object: schema:s }
+    check:
+      - user: user:boss
+        object: schema:s
+        assertions: { can_use_schema: true, can_external_use_schema: false }
+      - user: user:ext
+        object: schema:s
+        assertions: { can_external_use_schema: true }
+      - user: user:ext
+        object: schema:s2
+        assertions: { can_external_use_schema: false }
+      - user: user:ext
+        object: table:t
+        assertions: { can_select: false }
+      - user: user:ext_c
+        object: schema:s
+        assertions: { can_external_use_schema: true }
+      - user: user:ext_c
+        object: schema:s2
+        assertions: { can_external_use_schema: true }
+      - user: user:ext_bare
+        object: schema:s
+        assertions: { can_external_use_schema: false }
+
+  - name: MODIFY needs SELECT
+    tuples:
+      - { user: user:writer, relation: g_modify, object: table:t }
+      - { user: user:writer, relation: g_use_catalog, object: catalog:c }
+      - { user: user:writer, relation: g_use_schema, object: schema:s }
+      - { user: user:rw, relation: g_modify, object: catalog:c }
+      - { user: user:rw, relation: g_select, object: schema:s }
+      - { user: user:rw, relation: g_use_catalog, object: catalog:c }
+      - { user: user:rw, relation: g_use_schema, object: catalog:c }
+    check:
+      - user: user:writer
+        object: table:t
+        assertions: { can_modify: false, can_select: false }
+      - user: user:rw
+        object: table:t
+        assertions: { can_modify: true, can_select: true }
+      - user: user:rw
+        object: table:t2
+        assertions: { can_modify: false, can_select: false }
+
+  - name: CREATE SCHEMA and CREATE TABLE need usage on the ancestors
+    tuples:
+      - { user: user:cs, relation: g_create_schema, object: catalog:c }
+      - { user: user:cs_ok, relation: g_create_schema, object: catalog:c }
+      - { user: user:cs_ok, relation: g_use_catalog, object: catalog:c }
+      - { user: user:ct, relation: g_create_table, object: catalog:c }
+      - { user: user:ct, relation: g_use_catalog, object: catalog:c }
+      - { user: user:ct_ok, relation: g_create_table, object: catalog:c }
+      - { user: user:ct_ok, relation: g_use_catalog, object: catalog:c }
+      - { user: user:ct_ok, relation: g_use_schema, object: schema:s }
+    check:
+      - user: user:cs
+        object: catalog:c
+        assertions: { can_create_schema: false }
+      - user: user:cs_ok
+        object: catalog:c
+        assertions: { can_create_schema: true }
+      - user: user:ct
+        object: schema:s
+        assertions: { can_create_table: false }
+      - user: user:ct_ok
+        object: schema:s
+        assertions: { can_create_table: true }
+      - user: user:ct_ok
+        object: schema:s2
+        assertions: { can_create_table: false }
+
+  - name: group members get the group's grants, nested groups too
+    tuples:
+      - { user: group:eng#member, relation: g_use_catalog, object: catalog:c }
+      - { user: group:eng#member, relation: g_use_schema, object: catalog:c }
+      - { user: group:eng#member, relation: g_select, object: catalog:c }
+      - { user: user:gina, relation: member, object: group:eng }
+      - { user: group:data#member, relation: member, object: group:eng }
+      - { user: user:hank, relation: member, object: group:data }
+      - { user: group:ops#member, relation: admin, object: metastore:m }
+      - { user: user:olga, relation: member, object: group:ops }
+    check:
+      - user: user:gina
+        object: table:t
+        assertions: { can_select: true, can_modify: false }
+      - user: user:hank
+        object: table:t2
+        assertions: { can_select: true }
+      - user: user:ivan
+        object: table:t
+        assertions: { can_select: false }
+      - user: user:olga
+        object: table:t
+        assertions: { can_manage: true, can_select: false }
+
+  - name: job ladder CAN_VIEW < CAN_MANAGE_RUN < CAN_MANAGE < IS_OWNER (AC-JOB-02)
+    tuples:
+      - { user: user:jowner, relation: owner, object: job:j }
+      - { user: user:jmanage, relation: g_can_manage, object: job:j }
+      - { user: user:jrun, relation: g_can_manage_run, object: job:j }
+      - { user: user:jview, relation: g_can_view, object: job:j }
+      - { user: group:watchers#member, relation: g_can_view, object: job:j }
+      - { user: user:wendy, relation: member, object: group:watchers }
+    check:
+      - user: user:jowner
+        object: job:j
+        assertions: { owner: true, can_manage: true, can_manage_run: true, can_view: true }
+      - user: user:jmanage
+        object: job:j
+        assertions: { owner: false, can_manage: true, can_manage_run: true, can_view: true }
+      - user: user:jrun
+        object: job:j
+        assertions: { owner: false, can_manage: false, can_manage_run: true, can_view: true }
+      - user: user:jview
+        object: job:j
+        assertions: { owner: false, can_manage: false, can_manage_run: false, can_view: true }
+      - user: user:wendy
+        object: job:j
+        assertions: { can_manage_run: false, can_view: true }
+      - user: user:stranger
+        object: job:j
+        assertions: { can_view: false }
+
+  - name: list objects follows the same rules (AC-LIST-01 at the model level)
+    tuples:
+      - { user: user:lister, relation: g_use_catalog, object: catalog:c }
+      - { user: user:lister, relation: g_use_schema, object: schema:s }
+      - { user: user:lister, relation: g_select, object: catalog:c }
+    list_objects:
+      - user: user:lister
+        type: table
+        assertions:
+          can_select: [table:t]
+      - user: user:lister
+        type: schema
+        assertions:
+          can_use_schema: [schema:s]

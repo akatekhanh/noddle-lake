@@ -1,0 +1,93 @@
+# OpenFGA model (ADR-005). Semantics: contracts/business-spec.yaml
+# (privileges, ownership_rules, workspace_objects). Tests: model.fga.yaml.
+#
+# Three layers per securable:
+#   g_*    direct grants, written only through the metastore outbox (P-SOT-02)
+#   i_*    what a grant passes down to children (grants only; ownership passes
+#          down only as manage - "Ownership doesn't inherit downward")
+#   can_*  effective privilege = privilege AND usage on every ancestor.
+# The API checks can_* only. Workspace bindings arrive in phase 2.
+model
+  schema 1.1
+
+type user
+
+type group
+  relations
+    define member: [user, group#member]
+
+type metastore
+  relations
+    define admin: [user, group#member]
+    define g_create_catalog: [user, group#member]
+    define can_manage: admin
+    define can_create_catalog: g_create_catalog or admin
+
+type catalog
+  relations
+    define parent: [metastore]
+    define owner: [user, group#member]
+    define g_all: [user, group#member]
+    define g_manage: [user, group#member]
+    define g_browse: [user, group#member]
+    define g_use_catalog: [user, group#member]
+    define g_use_schema: [user, group#member]
+    define g_select: [user, group#member]
+    define g_modify: [user, group#member]
+    define g_create_schema: [user, group#member]
+    define g_create_table: [user, group#member]
+    define g_external_use_schema: [user, group#member]
+    define i_manage: g_manage or owner or admin from parent
+    define i_use_schema: g_use_schema or g_all
+    define i_select: g_select or g_all
+    define i_modify: g_modify or g_all
+    define i_create_table: g_create_table or g_all
+    define i_external_use_schema: g_external_use_schema
+    define can_manage: i_manage
+    define can_use_catalog: g_use_catalog or g_all or owner
+    define can_browse: g_browse or g_all or owner or g_use_catalog or i_manage
+    define can_create_schema: (g_create_schema or g_all or owner) and can_use_catalog
+
+type schema
+  relations
+    define parent: [catalog]
+    define owner: [user, group#member]
+    define g_all: [user, group#member]
+    define g_manage: [user, group#member]
+    define g_use_schema: [user, group#member]
+    define g_select: [user, group#member]
+    define g_modify: [user, group#member]
+    define g_create_table: [user, group#member]
+    define g_external_use_schema: [user, group#member]
+    define i_manage: g_manage or owner or i_manage from parent
+    define i_use_schema: g_use_schema or g_all or i_use_schema from parent
+    define i_select: g_select or g_all or i_select from parent
+    define i_modify: g_modify or g_all or i_modify from parent
+    define i_create_table: g_create_table or g_all or i_create_table from parent
+    define i_external_use_schema: g_external_use_schema or i_external_use_schema from parent
+    define can_manage: i_manage
+    define can_use_schema: (i_use_schema or owner) and can_use_catalog from parent
+    define can_create_table: (i_create_table or owner) and can_use_schema
+    define can_external_use_schema: i_external_use_schema and can_use_schema
+
+type table
+  relations
+    define parent: [schema]
+    define owner: [user, group#member]
+    define g_all: [user, group#member]
+    define g_manage: [user, group#member]
+    define g_select: [user, group#member]
+    define g_modify: [user, group#member]
+    define can_manage: g_manage or owner or i_manage from parent
+    define can_select: (g_select or g_all or owner or i_select from parent) and can_use_schema from parent
+    define can_modify: (g_modify or g_all or owner or i_modify from parent) and can_select
+
+type job
+  relations
+    define owner: [user]
+    define g_can_manage: [user, group#member]
+    define g_can_manage_run: [user, group#member]
+    define g_can_view: [user, group#member]
+    define can_manage: g_can_manage or owner
+    define can_manage_run: g_can_manage_run or can_manage
+    define can_view: g_can_view or can_manage_run

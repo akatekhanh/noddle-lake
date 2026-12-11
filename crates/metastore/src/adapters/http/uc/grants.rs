@@ -1,0 +1,67 @@
+//! UC surface: permissions and temporary table credentials.
+
+use axum::Json;
+use axum::extract::{Path, Query, State};
+use serde_json::{Value, json};
+
+use super::super::AppState;
+use super::super::auth::Caller;
+use super::super::error::UcError;
+use super::dto::{
+    GenerateTemporaryTableCredential, PermissionsList, PermissionsQuery, UpdatePermissions,
+};
+use crate::application::credentials::TableOperation;
+
+pub async fn get_permissions(
+    State(s): State<AppState>,
+    Caller(p): Caller,
+    Path((securable_type, full_name)): Path<(String, String)>,
+    Query(q): Query<PermissionsQuery>,
+) -> Result<Json<PermissionsList>, UcError> {
+    let list = s
+        .services
+        .permissions
+        .get(&p, &securable_type, &full_name, q.principal.as_deref())
+        .await?;
+    Ok(Json(list.into()))
+}
+
+pub async fn update_permissions(
+    State(s): State<AppState>,
+    Caller(p): Caller,
+    Path((securable_type, full_name)): Path<(String, String)>,
+    Json(b): Json<UpdatePermissions>,
+) -> Result<Json<PermissionsList>, UcError> {
+    let list = s
+        .services
+        .permissions
+        .update(&p, &securable_type, &full_name, b.into_changes())
+        .await?;
+    Ok(Json(list.into()))
+}
+
+pub async fn temporary_table_credentials(
+    State(s): State<AppState>,
+    Caller(p): Caller,
+    Json(b): Json<GenerateTemporaryTableCredential>,
+) -> Result<Json<Value>, UcError> {
+    let op = TableOperation::parse(&b.operation)?;
+    let tc = s
+        .services
+        .credentials
+        .temporary_table_credentials(&p, &b.table_id, op)
+        .await?;
+    let c = tc.credential;
+    Ok(Json(json!({
+        "aws_temp_credentials": {
+            "access_key_id": c.access_key_id,
+            "secret_access_key": c.secret_access_key,
+            "session_token": c.session_token,
+        },
+        "external_location_settings": {
+            "s3_compatible": { "endpoint": c.endpoint, "region": c.region, "path_style_access": c.path_style },
+        },
+        "expiration_time": c.expires_at.timestamp_millis(),
+        "url": tc.url,
+    })))
+}

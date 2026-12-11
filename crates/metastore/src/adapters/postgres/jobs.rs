@@ -1,0 +1,147 @@
+//! JobRepository: job rows and their ACL rows.
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use serde_json::Value;
+use uuid::Uuid;
+
+use super::{PgUnitOfWork, db_err};
+use crate::application::{AppError, AppResult};
+use crate::domain::{AclLevel, Job, JobKind, JobStatus};
+use crate::ports::JobRepository;
+
+#[derive(sqlx::FromRow)]
+struct JobRow {
+    id: Uuid,
+    workspace_id: Uuid,
+    kind: String,
+    status: String,
+    owner: String,
+    run_as: String,
+    payload: Value,
+    attempt: i32,
+    max_attempts: i32,
+    claimed_by: Option<String>,
+    lease_expires_at: Option<DateTime<Utc>>,
+    error: Option<String>,
+    created_at: DateTime<Utc>,
+    finished_at: Option<DateTime<Utc>>,
+}
+
+impl TryFrom<JobRow> for Job {
+    type Error = AppError;
+    fn try_from(r: JobRow) -> AppResult<Self> {
+        Ok(Job {
+            id: r.id,
+            workspace_id: r.workspace_id,
+            kind: JobKind::parse(&r.kind)?,
+            status: JobStatus::parse(&r.status)?,
+            owner: r.owner,
+            run_as: r.run_as,
+            payload: r.payload,
+            attempt: r.attempt,
+            max_attempts: r.max_attempts,
+            claimed_by: r.claimed_by,
+            lease_expires_at: r.lease_expires_at,
+            error: r.error,
+            created_at: r.created_at,
+            finished_at: r.finished_at,
+        })
+    }
+}
+
+#[async_trait]
+impl JobRepository for PgUnitOfWork {
+    async fn insert(&mut self, j: &Job) -> AppResult<()> {
+        sqlx::query(
+            "INSERT INTO jobs (id, account_id, workspace_id, kind, status, owner, run_as, payload, attempt, max_attempts, created_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+        )
+        .bind(j.id)
+        .bind(self.tenant.account_id)
+        .bind(j.workspace_id)
+        .bind(j.kind.as_str())
+        .bind(j.status.as_str())
+        .bind(&j.owner)
+        .bind(&j.run_as)
+        .bind(&j.payload)
+        .bind(j.attempt)
+        .bind(j.max_attempts)
+        .bind(j.created_at)
+        .execute(&mut *self.tx)
+        .await
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn get(&mut self, id: Uuid) -> AppResult<Option<Job>> {
+        let row: Option<JobRow> = sqlx::query_as(
+            "SELECT id, workspace_id, kind, status, owner, run_as, payload, attempt, max_attempts, claimed_by, \
+             lease_expires_at, error, created_at, finished_at FROM jobs WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&mut *self.tx)
+        .await
+        .map_err(db_err)?;
+        row.map(Job::try_from).transpose()
+    }
+
+    async fn update(&mut self, j: &Job) -> AppResult<()> {
+        sqlx::query(
+            "UPDATE jobs SET status = $2, attempt = $3, claimed_by = $4, lease_expires_at = $5, error = $6, \
+             finished_at = $7 WHERE id = $1",
+        )
+        .bind(j.id)
+        .bind(j.status.as_str())
+        .bind(j.attempt)
+        .bind(&j.claimed_by)
+        .bind(j.lease_expires_at)
+        .bind(&j.error)
+        .bind(j.finished_at)
+        .execute(&mut *self.tx)
+        .await
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn acl(&mut self, job: Uuid) -> AppResult<Vec<(String, AclLevel)>> {
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT principal, level FROM job_acl WHERE job_id = $1 ORDER BY principal, level",
+        )
+        .bind(job)
+        .fetch_all(&mut *self.tx)
+        .await
+        .map_err(db_err)?;
+        rows.into_iter()
+            .map(|(p, l)| Ok((p, AclLevel::parse(&l)?)))
+            .collect()
+    }
+
+    async fn acl_add(&mut self, job: Uuid, principal: &str, level: AclLevel) -> AppResult<bool> {
+        let done = sqlx::query(
+            "INSERT INTO job_acl (account_id, workspace_id, job_id, principal, level) \
+             VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING",
+        )
+        .bind(self.tenant.account_id)
+        .bind(self.tenant.workspace_id)
+        .bind(job)
+        .bind(principal)
+        .bind(level.name())
+        .execute(&mut *self.tx)
+        .await
+        .map_err(db_err)?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    async fn acl_remove(&mut self, job: Uuid, principal: &str, level: AclLevel) -> AppResult<bool> {
+        let done =
+            sqlx::query("DELETE FROM job_acl WHERE job_id = $1 AND principal = $2 AND level = $3")
+                .bind(job)
+                .bind(principal)
+                .bind(level.name())
+                .execute(&mut *self.tx)
+                .await
+                .map_err(db_err)?;
+        Ok(done.rows_affected() == 1)
+    }
+}

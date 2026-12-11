@@ -1,0 +1,46 @@
+//! Authorization ports (P-AUTHZ-01: every decision is a check on a can_*
+//! relation made through the Authorizer).
+
+use async_trait::async_trait;
+use uuid::Uuid;
+
+use crate::application::AppResult;
+use crate::domain::RelationTuple;
+
+/// Read consistency for a check. Higher consistency skips caches; used for a
+/// short window after tuples change (data_paths.grant_change, R-09).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Consistency {
+    MinimizeLatency,
+    HigherConsistency,
+}
+
+#[async_trait]
+pub trait Authorizer: Send + Sync {
+    async fn check(&self, tuple: &RelationTuple, consistency: Consistency) -> AppResult<bool>;
+    /// Results in input order. Lists use this, never a list-objects call (R-09).
+    async fn batch_check(
+        &self,
+        tuples: &[RelationTuple],
+        consistency: Consistency,
+    ) -> AppResult<Vec<bool>>;
+    /// Whether the model defines `relation` on `object_type` (grants of a
+    /// privilege the model does not carry yet are refused).
+    fn has_relation(&self, object_type: &str, relation: &str) -> bool;
+}
+
+/// Applies tuple operations to the authorization store. Must be idempotent.
+#[async_trait]
+pub trait TupleWriter: Send + Sync {
+    async fn apply(
+        &self,
+        writes: &[RelationTuple],
+        deletes: &[RelationTuple],
+    ) -> anyhow::Result<()>;
+}
+
+/// Drains committed outbox entries of an account, in order, through a TupleWriter.
+#[async_trait]
+pub trait OutboxRelay: Send + Sync {
+    async fn flush(&self, account_id: Uuid) -> AppResult<()>;
+}

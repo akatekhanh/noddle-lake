@@ -15,6 +15,7 @@ meta:
   related_artifacts:
     - ./business-spec.yaml
     - ./openapi.yaml
+    - ./agent.proto
 
 principles:
   - id: P-META-01
@@ -114,6 +115,27 @@ principles:
       each plane runs), never a code fork.
     status: proposed
     enforced_by: tests/test_spec.py::test_every_component_is_placed_in_every_mode
+  - id: P-LAYER-01
+    rule: >-
+      Every Rust service crate is ports and adapters, laid out as
+      code_structure says. Domain and application code never import an
+      adapter or a framework crate.
+    status: accepted
+    enforced_by: tests/test_spec.py::test_crates_follow_the_layer_rule
+  - id: P-UI-01
+    rule: >-
+      The web UI is monochrome: every color it uses is a token in ui.palette.
+      Icons use the Noddle icon colors; ochre is the only accent.
+    status: accepted
+    enforced_by: tests/test_spec.py::test_web_uses_only_palette_colors
+  - id: P-DOCS-01
+    rule: >-
+      The product docs never restate a contract by hand. Reference pages (API,
+      privileges, errors, deployment modes, glossary) are generated from
+      contracts/ at build time into gitignored paths, so they cannot drift.
+      Guides link to them instead of copying tables.
+    status: accepted
+    enforced_by: tests/test_spec.py::test_docs_reference_pages_are_generated
   - id: P-EGRESS-01
     rule: >-
       The control and governance planes connect out only through one guarded
@@ -144,6 +166,9 @@ ownership:
   - file: contracts/architecture.yaml
     owner: USER
     role: Planes, components, decisions, risks, rollout.
+  - file: contracts/agent.proto
+    owner: USER
+    role: Data-plane agent stream (gRPC, outbound only).
   - file: contracts/schemas
     owner: USER
     role: JSON Schemas for the spec YAMLs.
@@ -153,6 +178,21 @@ ownership:
   - file: assets/diagrams
     owner: ARCHITECT
     role: Excalidraw diagrams derived from this file (runtime.diagrams).
+  - file: LICENSE
+    owner: USER
+    role: Apache-2.0 (ADR-018).
+  - file: Cargo.toml
+    owner: ARCHITECT
+    role: Rust workspace root; crates keep their own dependencies.
+  - file: crates
+    owner: ARCHITECT
+    role: Rust crates - metastore (governance plane), worker (DuckDB jobs), e2e (phase-1 exit tests).
+  - file: authz
+    owner: ARCHITECT
+    role: OpenFGA model and its .fga.yaml tests (ADR-005).
+  - file: dev
+    owner: ARCHITECT
+    role: Local development stack (compose) and bootstrap; never deployed (ADR-017).
   - file: CLAUDE.md
     owner: USER
     role: Agent index; points at contracts, never restates them.
@@ -284,6 +324,93 @@ data_paths:
     - object rows and ordered tuple operations commit in one metastore transaction (outbox)
     - the relay applies them to OpenFGA synchronously; ownership swaps are one OpenFGA write
     - checks on that securable use HIGHER_CONSISTENCY for a short window after the change
+
+code_structure:
+  # Ports and adapters (hexagonal), per service crate (P-LAYER-01).
+  pattern: ports-and-adapters
+  layers:
+    - path: src/main.rs
+      role: Composition root - typed config, build adapters, wire services, start. No logic.
+    - path: src/domain
+      role: Pure types and rules - value objects, entities, state machines returning Result. No I/O, no async.
+    - path: src/ports
+      role: Traits the application needs - Repository, UnitOfWork, Authorizer, CredentialVendor, object store, Clock, IdGenerator.
+    - path: src/application
+      role: One service per use-case area; enforces checks through the Authorizer port; talks only to ports.
+    - path: src/adapters
+      role: One folder per external system (http, postgres, openfga, sts, s3). HTTP handlers parse, call one service method, map the result; DTOs and error mapping live only here.
+  pure_layers: [src/domain, src/application]
+  forbidden_in_pure_layers: ["crate::adapters", "sqlx", "axum", "openfga", "aws_sdk", "aws_config", "reqwest", "duckdb"]
+  patterns: [Repository, Unit of Work, Adapter, Strategy, Builder]
+  testing: Application services are unit-tested with in-memory port fakes; integration tests run against the dev stack.
+
+ui:
+  # P-UI-01. Light theme from the Noddle brand (noddle_artifact/branding/noddle);
+  # dark-theme tokens are added here when the web app starts (ADR-012).
+  palette:
+    background: "#F5F2EA"
+    foreground: "#1A1D24"
+    muted: "#6B6859"
+    ink: "#0E1015"
+    parchment: "#E8E4D8"
+    ochre: "#D89A3C"
+    ochre_deep: "#B07B1F"
+    destructive: "#CA402B"
+  roles:
+    neutral: [background, foreground, muted, ink, parchment]
+    accent: [ochre, ochre_deep]
+    error: [destructive]
+  rules:
+    - Surfaces, text, borders, tables and controls use the neutral tokens only; hierarchy comes from weight, size and spacing.
+    - Icons use ink, parchment and ochre (the Noddle icon). Ochre also marks focus, the active nav item and running or attention states.
+    - Status is told apart by icon and label first; destructive is for errors and destructive actions only.
+  web_roots: [web, site]
+
+docs_site:
+  # Product documentation (ADR-022), laid out like docs.databricks.com:
+  # top nav, left sidebar per section, breadcrumbs, last-updated date, right
+  # "On this page" TOC, and a deployment-mode switcher where Databricks has
+  # its cloud switcher.
+  root: site
+  generator: site/scripts/generate-reference.mjs
+  generated_dir: site/src/content/docs/reference/generated
+  mode_switcher: [saas, hybrid, byoc]
+  page_anatomy: [breadcrumbs, title, last_updated, body, on_this_page_toc, next_steps]
+  nav:
+    - section: Get started
+      pages: [What is Noddle Lake, Quickstart (local stack), Concepts, Tutorials]
+    - section: Guides
+      groups:
+        - title: Data engineering
+          pages: [Ingest data, Transform with SQL, Jobs and schedules, Data quality]
+        - title: Data warehousing
+          pages: [Query with SQL, Dashboards and the query gateway, Serving marts]
+        - title: OLTP databases
+          pages: [Operational Postgres, Synced tables]
+        - title: Data governance with the catalog
+          pages: [Catalog model, Privileges and ownership, Workspaces and bindings, Storage credentials, Lineage]
+        - title: Administration
+          pages: [Accounts and workspaces, Users, groups and service principals, Deployment modes]
+        - title: Security and compliance
+          pages: [Data boundary, Network and the data-plane agent, Audit]
+    - section: Develop
+      pages: [Connect DuckDB, Connect Spark and PyIceberg, Unity Catalog API, Iceberg REST catalog, Authentication]
+    - section: Reference
+      pages: [REST API, Privileges, Error codes, Deployment modes, Glossary]
+    - section: Release notes
+      pages: [Phase 1, Phase 2]
+  generated:
+    - page: Reference/REST API
+      from: contracts/openapi.yaml
+    - page: Reference/Privileges
+      from: contracts/business-spec.yaml#privileges
+    - page: Reference/Error codes
+      from: contracts/business-spec.yaml#errors
+    - page: Reference/Deployment modes
+      from: contracts/business-spec.yaml#offerings
+    - page: Reference/Glossary
+      from: contracts/architecture.yaml#planes
+  diagrams_from: assets/diagrams
 
 runtime:
   diagram: |
@@ -656,17 +783,19 @@ decisions:
 
   - id: ADR-015
     title: Metastore database and job queue
-    status: open
-    options: [Postgres for metastore + outbox + jobs, separate queue service]
-    recommendation: >-
+    status: decided
+    decided_by: user
+    date: "2026-12-11"
+    choice: >-
       Postgres for the metastore, its outbox and the job queue (SKIP LOCKED
       claims, LISTEN/NOTIFY wake-ups, agents long-poll over their stream); a
       separate Postgres database for OpenFGA. No workflow engine (Temporal) in
       phases 1-2: a job is a row with a state machine, which is all
       business-spec needs. Versioned migrations from the first commit -
       upgrades never require a fresh database.
-    resolution_criteria: User confirms, or the phase-1 load test shows Postgres cannot hold the claim rate, or multi-step lifecycles need durable timers.
-    default_if_unresolved: Postgres.
+    rationale: User decision at the start of phase 1. Revisit if a load test shows Postgres cannot hold the claim rate or multi-step lifecycles need durable timers.
+    alternatives_rejected:
+      - A separate queue service - a second stateful system for a few hundred claims a minute.
     affects: [crates/metastore/migrations]
 
   - id: ADR-016
@@ -698,14 +827,37 @@ decisions:
 
   - id: ADR-018
     title: License
-    status: open
-    options: [Apache-2.0, MIT, AGPL-3.0, source-available]
-    recommendation: >-
-      Apache-2.0, matching every dependency chosen (UC spec, OpenFGA,
-      ClickHouse, RustFS, CloudNativePG are Apache-2.0; DuckDB is MIT).
-    resolution_criteria: User decision.
-    default_if_unresolved: No LICENSE file; all rights reserved.
+    status: decided
+    decided_by: user
+    date: "2026-12-11"
+    choice: Apache-2.0 (LICENSE at the repository root).
+    rationale: >-
+      Matches every dependency chosen (UC spec, OpenFGA, ClickHouse, RustFS,
+      CloudNativePG are Apache-2.0; DuckDB is MIT) and carries a patent grant.
+    alternatives_rejected:
+      - MIT - no patent grant.
+      - AGPL-3.0 or source-available - would keep BYOC customers' legal teams busy.
     affects: [LICENSE]
+
+  - id: ADR-022
+    title: Product docs site
+    status: decided
+    decided_by: user
+    date: "2026-12-11"
+    choice: >-
+      Astro Starlight in site/ of this repository, laid out like
+      docs.databricks.com (docs_site). Reference pages generated from
+      contracts at build time (P-DOCS-01); search is Pagefind (offline,
+      no external service); colors from ui.palette (P-UI-01).
+    rationale: >-
+      Starlight ships the Databricks page anatomy (sidebar, breadcrumbs, right
+      TOC) and static offline search; keeping the site next to the contracts
+      lets one commit change a contract and its generated reference page.
+    alternatives_rejected:
+      - Docusaurus 3 - heavier; search needs Algolia or a local plugin.
+      - mdBook - no top-nav sections or OpenAPI reference.
+      - The noddle-docs repository - contracts would have to be synced across repositories.
+    affects: [site]
 
   - id: ADR-019
     title: Governance plane placement in hybrid
@@ -777,5 +929,22 @@ rollout:
     scope_cuts:
       - Managed tables only; external locations, external tables and storage credentials come later.
       - One metastore per account.
-  phase_2: Jobs and the data-plane agent (outbound stream), ClickHouse copy + query gateway, workspaces and bindings, groups.
+  phase_2:
+    goal: >-
+      Work runs where the data is: the data-plane agent dials out, claims jobs
+      and runs them in DuckDB workers; gold marts are copied into ClickHouse
+      at a pinned snapshot and served through the query gateway; workspaces,
+      catalog bindings and groups make isolation real.
+    exit_criteria:
+      - AC-JOB-01, AC-JOB-03, AC-PERM-06, AC-PERM-09, AC-WS-01, AC-SERVE-01, AC-SERVE-02 covered by tests.
+      - The agent connects only outward (agent.proto over mTLS with a dev CA); a test proves the control plane has no route or client that dials an agent.
+      - A submitted SQL job goes pending -> running -> succeeded through the agent, runs as its run-as principal, and its status is visible through getJob.
+      - Killing an agent mid-job returns the job to pending after the lease; a second agent finishes it (AC-JOB-03).
+      - A mart copy is pinned to a snapshot id; the query gateway runs as a per-workspace read-only ClickHouse user with throw_on_unmatched_row_policies=1, and the browser never receives a ClickHouse credential.
+      - The x-planned-operations phase-2 block is implemented and moved into paths; operations with x-served-by are checked against that component's routes.
+      - Only the catalog owner can grant EXTERNAL USE SCHEMA (business-spec granted_by).
+    defaults_used:
+      - ADR-016 open - dev tokens stand in for OIDC; groups come from SCIM calls, not an IdP.
+      - ADR-020 open - workers run as unsandboxed local processes in dev; the sandbox is not part of phase 2.
+      - ADR-017 open - compose for local development only.
   phase_3: OLTP synced tables and change feed, row filters and masks, hybrid deployment.

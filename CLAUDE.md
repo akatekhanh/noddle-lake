@@ -10,21 +10,24 @@ points at it and never restates it.
 
 ## Status
 
-Repository set up on 2026-12-11. **No product code yet.** The stack is decided
-(decided ADRs in `contracts/architecture.yaml#decisions`); the rest are
-`status: open` ADRs, each with a `default_if_unresolved`. Phase 1 is
-`architecture.yaml#rollout.phase_1`.
+Phase 1 shipped (2026-12-11): Rust metastore (UC subset + Iceberg REST +
+OpenFGA + STS credential vending), DuckDB worker, end-to-end exit tests.
+Phase 2 is `architecture.yaml#rollout.phase_2`. Open ADRs keep their
+`default_if_unresolved`.
 
-- **Gate today:** `uv run --with pytest --with pyyaml --with jsonschema pytest tests/test_spec.py -q`
-  (contract guards) and the contract-first audit
-  (`architecture.yaml#commands`).
+- **Run locally:** `cp .env.example .env`, then
+  `docker compose -f dev/compose.yaml --env-file .env up -d`, then
+  `dev/bootstrap.sh --write` (bucket, STS identities, LAKE_* lines into .env).
+  Metastore: `set -a; . ./.env; set +a; cargo run -p lake-metastore`.
+- **Gate before commit:**
+  - `uv run --with pytest --with pyyaml --with jsonschema pytest tests/test_spec.py -q`
+  - `docker run --rm -v "$PWD/authz:/authz" openfga/cli model test --tests /authz/model.fga.yaml`
+  - `cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings`
+  - `set -a; . ./.env; set +a; cargo test --workspace` (needs the dev stack)
 - **Diagrams:** `assets/diagrams/*.svg`, with editable `.excalidraw` files, are generated from
   the contracts by local tooling in `.local/diagrams/` (`uv run --with
   playwright==1.64.0 --with pyyaml python .local/diagrams/build.py`).
   Regenerate them after changing `components`, `data_paths` or `offerings`.
-
-When the first runnable piece lands, add here: how to run it, which ports it
-uses, and the full pre-commit gate.
 
 ## What this is
 
@@ -129,6 +132,6 @@ This repository is **public**.
 
 ## Dev ports
 
-None assigned yet. Other repos on the shared dev machine already hold ports;
-check the workspace map (`../CLAUDE.md`) before picking any, then list them
-here.
+All bound to 127.0.0.1 (values in `.env.example`): Postgres 5442, OpenFGA
+8090 (HTTP) / 8091 (gRPC), RustFS 9100 (S3 + STS) / 9101 (console),
+ClickHouse 8123, metastore 8480 (tests start their own on a free port).

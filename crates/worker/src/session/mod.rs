@@ -1,0 +1,105 @@
+//! Builds a DuckDB session for one job: lockdown (R-08), extensions, a
+//! connection-scoped catalog secret and the Iceberg REST ATTACH (R-02).
+//! DuckDB is the adapter here; the ordering lives in `plan`, the settings in
+//! `lockdown`.
+
+pub mod lockdown;
+pub mod plan;
+
+use crate::catalog::AttachSpec;
+use lockdown::LockdownPolicy;
+use plan::{Paths, Step, StepKind};
+
+/// What happened to one optional step that DuckDB rejected.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Skipped {
+    pub label: String,
+    pub error: String,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("session step {label} failed: {error}")]
+pub struct SessionError {
+    pub label: String,
+    pub error: String,
+}
+
+/// An attached, locked-down DuckDB connection.
+pub struct Session {
+    pub conn: duckdb::Connection,
+    pub alias: String,
+    /// Optional lockdown settings this DuckDB build refused.
+    pub skipped: Vec<Skipped>,
+}
+
+pub struct SessionBuilder {
+    policy: LockdownPolicy,
+    spec: AttachSpec,
+    paths: Paths,
+}
+
+impl SessionBuilder {
+    /// Starts from the strict policy, allowing the catalog endpoint and
+    /// `storage_prefix` (e.g. `s3://` or `s3://lake/`) once external access is off.
+    pub fn new(spec: AttachSpec, storage_prefix: &str) -> Self {
+        let allowed = vec![format!("{}/", spec.endpoint), storage_prefix.to_string()];
+        Self {
+            policy: LockdownPolicy::strict(allowed),
+            spec,
+            paths: Paths::default(),
+        }
+    }
+
+    /// Drops one lockdown setting (diagnostics; see `LockdownPolicy::without`).
+    pub fn without_setting(mut self, name: &str) -> Self {
+        self.policy = self.policy.without(name);
+        self
+    }
+
+    pub fn extension_dir(mut self, dir: Option<String>) -> Self {
+        self.paths.extension_dir = dir;
+        self
+    }
+
+    pub fn temp_dir(mut self, dir: Option<String>) -> Self {
+        self.paths.temp_dir = dir;
+        self
+    }
+
+    pub fn steps(&self) -> Vec<Step> {
+        plan::plan(&self.policy, &self.spec, &self.paths)
+    }
+
+    /// Opens an in-memory database and runs the plan.
+    pub fn build(&self) -> Result<Session, SessionError> {
+        let fail = |label: &str, e: &dyn std::fmt::Display| SessionError {
+            label: label.into(),
+            error: e.to_string(),
+        };
+        let conn = duckdb::Connection::open_in_memory().map_err(|e| fail("open", &e))?;
+        let mut skipped = vec![];
+        for step in self.steps() {
+            if let Err(e) = conn.execute_batch(&step.sql) {
+                // Never echo the statement: a secret step carries the token.
+                let msg = self.spec.redact(&e.to_string());
+                match step.kind {
+                    StepKind::Lockdown { required: false } => skipped.push(Skipped {
+                        label: step.label,
+                        error: msg,
+                    }),
+                    _ => {
+                        return Err(SessionError {
+                            label: step.label,
+                            error: msg,
+                        });
+                    }
+                }
+            }
+        }
+        Ok(Session {
+            conn,
+            alias: self.spec.alias.clone(),
+            skipped,
+        })
+    }
+}

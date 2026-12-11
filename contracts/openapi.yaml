@@ -13,70 +13,627 @@ info:
     conventions (max_results/page_token pagination, ErrorResponse).
     Deviation from the contract-first default: errors use UC's
     {error_code, message} shape everywhere, not {detail}, because layer 1
-    must be wire-compatible.
+    must be wire-compatible. Exception: operations tagged `iceberg` follow
+    the Apache Iceberg REST catalog spec, including its error model
+    (IcebergErrorResponse), because Iceberg clients parse it.
 servers:
   - url: http://localhost/api
-    description: local placeholder; no port assigned yet
+    description: local placeholder; the dev metastore listens on LAKE_LISTEN
 tags:
   - name: catalog
   - name: permissions
   - name: credentials
   - name: iceberg
   - name: jobs
+  - name: workspaces
+  - name: identity
+  - name: serving
 security:
   - platformToken: []
-paths: {}
-x-planned-operations:
-  # Specified, not implemented. A PR that implements one moves the whole
-  # block into `paths`; the guard then requires a real route for it.
-  # x-authz (P-AUTHZ-02): what every operation checks, one string each -
-  #   "check <type> <PRIVILEGE>"  deny unless the caller holds it (can_*)
-  #   "filter <type> <PRIVILEGE>" return only objects the caller holds it on
-  #   "authenticated"             a valid platform token is enough
-  # <type> is a business-spec securable or workspace_objects type, or "any"
-  # (taken from the path); a trailing "when external" applies the check to
-  # external engines only (business-spec identity.rules).
-  # Phase 1 (architecture.yaml#rollout.phase_1):
+# x-authz (P-AUTHZ-02): what every operation checks, one string each -
+#   "check <type> <PRIVILEGE>"  deny unless the caller holds it (can_*); a
+#                               check may be conditional on the request
+#                               (e.g. MODIFY only for READ_WRITE)
+#   "filter <type> <PRIVILEGE>" narrow the response to what the caller holds
+#                               it on (list items, visible assignments, the
+#                               scope of vended credentials)
+#   "authenticated"             a valid platform token is enough
+# <type> is a business-spec securable or workspace_objects type, or "any"
+# (taken from the path); a trailing "when external" applies the check to
+# external engines only (business-spec identity.rules).
+# Guards: tests/test_spec.py (grammar), crates/metastore/tests/contract_guards.rs
+# (routes and declared checks equal this file) and the metastore's
+# application tests (each handler makes exactly these checks).
+paths:
+  /2.1/unity-catalog/metastore_summary:
+    get:
+      operationId: getMetastoreSummary
+      tags: [catalog]
+      x-authz: [authenticated]
+      responses:
+        "200":
+          description: The account's metastore.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [metastore_id]
+                properties:
+                  metastore_id: { type: string, format: uuid }
+                  name: { type: string }
+        default: { $ref: "#/components/responses/Error" }
   /2.1/unity-catalog/catalogs:
-    get: { operationId: listCatalogs, tags: [catalog], x-authz: [filter catalog BROWSE] }
-    post: { operationId: createCatalog, tags: [catalog], x-authz: [check metastore CREATE CATALOG] }
+    get:
+      operationId: listCatalogs
+      tags: [catalog]
+      x-authz: [filter catalog BROWSE]
+      parameters:
+        - $ref: "#/components/parameters/MaxResults"
+        - $ref: "#/components/parameters/PageToken"
+      responses:
+        "200":
+          description: >-
+            One page of the catalogs the caller may browse. A page may be
+            empty while next_page_token is set; page until it is absent
+            (AC-LIST-01).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [catalogs]
+                properties:
+                  catalogs: { type: array, items: { $ref: "#/components/schemas/CatalogInfo" } }
+                  next_page_token: { type: string }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createCatalog
+      tags: [catalog]
+      x-authz: [check metastore CREATE CATALOG]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateCatalog" }
+      responses:
+        "200":
+          description: The new catalog; the caller owns it.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CatalogInfo" }
+        default: { $ref: "#/components/responses/Error" }
   /2.1/unity-catalog/catalogs/{name}:
-    get: { operationId: getCatalog, tags: [catalog], x-authz: [check catalog BROWSE] }
+    get:
+      operationId: getCatalog
+      tags: [catalog]
+      x-authz: [check catalog BROWSE]
+      description: A catalog the caller may not browse answers NOT_FOUND (business-spec errors).
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: The catalog.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CatalogInfo" }
+        default: { $ref: "#/components/responses/Error" }
   /2.1/unity-catalog/schemas:
-    get: { operationId: listSchemas, tags: [catalog], x-authz: [check catalog USE CATALOG, filter schema USE SCHEMA] }
-    post: { operationId: createSchema, tags: [catalog], x-authz: [check catalog CREATE SCHEMA] }
+    get:
+      operationId: listSchemas
+      tags: [catalog]
+      x-authz: [check catalog USE CATALOG, filter schema USE SCHEMA]
+      parameters:
+        - { name: catalog_name, in: query, required: true, schema: { type: string } }
+        - $ref: "#/components/parameters/MaxResults"
+        - $ref: "#/components/parameters/PageToken"
+      responses:
+        "200":
+          description: One page of schemas (may be empty while next_page_token is set).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [schemas]
+                properties:
+                  schemas: { type: array, items: { $ref: "#/components/schemas/SchemaInfo" } }
+                  next_page_token: { type: string }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createSchema
+      tags: [catalog]
+      x-authz: [check catalog CREATE SCHEMA]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateSchema" }
+      responses:
+        "200":
+          description: The new schema; the caller owns it.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SchemaInfo" }
+        default: { $ref: "#/components/responses/Error" }
   /2.1/unity-catalog/tables:
-    get: { operationId: listTables, tags: [catalog], x-authz: [check schema USE SCHEMA, filter table SELECT] }
+    get:
+      operationId: listTables
+      tags: [catalog]
+      x-authz: [check schema USE SCHEMA, filter table SELECT]
+      parameters:
+        - { name: catalog_name, in: query, required: true, schema: { type: string } }
+        - { name: schema_name, in: query, required: true, schema: { type: string } }
+        - { name: max_results, in: query, schema: { type: integer, maximum: 50 } }
+        - $ref: "#/components/parameters/PageToken"
+      responses:
+        "200":
+          description: One page of tables (may be empty while next_page_token is set).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tables]
+                properties:
+                  tables: { type: array, items: { $ref: "#/components/schemas/TableInfo" } }
+                  next_page_token: { type: string }
+        default: { $ref: "#/components/responses/Error" }
   /2.1/unity-catalog/tables/{full_name}:
-    get: { operationId: getTable, tags: [catalog], x-authz: [check table SELECT] }
+    get:
+      operationId: getTable
+      tags: [catalog]
+      x-authz: [check table SELECT]
+      parameters:
+        - { name: full_name, in: path, required: true, schema: { type: string }, description: catalog.schema.table }
+      responses:
+        "200":
+          description: The table, with columns from its current Iceberg schema.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TableInfo" }
+        default: { $ref: "#/components/responses/Error" }
   /2.1/unity-catalog/permissions/{securable_type}/{full_name}:
-    get: { operationId: getPermissions, tags: [permissions], x-authz: [filter any MANAGE] }
-    patch: { operationId: updatePermissions, tags: [permissions], x-authz: [check any MANAGE] }
+    get:
+      operationId: getPermissions
+      tags: [permissions]
+      x-authz: [filter any MANAGE]
+      description: >-
+        Callers holding MANAGE see every direct grant; others see only their
+        own. Phase 1 serves securable types metastore (full_name = id or
+        name), catalog, schema and table.
+      parameters:
+        - $ref: "#/components/parameters/SecurableType"
+        - $ref: "#/components/parameters/FullName"
+        - { name: principal, in: query, schema: { type: string } }
+      responses:
+        "200":
+          description: Direct grants.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PermissionsList" }
+        default: { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: updatePermissions
+      tags: [permissions]
+      x-authz: [check any MANAGE]
+      description: >-
+        Grants and revokes in one metastore transaction with their tuple
+        operations (outbox), applied to the authorization store before the
+        response (data_paths.grant_change). A privilege that does not apply
+        to the securable type is INVALID_PARAMETER_VALUE. Privileges are
+        accepted with spaces (canonical) or underscores (Databricks alias).
+      parameters:
+        - $ref: "#/components/parameters/SecurableType"
+        - $ref: "#/components/parameters/FullName"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdatePermissions" }
+      responses:
+        "200":
+          description: All direct grants after the change.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PermissionsList" }
+        default: { $ref: "#/components/responses/Error" }
   /2.1/unity-catalog/temporary-table-credentials:
     post:
       operationId: generateTemporaryTableCredentials
       tags: [credentials]
-      x-authz: [check table SELECT, check schema EXTERNAL USE SCHEMA when external]
+      x-authz: [check table SELECT, check table MODIFY, check schema EXTERNAL USE SCHEMA when external]
+      description: >-
+        STS credentials scoped to the table's location only, read-only for
+        READ and read-write for READ_WRITE (MODIFY is checked only then),
+        expiring within one hour (P-CRED-01, AC-CRED-01).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [table_id, operation]
+              properties:
+                table_id: { type: string, format: uuid }
+                operation: { type: string, enum: [READ, READ_WRITE] }
+      responses:
+        "200":
+          description: Temporary credentials.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TemporaryCredentials" }
+        default: { $ref: "#/components/responses/Error" }
   /2.1/unity-catalog/iceberg/v1/config:
-    get: { operationId: icebergGetConfig, tags: [iceberg], x-authz: [check catalog USE CATALOG] }
+    get:
+      operationId: icebergGetConfig
+      tags: [iceberg]
+      x-authz: [check catalog USE CATALOG]
+      parameters:
+        - { name: warehouse, in: query, required: true, schema: { type: string }, description: The catalog name. }
+      responses:
+        "200":
+          description: Catalog config; overrides.prefix is catalogs/<catalog>.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [defaults, overrides]
+                properties:
+                  defaults: { type: object, additionalProperties: { type: string } }
+                  overrides: { type: object, additionalProperties: { type: string } }
+                  endpoints: { type: array, items: { type: string } }
+        default: { $ref: "#/components/responses/IcebergError" }
+  /2.1/unity-catalog/iceberg/v1/catalogs/{catalog}/namespaces:
+    get:
+      operationId: icebergListNamespaces
+      tags: [iceberg]
+      x-authz: [check catalog USE CATALOG, filter schema USE SCHEMA]
+      parameters:
+        - $ref: "#/components/parameters/Catalog"
+        - { name: parent, in: query, schema: { type: string }, description: Namespaces are single-level; a parent lists nothing. }
+        - $ref: "#/components/parameters/IcebergPageToken"
+        - $ref: "#/components/parameters/IcebergPageSize"
+      responses:
+        "200":
+          description: One page of namespaces (schemas).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [namespaces]
+                properties:
+                  namespaces: { type: array, items: { $ref: "#/components/schemas/IcebergNamespace" } }
+                  next-page-token: { type: string }
+        default: { $ref: "#/components/responses/IcebergError" }
+    post:
+      operationId: icebergCreateNamespace
+      tags: [iceberg]
+      x-authz: [check catalog CREATE SCHEMA]
+      parameters:
+        - $ref: "#/components/parameters/Catalog"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/IcebergNamespaceBody" }
+      responses:
+        "200":
+          description: The new namespace (schema).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/IcebergNamespaceBody" }
+        default: { $ref: "#/components/responses/IcebergError" }
+  /2.1/unity-catalog/iceberg/v1/catalogs/{catalog}/namespaces/{schema}:
+    get:
+      operationId: icebergLoadNamespace
+      tags: [iceberg]
+      x-authz: [check schema USE SCHEMA]
+      parameters:
+        - $ref: "#/components/parameters/Catalog"
+        - $ref: "#/components/parameters/Namespace"
+      responses:
+        "200":
+          description: The namespace and its properties.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/IcebergNamespaceBody" }
+        default: { $ref: "#/components/responses/IcebergError" }
+    head:
+      operationId: icebergNamespaceExists
+      tags: [iceberg]
+      x-authz: [check schema USE SCHEMA]
+      parameters:
+        - $ref: "#/components/parameters/Catalog"
+        - $ref: "#/components/parameters/Namespace"
+      responses:
+        "204": { description: The namespace exists. }
+        default: { $ref: "#/components/responses/IcebergError" }
   /2.1/unity-catalog/iceberg/v1/catalogs/{catalog}/namespaces/{schema}/tables:
-    post: { operationId: icebergCreateTable, tags: [iceberg], x-authz: [check schema CREATE TABLE] }
+    get:
+      operationId: icebergListTables
+      tags: [iceberg]
+      x-authz: [check schema USE SCHEMA, filter table SELECT]
+      parameters:
+        - $ref: "#/components/parameters/Catalog"
+        - $ref: "#/components/parameters/Namespace"
+        - $ref: "#/components/parameters/IcebergPageToken"
+        - $ref: "#/components/parameters/IcebergPageSize"
+      responses:
+        "200":
+          description: One page of table identifiers.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [identifiers]
+                properties:
+                  identifiers: { type: array, items: { $ref: "#/components/schemas/IcebergTableIdentifier" } }
+                  next-page-token: { type: string }
+        default: { $ref: "#/components/responses/IcebergError" }
+    post:
+      operationId: icebergCreateTable
+      tags: [iceberg]
+      x-authz: [check schema CREATE TABLE, check schema EXTERNAL USE SCHEMA when external]
+      description: >-
+        Creates a managed Iceberg table at
+        s3://<bucket>/metastore/<catalog_id>/<schema_id>/<table_id>; a client
+        location is refused unless it equals that. stage-create records an
+        invisible table that the first commit (assert-create) makes live.
+      parameters:
+        - $ref: "#/components/parameters/Catalog"
+        - $ref: "#/components/parameters/Namespace"
+        - $ref: "#/components/parameters/AccessDelegation"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, schema]
+              properties:
+                name: { type: string }
+                location: { type: string }
+                schema: { type: object, description: Iceberg schema }
+                partition-spec: { type: object }
+                write-order: { type: object }
+                stage-create: { type: boolean }
+                properties: { type: object, additionalProperties: { type: string } }
+      responses:
+        "200":
+          description: The table, with read-write vended credentials when asked for.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/IcebergLoadTableResult" }
+        default: { $ref: "#/components/responses/IcebergError" }
   /2.1/unity-catalog/iceberg/v1/catalogs/{catalog}/namespaces/{schema}/tables/{table}:
     get:
       operationId: icebergLoadTable
       tags: [iceberg]
-      x-authz: [check table SELECT, check schema EXTERNAL USE SCHEMA when external]
-    post: { operationId: icebergCommitTable, tags: [iceberg], x-authz: [check table MODIFY] }
+      x-authz: [check table SELECT, filter table MODIFY, check schema EXTERNAL USE SCHEMA when external]
+      description: >-
+        With X-Iceberg-Access-Delegation vended-credentials, `config` and
+        `storage-credentials` carry STS credentials for the table prefix only
+        (s3.endpoint, s3.path-style-access, s3.region, s3.access-key-id,
+        s3.secret-access-key, s3.session-token); they are read-write when the
+        caller holds MODIFY (the filter), read-only otherwise.
+      parameters:
+        - $ref: "#/components/parameters/Catalog"
+        - $ref: "#/components/parameters/Namespace"
+        - $ref: "#/components/parameters/Table"
+        - $ref: "#/components/parameters/AccessDelegation"
+      responses:
+        "200":
+          description: Current metadata and, when asked for, credentials.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/IcebergLoadTableResult" }
+        default: { $ref: "#/components/responses/IcebergError" }
+    head:
+      operationId: icebergTableExists
+      tags: [iceberg]
+      x-authz: [check table SELECT]
+      parameters:
+        - $ref: "#/components/parameters/Catalog"
+        - $ref: "#/components/parameters/Namespace"
+        - $ref: "#/components/parameters/Table"
+      responses:
+        "204": { description: The table exists. }
+        default: { $ref: "#/components/responses/IcebergError" }
+    post:
+      operationId: icebergCommitTable
+      tags: [iceberg]
+      x-authz: [check table MODIFY]
+      description: >-
+        Checks requirements, applies updates, writes the next metadata file
+        with the service identity and compare-and-swaps the pointer in the
+        metastore database. A failed requirement or a lost race is 409
+        CommitFailedException; the client reloads and retries.
+      parameters:
+        - $ref: "#/components/parameters/Catalog"
+        - $ref: "#/components/parameters/Namespace"
+        - $ref: "#/components/parameters/Table"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/IcebergTableChange" }
+      responses:
+        "200":
+          description: The committed metadata.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [metadata-location, metadata]
+                properties:
+                  metadata-location: { type: string }
+                  metadata: { type: object }
+        default: { $ref: "#/components/responses/IcebergError" }
+    delete:
+      operationId: icebergDropTable
+      tags: [iceberg]
+      x-authz: [check table MANAGE]
+      description: Drops the catalog entry, its grants and tuples. Data files are not purged yet.
+      parameters:
+        - $ref: "#/components/parameters/Catalog"
+        - $ref: "#/components/parameters/Namespace"
+        - $ref: "#/components/parameters/Table"
+        - { name: purgeRequested, in: query, schema: { type: boolean } }
+      responses:
+        "204": { description: Dropped. }
+        default: { $ref: "#/components/responses/IcebergError" }
+  /2.1/unity-catalog/iceberg/v1/catalogs/{catalog}/transactions/commit:
+    post:
+      operationId: icebergCommitTransaction
+      tags: [iceberg]
+      x-authz: [check table MODIFY]
+      description: All-or-nothing commit of several tables of one catalog (one metastore transaction).
+      parameters:
+        - $ref: "#/components/parameters/Catalog"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [table-changes]
+              properties:
+                table-changes:
+                  type: array
+                  items:
+                    allOf:
+                      - $ref: "#/components/schemas/IcebergTableChange"
+                      - required: [identifier]
+      responses:
+        "204": { description: Committed. }
+        default: { $ref: "#/components/responses/IcebergError" }
   /1.0/lake/jobs:
-    post: { operationId: submitJob, tags: [jobs], x-authz: [authenticated] }
+    post:
+      operationId: submitJob
+      tags: [jobs]
+      x-authz: [authenticated]
+      description: Records a pending job and returns 202 (P-PLANE-01); the caller becomes IS_OWNER and run-as.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind]
+              properties:
+                kind: { type: string, enum: [ingest, transform, quality_scan, sync, export] }
+                max_attempts: { type: integer, minimum: 1, maximum: 100, default: 3 }
+                payload: { type: object }
+      responses:
+        "202":
+          description: Job queued.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Job" }
+        default: { $ref: "#/components/responses/Error" }
   /1.0/lake/jobs/{id}:
-    get: { operationId: getJob, tags: [jobs], x-authz: [check job CAN_VIEW] }
+    get:
+      operationId: getJob
+      tags: [jobs]
+      x-authz: [check job CAN_VIEW]
+      parameters:
+        - $ref: "#/components/parameters/JobId"
+      responses:
+        "200":
+          description: The job.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Job" }
+        default: { $ref: "#/components/responses/Error" }
   /1.0/lake/jobs/{id}/cancel:
-    post: { operationId: cancelJob, tags: [jobs], x-authz: [check job CAN_MANAGE_RUN] }
+    post:
+      operationId: cancelJob
+      tags: [jobs]
+      x-authz: [check job CAN_MANAGE_RUN]
+      description: pending or running -> cancelled; any other state is INVALID_PARAMETER_VALUE.
+      parameters:
+        - $ref: "#/components/parameters/JobId"
+      responses:
+        "200":
+          description: The cancelled job.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Job" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/jobs/{id}/permissions:
+    get:
+      operationId: getJobPermissions
+      tags: [jobs]
+      x-authz: [check job CAN_MANAGE]
+      parameters:
+        - $ref: "#/components/parameters/JobId"
+      responses:
+        "200":
+          description: The job's ACL (levels CAN_VIEW, CAN_MANAGE_RUN, CAN_MANAGE; the owner as IS_OWNER).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PermissionsList" }
+        default: { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: updateJobPermissions
+      tags: [jobs]
+      x-authz: [check job CAN_MANAGE]
+      description: add/remove ACL levels; IS_OWNER cannot be granted.
+      parameters:
+        - $ref: "#/components/parameters/JobId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdatePermissions" }
+      responses:
+        "200":
+          description: The ACL after the change.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PermissionsList" }
+        default: { $ref: "#/components/responses/Error" }
+x-planned-operations:
+  # Specified, not implemented. A PR that implements one moves the whole
+  # block into `paths`; the guard then requires a real route for it.
+  # x-served-by names the component that serves an operation when it is not
+  # the metastore (architecture.yaml#components).
+  # Phase 2 (architecture.yaml#rollout.phase_2):
+  /2.1/unity-catalog/catalogs/{name}:
+    patch: { operationId: updateCatalog, tags: [catalog], x-authz: [check catalog MANAGE] }
+  /2.1/unity-catalog/bindings/{securable_type}/{securable_name}:
+    get: { operationId: getBindings, tags: [catalog], x-authz: [check catalog BROWSE] }
+    patch: { operationId: updateBindings, tags: [catalog], x-authz: [check catalog MANAGE] }
+  /1.0/lake/workspaces:
+    get: { operationId: listWorkspaces, tags: [workspaces], x-authz: [filter workspace MEMBER] }
+    post: { operationId: createWorkspace, tags: [workspaces], x-authz: [check account ACCOUNT_ADMIN] }
+  /1.0/lake/workspaces/{id}:
+    get: { operationId: getWorkspace, tags: [workspaces], x-authz: [check workspace MEMBER] }
+  /1.0/lake/workspaces/{id}/members:
+    get: { operationId: listWorkspaceMembers, tags: [workspaces], x-authz: [check workspace MEMBER] }
+    patch: { operationId: updateWorkspaceMembers, tags: [workspaces], x-authz: [check workspace WORKSPACE_ADMIN] }
+  /2.0/preview/scim/v2/Groups:
+    get: { operationId: listGroups, tags: [identity], x-authz: [authenticated] }
+    post: { operationId: createGroup, tags: [identity], x-authz: [check account ACCOUNT_ADMIN] }
+  /2.0/preview/scim/v2/Groups/{id}:
+    get: { operationId: getGroup, tags: [identity], x-authz: [authenticated] }
+    patch: { operationId: patchGroup, tags: [identity], x-authz: [check account ACCOUNT_ADMIN] }
+    delete: { operationId: deleteGroup, tags: [identity], x-authz: [check account ACCOUNT_ADMIN] }
+  /1.0/lake/data-tokens:
+    post: { operationId: createDataToken, tags: [serving], x-authz: [check workspace MEMBER] }
+  /1.0/lake/serving/marts:
+    get: { operationId: listMarts, tags: [serving], x-authz: [filter table SELECT] }
+    post: { operationId: createMart, tags: [serving], x-authz: [check table MANAGE] }
+  /1.0/lake/serving/marts/{id}/refresh:
+    post: { operationId: refreshMart, tags: [serving], x-authz: [check table MANAGE] }
+  /1.0/lake/query:
+    post:
+      operationId: runServingQuery
+      tags: [serving]
+      x-served-by: query_gateway
+      x-authz: [check workspace MEMBER, check table SELECT]
   # Later phases: volumes, functions, models, credentials, external
-  # locations, staging tables and the UC Delta API (read-only Delta); our
-  # extensions for workspaces and bindings, groups (SCIM), tags, policies
-  # (row filters, column masks), connections and foreign catalogs, lineage.
+  # locations, staging tables and the UC Delta API (read-only Delta); the
+  # /iceberg-rest alias; tags, policies (row filters, column masks),
+  # connections and foreign catalogs, lineage. Job claim, progress and
+  # completion are not REST: they ride the agent stream (agent.proto).
 components:
   securitySchemes:
     platformToken:
@@ -85,22 +642,77 @@ components:
       description: >-
         Platform token obtained by exchanging an IdP OIDC token at
         /api/1.0/unity-control/auth/tokens. The calling workspace travels in
-        the token, because catalog bindings depend on it.
+        the token, because catalog bindings depend on it. Until ADR-016 is
+        decided only static development tokens exist, refused unless the
+        server listens on loopback: `dev:<name>` (an external engine) and
+        `devjob:<name>` (a platform job worker acting for <name>, internal).
+  parameters:
+    MaxResults:
+      { name: max_results, in: query, schema: { type: integer, maximum: 1000 }, description: "0 or absent = server maximum; negative = INVALID_PARAMETER_VALUE" }
+    PageToken: { name: page_token, in: query, schema: { type: string } }
+    SecurableType:
+      name: securable_type
+      in: path
+      required: true
+      schema: { type: string, enum: [metastore, catalog, schema, table, function, volume, registered_model, external_location, credential] }
+    FullName: { name: full_name, in: path, required: true, schema: { type: string } }
+    Catalog: { name: catalog, in: path, required: true, schema: { type: string } }
+    Namespace: { name: schema, in: path, required: true, schema: { type: string }, description: Namespace (schema name; one level). }
+    Table: { name: table, in: path, required: true, schema: { type: string } }
+    IcebergPageToken: { name: pageToken, in: query, schema: { type: string } }
+    IcebergPageSize: { name: pageSize, in: query, schema: { type: integer } }
+    AccessDelegation:
+      { name: X-Iceberg-Access-Delegation, in: header, schema: { type: string }, description: "vended-credentials to receive storage credentials" }
+    JobId: { name: id, in: path, required: true, schema: { type: string, format: uuid } }
   responses:
     Error:
       description: Error
       content:
         application/json:
           schema: { $ref: "#/components/schemas/ErrorResponse" }
+    IcebergError:
+      description: Error in the Iceberg REST error model.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/IcebergErrorResponse" }
   schemas:
     ErrorResponse:
       type: object
       required: [error_code, message]
+      description: >-
+        401 answers error_code UNAUTHENTICATED and 500 answers INTERNAL_ERROR;
+        neither is in business-spec errors yet, so they are not in the enum.
       properties:
         error_code:
           type: string
-          enum: [PERMISSION_DENIED, NOT_FOUND, ALREADY_EXISTS, INVALID_PARAMETER_VALUE]
+          enum: [PERMISSION_DENIED, NOT_FOUND, ALREADY_EXISTS, INVALID_PARAMETER_VALUE, UNAUTHENTICATED, INTERNAL_ERROR]
         message: { type: string }
+    IcebergErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [message, type, code]
+          properties:
+            message: { type: string }
+            type:
+              type: string
+              description: >-
+                NotAuthorizedException (401), ForbiddenException (403),
+                NoSuchWarehouseException / NoSuchNamespaceException /
+                NoSuchTableException (404), AlreadyExistsException and
+                CommitFailedException (409), BadRequestException (400),
+                ServerErrorException (500).
+            code: { type: integer }
+    CreateCatalog:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string }
+        comment: { type: string }
+        properties: { type: object, additionalProperties: { type: string } }
+        storage_root: { type: string, description: Refused in phase 1 (managed storage only). }
     CatalogInfo:
       type: object
       required: [name, owner, created_at]
@@ -109,13 +721,52 @@ components:
         name: { type: string }
         owner: { type: string }
         comment: { type: [string, "null"] }
+        properties: { type: object, additionalProperties: { type: string } }
         storage_root: { type: [string, "null"] }
+        storage_location: { type: [string, "null"] }
         isolation_mode:
           type: string
           enum: [OPEN, ISOLATED]
           description: Extension (ADR-003 layer 3).
         browse_only: { type: boolean }
         created_at: { type: integer, description: epoch ms }
+        created_by: { type: string }
+        updated_at: { type: integer }
+        updated_by: { type: string }
+    CreateSchema:
+      type: object
+      required: [name, catalog_name]
+      properties:
+        name: { type: string }
+        catalog_name: { type: string }
+        comment: { type: string }
+        properties: { type: object, additionalProperties: { type: string } }
+    SchemaInfo:
+      type: object
+      required: [name, catalog_name, full_name, owner, created_at]
+      properties:
+        schema_id: { type: string, format: uuid }
+        name: { type: string }
+        catalog_name: { type: string }
+        full_name: { type: string }
+        owner: { type: string }
+        comment: { type: string }
+        properties: { type: object, additionalProperties: { type: string } }
+        browse_only: { type: boolean }
+        created_at: { type: integer }
+        created_by: { type: string }
+        updated_at: { type: integer }
+        updated_by: { type: string }
+    ColumnInfo:
+      type: object
+      properties:
+        name: { type: string }
+        type_text: { type: string }
+        type_name: { type: string }
+        type_json: { type: string }
+        position: { type: integer }
+        nullable: { type: boolean }
+        comment: { type: string }
     TableInfo:
       type: object
       required: [name, catalog_name, schema_name, table_type, data_source_format, owner]
@@ -130,8 +781,16 @@ components:
         data_source_format:
           type: string
           enum: [ICEBERG, DELTA, PARQUET, CSV, JSON]
+        columns: { type: array, items: { $ref: "#/components/schemas/ColumnInfo" } }
         storage_location: { type: [string, "null"] }
         owner: { type: string }
+        comment: { type: string }
+        properties: { type: object, additionalProperties: { type: string } }
+        browse_only: { type: boolean }
+        created_at: { type: integer }
+        created_by: { type: string }
+        updated_at: { type: integer }
+        updated_by: { type: string }
     PermissionsChange:
       type: object
       required: [principal]
@@ -139,6 +798,23 @@ components:
         principal: { type: string }
         add: { type: array, items: { type: string } }
         remove: { type: array, items: { type: string } }
+    UpdatePermissions:
+      type: object
+      required: [changes]
+      properties:
+        changes: { type: array, items: { $ref: "#/components/schemas/PermissionsChange" } }
+    PermissionsList:
+      type: object
+      required: [privilege_assignments]
+      properties:
+        privilege_assignments:
+          type: array
+          items:
+            type: object
+            required: [principal, privileges]
+            properties:
+              principal: { type: string }
+              privileges: { type: array, items: { type: string } }
     TemporaryCredentials:
       type: object
       required: [expiration_time, url]
@@ -161,6 +837,42 @@ components:
                 path_style_access: { type: boolean }
         expiration_time: { type: integer, description: epoch ms }
         url: { type: string }
+    IcebergNamespace:
+      type: array
+      items: { type: string }
+    IcebergNamespaceBody:
+      type: object
+      required: [namespace]
+      properties:
+        namespace: { $ref: "#/components/schemas/IcebergNamespace" }
+        properties: { type: object, additionalProperties: { type: string } }
+    IcebergTableIdentifier:
+      type: object
+      required: [namespace, name]
+      properties:
+        namespace: { $ref: "#/components/schemas/IcebergNamespace" }
+        name: { type: string }
+    IcebergTableChange:
+      type: object
+      properties:
+        identifier: { $ref: "#/components/schemas/IcebergTableIdentifier" }
+        requirements: { type: array, items: { type: object }, description: Iceberg TableRequirement }
+        updates: { type: array, items: { type: object }, description: Iceberg TableUpdate }
+    IcebergLoadTableResult:
+      type: object
+      required: [metadata]
+      properties:
+        metadata-location: { type: string, description: Absent for a staged create. }
+        metadata: { type: object, description: Iceberg TableMetadata }
+        config: { type: object, additionalProperties: { type: string } }
+        storage-credentials:
+          type: array
+          items:
+            type: object
+            required: [prefix, config]
+            properties:
+              prefix: { type: string }
+              config: { type: object, additionalProperties: { type: string } }
     Job:
       type: object
       required: [id, workspace_id, kind, status, attempt, max_attempts, created_at]
@@ -173,6 +885,8 @@ components:
         status:
           type: string
           enum: [pending, running, succeeded, failed, cancelled]
+        owner: { type: string }
+        run_as: { type: string }
         attempt: { type: integer }
         max_attempts: { type: integer }
         claimed_by: { type: [string, "null"] }
