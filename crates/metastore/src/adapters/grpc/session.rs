@@ -62,6 +62,7 @@ fn to_proto(spec: JobSpec) -> proto::JobSpec {
             snapshot_id: t.snapshot_id,
             database: t.database,
             target_table: t.target_table,
+            drop: t.drop,
         }),
         change_feed: spec.change_feed.map(|f| proto::ChangeFeed {
             change_feed_id: f.change_feed_id,
@@ -69,6 +70,8 @@ fn to_proto(spec: JobSpec) -> proto::JobSpec {
             source_table: f.source_table,
             target_table: f.target_table,
             slot_name: f.slot_name,
+            drop: f.drop,
+            backfill: f.backfill,
         }),
         oltp_provision: spec.oltp_provision.map(|p| proto::OltpProvision {
             database: p.database,

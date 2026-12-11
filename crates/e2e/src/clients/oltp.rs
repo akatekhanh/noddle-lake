@@ -73,6 +73,16 @@ impl Api {
         self.expect_ok("POST", &path, json!({})).await
     }
 
+    /// DELETE of an OLTP resource (instance, synced table, change feed):
+    /// the 200 body (`cleanup_job_id` for a synced table or feed).
+    pub async fn delete_oltp(&self, path: &str) -> Result<Value> {
+        let (s, v) = self.call("DELETE", path, None, &[]).await?;
+        if s != 200 {
+            bail!("DELETE {path}: HTTP {s} {v}");
+        }
+        Ok(v)
+    }
+
     pub async fn get_change_feed(&self, id: &str) -> Result<Value> {
         let path = format!("/1.0/lake/change-feeds/{id}");
         let (s, v) = self.call("GET", &path, None, &[]).await?;
@@ -124,6 +134,12 @@ impl OltpDb {
             out.push(cells);
         }
         Ok(out)
+    }
+
+    /// Whether a one-row, one-column boolean query answers true.
+    pub async fn holds(&mut self, sql: &str) -> Result<bool> {
+        let value: bool = sqlx::query_scalar(sql).fetch_one(&mut self.conn).await?;
+        Ok(value)
     }
 
     /// `obj_description` of a table: the synced table's source and snapshot.

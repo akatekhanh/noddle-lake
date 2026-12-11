@@ -8,7 +8,7 @@
 use lake_agent::adapters::clickhouse::ClickHouse;
 use lake_agent::adapters::control::runtime::AgentRuntime;
 use lake_agent::adapters::control::tls::TlsMaterial;
-use lake_agent::adapters::faults::ExitAfterLakeCommit;
+use lake_agent::adapters::faults::{ExitAfterLakeCommit, SlowBackfill};
 use lake_agent::adapters::metastore::Metastore;
 use lake_agent::adapters::proxy::grant::GrantVerifier;
 use lake_agent::adapters::proxy::{CatalogProxy, listen};
@@ -66,8 +66,12 @@ fn executor(config: &AgentConfig, catalog_base: &str) -> anyhow::Result<JobExecu
     if let Some(oltp) = config.oltp.clone() {
         executor = executor.with_oltp(Arc::new(StaticServer::new(oltp)));
     }
-    if config.test_fault.as_deref() == Some("exit_after_lake_commit") {
-        executor = executor.with_faults(Arc::new(ExitAfterLakeCommit));
+    match config.test_fault.as_deref() {
+        Some("exit_after_lake_commit") => {
+            executor = executor.with_faults(Arc::new(ExitAfterLakeCommit));
+        }
+        Some("slow_backfill") => executor = executor.with_faults(Arc::new(SlowBackfill)),
+        _ => {}
     }
     Ok(executor)
 }

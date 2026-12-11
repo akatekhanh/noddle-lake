@@ -1171,6 +1171,45 @@ paths:
             application/json:
               schema: { type: object }
         default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/database-instances/{name}/permissions:
+    get:
+      operationId: getDatabaseInstancePermissions
+      tags: [oltp]
+      x-authz: [check database_instance CAN_MANAGE]
+      description: The instance's ACL (business-spec workspace_objects database_instance), like getJobPermissions.
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: The instance's ACL (levels CAN_USE, CAN_MANAGE; the owner as IS_OWNER).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PermissionsList" }
+        default: { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: updateDatabaseInstancePermissions
+      tags: [oltp]
+      x-authz: [check database_instance CAN_MANAGE]
+      description: >-
+        Add or remove CAN_USE / CAN_MANAGE for users and groups (a principal
+        naming a group grants to its members); IS_OWNER cannot be granted
+        (transfer is a separate owner-only change) and is
+        INVALID_PARAMETER_VALUE. Written through the outbox like every other
+        tuple (P-SOT-02); a revoke is enforced on the principal's next call.
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdatePermissions" }
+      responses:
+        "200":
+          description: The ACL after the change.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PermissionsList" }
+        default: { $ref: "#/components/responses/Error" }
   /1.0/lake/synced-tables:
     get:
       operationId: listSyncedTables
@@ -1232,15 +1271,23 @@ paths:
       operationId: deleteSyncedTable
       tags: [oltp]
       x-authz: [check database_instance CAN_MANAGE]
-      description: Forget the synced table; its Postgres table is dropped with the instance.
+      description: >-
+        Remove the synced table and, in the same transaction, queue a
+        sync_table job with drop=true that drops its Postgres table. A copy
+        queued earlier is refused at claim time. If cleanup fails for good,
+        dropping the instance still removes the table.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
       responses:
         "200":
-          description: Deleted.
+          description: Deleted; the cleanup job that drops the Postgres object.
           content:
             application/json:
-              schema: { type: object }
+              schema:
+                type: object
+                required: [cleanup_job_id]
+                properties:
+                  cleanup_job_id: { type: string, format: uuid }
         default: { $ref: "#/components/responses/Error" }
   /1.0/lake/synced-tables/{id}/refresh:
     post:
@@ -1322,15 +1369,22 @@ paths:
       operationId: deleteChangeFeed
       tags: [oltp]
       x-authz: [check database_instance CAN_MANAGE]
-      description: Forget the feed; its slot and publication are dropped with the instance.
+      description: >-
+        Remove the feed and, in the same transaction, queue a change_feed job
+        with drop=true that drops its slot and publication. If cleanup fails
+        for good, dropping the instance still removes them.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
       responses:
         "200":
-          description: Deleted.
+          description: Deleted; the cleanup job that drops the Postgres object.
           content:
             application/json:
-              schema: { type: object }
+              schema:
+                type: object
+                required: [cleanup_job_id]
+                properties:
+                  cleanup_job_id: { type: string, format: uuid }
         default: { $ref: "#/components/responses/Error" }
   /1.0/lake/change-feeds/{id}/refresh:
     post:

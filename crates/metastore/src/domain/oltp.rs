@@ -7,6 +7,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use super::DomainError;
+use super::privilege::PermissionsChange;
 
 /// workspace_objects.database_instance ladder; each level includes the ones before it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -39,6 +40,17 @@ impl InstanceLevel {
             .ok_or_else(|| DomainError::Invalid(format!("unknown instance level {raw:?}")))
     }
 
+    /// Relation a grant of this level writes; IS_OWNER is ownership, not a
+    /// grant (business-spec workspace_objects database_instance).
+    pub fn grant_relation(self) -> Result<String, DomainError> {
+        match self {
+            InstanceLevel::IsOwner => Err(DomainError::Invalid(
+                "IS_OWNER is set by ownership transfer, not granted".into(),
+            )),
+            l => Ok(format!("g_{}", l.name().to_ascii_lowercase())),
+        }
+    }
+
     /// The can_* relation of authz/model.fga (database_instance).
     pub fn check_relation(self) -> String {
         match self {
@@ -46,6 +58,33 @@ impl InstanceLevel {
             InstanceLevel::CanManage => "can_manage".into(),
             InstanceLevel::IsOwner => "can_own".into(),
         }
+    }
+}
+
+impl PermissionsChange<InstanceLevel> {
+    /// Parse one ACL change of a database instance; IS_OWNER is refused.
+    pub fn parse_instance(
+        principal: &str,
+        add: &[String],
+        remove: &[String],
+    ) -> Result<Self, DomainError> {
+        if principal.trim().is_empty() {
+            return Err(DomainError::Invalid("principal must not be empty".into()));
+        }
+        let parse = |v: &[String]| -> Result<Vec<InstanceLevel>, DomainError> {
+            v.iter()
+                .map(|s| {
+                    let l = InstanceLevel::parse(s)?;
+                    l.grant_relation()?;
+                    Ok(l)
+                })
+                .collect()
+        };
+        Ok(PermissionsChange {
+            principal: principal.to_string(),
+            add: parse(add)?,
+            remove: parse(remove)?,
+        })
     }
 }
 
@@ -222,6 +261,24 @@ mod tests {
         assert!(DatabaseInstance::check_name("app_db").is_ok());
         assert!(DatabaseInstance::check_name("App").is_err());
         assert_eq!(SyncMode::parse("triggered").unwrap(), SyncMode::Triggered);
+    }
+
+    // covers("AC-OLTP-05")
+    #[test]
+    fn instance_grants_write_g_relations_and_never_is_owner() {
+        assert_eq!(InstanceLevel::CanUse.grant_relation().unwrap(), "g_can_use");
+        assert_eq!(
+            InstanceLevel::CanManage.grant_relation().unwrap(),
+            "g_can_manage"
+        );
+        assert!(InstanceLevel::IsOwner.grant_relation().is_err());
+        let c = PermissionsChange::parse_instance("g", &["can use".into()], &[]).unwrap();
+        assert_eq!(c.add, vec![InstanceLevel::CanUse]);
+        for bad in ["IS_OWNER", "CAN_VIEW"] {
+            assert!(PermissionsChange::parse_instance("bob", &[bad.into()], &[]).is_err());
+            assert!(PermissionsChange::parse_instance("bob", &[], &[bad.into()]).is_err());
+        }
+        assert!(PermissionsChange::parse_instance(" ", &[], &[]).is_err());
     }
 
     #[test]

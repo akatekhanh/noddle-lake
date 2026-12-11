@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use uuid::Uuid;
 
 use crate::application::AppResult;
-use crate::domain::{ChangeFeed, DatabaseInstance, SyncedTable};
+use crate::domain::{ChangeFeed, DatabaseInstance, InstanceLevel, SyncedTable};
 
 #[async_trait]
 pub trait OltpRepository: Send {
@@ -24,6 +24,23 @@ pub trait OltpRepository: Send {
     async fn delete_instance(&mut self, id: Uuid) -> AppResult<bool>;
     /// Synced tables plus change feeds of the instance.
     async fn dependents(&mut self, instance: Uuid) -> AppResult<i64>;
+
+    /// The instance's granted ACL rows (CAN_USE, CAN_MANAGE), by principal.
+    async fn instance_acl(&mut self, instance: Uuid) -> AppResult<Vec<(String, InstanceLevel)>>;
+    /// True when the row was new.
+    async fn instance_acl_add(
+        &mut self,
+        instance: Uuid,
+        principal: &str,
+        level: InstanceLevel,
+    ) -> AppResult<bool>;
+    /// True when a row was removed.
+    async fn instance_acl_remove(
+        &mut self,
+        instance: Uuid,
+        principal: &str,
+        level: InstanceLevel,
+    ) -> AppResult<bool>;
 
     /// Fails with AlreadyExists on a duplicate target in the instance.
     async fn insert_synced(&mut self, t: &SyncedTable) -> AppResult<()>;

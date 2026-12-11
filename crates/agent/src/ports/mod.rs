@@ -154,6 +154,11 @@ pub trait TableDirectory: Send + Sync {
 pub trait FaultHook: Send + Sync {
     /// A change feed's lake commit succeeded and its slot has not advanced yet.
     fn after_lake_commit(&self);
+    /// How long a backfill waits once its slot exists and after each batch
+    /// commit, so a test can change the source meanwhile.
+    fn backfill_pause(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
 }
 
 /// The production hook: does nothing.

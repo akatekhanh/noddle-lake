@@ -41,11 +41,18 @@ pub struct FeedSource {
     pub slot: String,
 }
 
+/// One source row read for a backfill: every column as Postgres prints it
+/// as text, in table order; `None` is SQL NULL.
+pub type SourceRow = Vec<Option<String>>;
+
 /// Databases behind database instances, on whatever runs Postgres.
 #[async_trait]
 pub trait OltpProvider: Send + Sync {
     /// Create the database when it does not exist yet.
     async fn provision(&self, database: &str) -> Result<(), OltpError>;
+    /// Whether the database exists (a cleanup of a dropped instance has
+    /// nothing left to drop).
+    async fn exists(&self, database: &str) -> Result<bool, OltpError>;
     /// Drop the database and the replication slots that use it, if any.
     async fn drop_database(&self, database: &str) -> Result<(), OltpError>;
     /// A session inside one database.
@@ -70,4 +77,20 @@ pub trait OltpSession: Send {
     ) -> Result<Vec<Vec<u8>>, OltpError>;
     /// Confirm everything up to `upto`: later peeks start after it.
     async fn advance_slot(&mut self, feed: &FeedSource, upto: Lsn) -> Result<(), OltpError>;
+    /// Take the feed's run lock for the life of this session, so two runs
+    /// (or a run and the cleanup) of one feed never overlap. Unavailable
+    /// when another session holds it.
+    async fn lock_feed(&mut self, feed: &FeedSource) -> Result<(), OltpError>;
+    /// Open a REPEATABLE READ snapshot over the source table and a cursor on
+    /// it; returns the source's column names in table order. Call after the
+    /// slot exists, so every transaction the slot will not decode is visible.
+    async fn open_snapshot(&mut self, table: &PgTable) -> Result<Vec<String>, OltpError>;
+    /// The next at most `max_rows` rows of the snapshot; fewer means the end.
+    async fn fetch_snapshot(&mut self, max_rows: u32) -> Result<Vec<SourceRow>, OltpError>;
+    /// End the snapshot transaction.
+    async fn close_snapshot(&mut self) -> Result<(), OltpError>;
+    /// Drop the slot and the publication of a deleted feed, if they exist.
+    async fn drop_feed(&mut self, feed: &FeedSource) -> Result<(), OltpError>;
+    /// Drop the Postgres table of a deleted synced table, if it exists.
+    async fn drop_table(&mut self, table: &PgTable) -> Result<(), OltpError>;
 }

@@ -163,3 +163,106 @@ async fn instances_are_seen_only_by_their_holders_and_only_in_their_workspace() 
     let (s, _) = srv.get(&job(&owner), &path).await;
     assert_eq!(s, StatusCode::NOT_FOUND);
 }
+
+async fn acl_change(
+    srv: &Server,
+    token: &str,
+    name: &str,
+    principal: &str,
+    (add, remove): (&[&str], &[&str]),
+) -> (StatusCode, Value) {
+    let body = json!({ "changes": [{ "principal": principal, "add": add, "remove": remove }] });
+    let path = format!("{INSTANCES}/{name}/permissions");
+    srv.patch(token, &path, body).await
+}
+
+fn holds(acl: &Value, principal: &str, level: &str) -> bool {
+    acl["privilege_assignments"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|a| {
+            a["principal"] == principal
+                && a["privileges"]
+                    .as_array()
+                    .is_some_and(|p| p.contains(&json!(level)))
+        })
+}
+
+// covers("AC-OLTP-05")
+#[tokio::test]
+async fn can_use_is_granted_and_revoked_and_is_owner_is_never_granted() {
+    let srv = Server::start().await;
+    let sfx = unique();
+    let (owner, bob) = (format!("owner-{sfx}"), format!("bob-{sfx}"));
+    let name = format!("acl_{sfx}");
+    instance(&srv, &job(&owner), &name).await;
+    let path = format!("{INSTANCES}/{name}");
+    let synced = format!("{SYNCED}?database_instance={name}");
+    assert_eq!(srv.get(&job(&bob), &path).await.0, StatusCode::FORBIDDEN);
+
+    let (s, acl) = acl_change(&srv, &job(&owner), &name, &bob, (&["CAN_USE"], &[])).await;
+    assert_eq!(s, StatusCode::OK, "{acl}");
+    assert!(
+        holds(&acl, &bob, "CAN_USE") && holds(&acl, &owner, "IS_OWNER"),
+        "{acl}"
+    );
+    assert_eq!(
+        srv.get(&job(&bob), &path).await.0,
+        StatusCode::OK,
+        "CAN_USE reads"
+    );
+    assert_eq!(srv.get(&job(&bob), &synced).await.0, StatusCode::OK);
+    let (s, v) = srv.get(&job(&bob), &format!("{path}/permissions")).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "the ACL needs CAN_MANAGE: {v}");
+    let (s, v) = acl_change(&srv, &job(&bob), &name, &bob, (&["CAN_MANAGE"], &[])).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "CAN_USE cannot grant: {v}");
+
+    let (s, v) = acl_change(&srv, &job(&owner), &name, &bob, (&[], &["CAN_USE"])).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(!holds(&v, &bob, "CAN_USE"), "{v}");
+    let (s, v) = srv.get(&job(&bob), &path).await;
+    assert_eq!(
+        s,
+        StatusCode::FORBIDDEN,
+        "the next call after the revoke: {v}"
+    );
+
+    let (s, v) = acl_change(&srv, &job(&owner), &name, &bob, (&["IS_OWNER"], &[])).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(v["error_code"], "INVALID_PARAMETER_VALUE");
+    let (_, acl) = srv.get(&job(&owner), &format!("{path}/permissions")).await;
+    assert!(!holds(&acl, &bob, "IS_OWNER"), "{acl}");
+}
+
+// covers("AC-OLTP-05")
+#[tokio::test]
+async fn a_group_grant_reaches_its_members_until_revoked() {
+    let srv = Server::start().await;
+    let sfx = unique();
+    let (owner, carol) = (format!("owner-{sfx}"), format!("carol-{sfx}"));
+    let name = format!("grp_{sfx}");
+    instance(&srv, &job(&owner), &name).await;
+    let group = format!("dbusers{sfx}");
+    let body = json!({ "displayName": group, "members": [{ "value": carol }] });
+    let (s, v) = srv
+        .post(&admin(), "/2.0/preview/scim/v2/Groups", body)
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let acl_path = format!("{INSTANCES}/{name}/permissions");
+    assert_eq!(
+        srv.get(&job(&carol), &acl_path).await.0,
+        StatusCode::FORBIDDEN
+    );
+
+    let (s, v) = acl_change(&srv, &job(&owner), &name, &group, (&["CAN_MANAGE"], &[])).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v) = srv.get(&job(&carol), &acl_path).await;
+    assert_eq!(s, StatusCode::OK, "a member manages: {v}");
+    assert!(holds(&v, &group, "CAN_MANAGE"), "{v}");
+
+    let (s, v) = acl_change(&srv, &job(&owner), &name, &group, (&[], &["CAN_MANAGE"])).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let path = format!("{INSTANCES}/{name}");
+    assert_eq!(srv.get(&job(&carol), &path).await.0, StatusCode::FORBIDDEN);
+}

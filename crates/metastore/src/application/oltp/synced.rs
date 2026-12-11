@@ -31,6 +31,22 @@ pub struct CreateSyncedTable {
 
 fn sync_payload(t: &SyncedTable, i: &DatabaseInstance, catalog: &str) -> Value {
     json!({
+        "drop": false,
+        "synced_table_id": t.id.to_string(),
+        "catalog": catalog,
+        "source_table": t.source_table,
+        "source_table_id": t.source_table_id.to_string(),
+        "snapshot_id": t.snapshot_id,
+        "database": i.database(),
+        "target_table": t.target_table,
+    })
+}
+
+/// The cleanup job of a deleted synced table: drop its Postgres table.
+pub(super) fn drop_payload(t: &SyncedTable, i: &DatabaseInstance) -> Value {
+    let catalog = t.source_table.split('.').next().unwrap_or_default();
+    json!({
+        "drop": true,
         "synced_table_id": t.id.to_string(),
         "catalog": catalog,
         "source_table": t.source_table,
@@ -161,9 +177,9 @@ impl OltpService {
         Ok(synced)
     }
 
-    /// Forget the synced table. The Postgres table stays until the instance
-    /// is dropped (agent.proto has no drop for it yet).
-    pub async fn delete_synced(&self, p: &Principal, id: &str) -> AppResult<()> {
+    /// Forget the synced table and queue the drop of its Postgres table, run
+    /// as the caller; returns the cleanup job.
+    pub async fn delete_synced(&self, p: &Principal, id: &str) -> AppResult<Uuid> {
         let g = self.core.guard("deleteSyncedTable", p).await?;
         let mut uow = self.core.begin(p.tenant).await?;
         let synced = load(uow.as_mut(), id).await?;
@@ -173,8 +189,19 @@ impl OltpService {
             synced.instance_id,
         )
         .await?;
+        let instance = instance_by_id(uow.as_mut(), synced.instance_id).await?;
+        let payload = drop_payload(&synced, &instance);
+        let job = queue(
+            &self.core,
+            uow.as_mut(),
+            p,
+            &p.name,
+            (JobKind::SyncTable, payload),
+        )
+        .await?;
         uow.oltp().delete_synced(synced.id).await?;
-        uow.commit().await
+        self.core.commit(uow, p.tenant).await?;
+        Ok(job)
     }
 
     /// Triggered mode only: queue a copy at the source's current snapshot,

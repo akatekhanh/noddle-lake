@@ -1,5 +1,8 @@
 //! OLTP jobs against in-memory fakes of the worker and the OltpProvider:
 //! the order of the change feed's steps, and what a replay after a crash does.
+//! Backfill and cleanup jobs are in `backfill`.
+
+mod backfill;
 
 use super::executor::JobExecutor;
 use crate::domain::job::{
@@ -8,8 +11,9 @@ use crate::domain::job::{
 use crate::domain::serving::SourceColumn;
 use crate::ports::*;
 use lake_oltp::domain::Lsn;
+use lake_oltp::domain::PgTable;
 use lake_oltp::domain::pgoutput::encode::{begin, commit, insert, relation, text, update};
-use lake_oltp::ports::{FeedSource, OltpError, OltpProvider, OltpSession, TableLoad};
+use lake_oltp::ports::{FeedSource, OltpError, OltpProvider, OltpSession, SourceRow, TableLoad};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -26,6 +30,12 @@ struct World {
     wal: Vec<(u64, Vec<Vec<u8>>)>,
     advance_fails: bool,
     loads: Vec<TableLoad>,
+    /// The slot marker of a finished backfill (table property).
+    lake_slot: Option<String>,
+    /// Rows of the source table, and how far the open snapshot has read.
+    source: Vec<SourceRow>,
+    read: usize,
+    database_exists: bool,
 }
 
 type Shared = Arc<Mutex<World>>;
@@ -37,15 +47,39 @@ impl Worker for LakeWorker {
     async fn run_sql(&self, run: &SqlRun, _: CancelSignal) -> Result<SqlReport, WorkerError> {
         assert!(run.transaction, "one apply is one commit");
         let last = run.statements.last().cloned().unwrap_or_default();
-        let lsn = last
-            .split("'noddle.change-feed.lsn': '")
-            .nth(1)
-            .and_then(|rest| rest.split('\'').next())
-            .map(str::to_string);
+        let quoted = |key: &str| {
+            last.split(&format!("'{key}': '"))
+                .nth(1)
+                .and_then(|rest| rest.split('\'').next())
+                .map(str::to_string)
+        };
+        let (lsn, slot) = (
+            quoted("noddle.change-feed.lsn"),
+            quoted("noddle.change-feed.slot"),
+        );
+        let mut parts = Vec::new();
+        for st in &run.statements {
+            if st.starts_with("DELETE") {
+                parts.push("delete".to_string());
+            } else if st.starts_with("INSERT") {
+                parts.push(format!("insert {}", st.matches("), (").count() + 1));
+            }
+        }
+        if slot.is_some() {
+            parts.push("mark".into());
+        }
         let mut w = self.0.lock().unwrap();
-        w.events
-            .push(format!("lake commit {}", lsn.clone().unwrap_or_default()));
-        w.lake_lsn = lsn;
+        w.events.push(if parts.is_empty() {
+            format!("lake commit {}", lsn.clone().unwrap_or_default())
+        } else {
+            format!("lake {}", parts.join("+"))
+        });
+        if lsn.is_some() {
+            w.lake_lsn = lsn;
+        }
+        if slot.is_some() {
+            w.lake_slot = slot;
+        }
         w.lake_commits += 1;
         Ok(SqlReport {
             attempts: 1,
@@ -71,6 +105,9 @@ impl Worker for LakeWorker {
         let mut properties = BTreeMap::new();
         if let Some(lsn) = &w.lake_lsn {
             properties.insert("noddle.change-feed.lsn".to_string(), lsn.clone());
+        }
+        if let Some(slot) = &w.lake_slot {
+            properties.insert("noddle.change-feed.slot".to_string(), slot.clone());
         }
         let col = |name: &str, t: &str| SourceColumn {
             name: name.into(),
@@ -105,6 +142,9 @@ impl OltpProvider for FakeOltp {
             .events
             .push(format!("drop {database}"));
         Ok(())
+    }
+    async fn exists(&self, _: &str) -> Result<bool, OltpError> {
+        Ok(self.0.lock().unwrap().database_exists)
     }
     async fn connect(&self, _: &str) -> Result<Box<dyn OltpSession>, OltpError> {
         Ok(Box::new(FakeSession(self.0.clone())))
@@ -143,6 +183,39 @@ impl OltpSession for FakeSession {
         }
         w.events.push(format!("advance {upto}"));
         w.slot = upto;
+        Ok(())
+    }
+    async fn lock_feed(&mut self, feed: &FeedSource) -> Result<(), OltpError> {
+        assert_eq!(feed.slot, "noddle_feed_1");
+        self.0.lock().unwrap().events.push("lock".into());
+        Ok(())
+    }
+    async fn open_snapshot(&mut self, table: &PgTable) -> Result<Vec<String>, OltpError> {
+        assert_eq!(table.to_string(), "public.orders");
+        let mut w = self.0.lock().unwrap();
+        w.events.push("snapshot".into());
+        w.read = 0;
+        Ok(vec!["id".into(), "v".into()])
+    }
+    async fn fetch_snapshot(&mut self, max_rows: u32) -> Result<Vec<SourceRow>, OltpError> {
+        let mut w = self.0.lock().unwrap();
+        let from = w.read.min(w.source.len());
+        let to = (from + max_rows as usize).min(w.source.len());
+        w.read = to;
+        Ok(w.source[from..to].to_vec())
+    }
+    async fn close_snapshot(&mut self) -> Result<(), OltpError> {
+        self.0.lock().unwrap().events.push("close".into());
+        Ok(())
+    }
+    async fn drop_feed(&mut self, feed: &FeedSource) -> Result<(), OltpError> {
+        let event = format!("drop slot {}", feed.slot);
+        self.0.lock().unwrap().events.push(event);
+        Ok(())
+    }
+    async fn drop_table(&mut self, table: &PgTable) -> Result<(), OltpError> {
+        let event = format!("drop table {table}");
+        self.0.lock().unwrap().events.push(event);
         Ok(())
     }
 }
@@ -203,6 +276,7 @@ fn job(kind: JobKind) -> ClaimedJob {
             snapshot_id: 7,
             database: "db_1".into(),
             target_table: "app.orders".into(),
+            drop: false,
         }),
         change_feed: Some(ChangeFeed {
             change_feed_id: "f1".into(),
@@ -210,6 +284,8 @@ fn job(kind: JobKind) -> ClaimedJob {
             source_table: "public.orders".into(),
             target_table: "sales.s1.orders".into(),
             slot_name: "noddle_feed_1".into(),
+            drop: false,
+            backfill: false,
         }),
         oltp_provision: Some(OltpProvision {
             database: "db_1".into(),
@@ -274,6 +350,7 @@ async fn the_slot_advances_only_after_the_lake_commit() {
     assert_eq!(
         w.events,
         vec![
+            "lock",
             "ensure",
             "describe",
             "peek",
@@ -319,7 +396,7 @@ async fn a_replay_after_a_crash_between_commit_and_advance_changes_nothing() {
     assert_eq!(w.lake_lsn.as_deref(), Some("0/200"));
     assert_eq!(
         w.events,
-        vec!["ensure", "describe", "peek", "advance 0/200"]
+        vec!["lock", "ensure", "describe", "peek", "advance 0/200"]
     );
 }
 

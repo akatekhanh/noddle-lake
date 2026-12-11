@@ -34,7 +34,8 @@ async fn main() -> anyhow::Result<()> {
         Arc::new(engine),
     );
     let listener = tokio::net::TcpListener::bind(&config.listen).await?;
-    tracing::info!(listen = %config.listen, "lake-query-gateway serving");
-    axum::serve(listener, router(Arc::new(service))).await?;
+    tracing::info!(listen = %config.listen, cors = config.cors.is_enabled(), "lake-query-gateway serving");
+    let cors = Arc::new(config.cors.clone());
+    axum::serve(listener, router(Arc::new(service), cors)).await?;
     Ok(())
 }

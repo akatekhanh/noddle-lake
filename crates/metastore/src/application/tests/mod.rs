@@ -5,6 +5,7 @@
 mod behaviour;
 mod fakes;
 mod oltp;
+mod oltp_cleanup;
 mod phase2;
 mod policies;
 mod recording;

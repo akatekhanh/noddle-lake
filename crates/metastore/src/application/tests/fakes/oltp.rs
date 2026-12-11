@@ -6,7 +6,7 @@ use uuid::Uuid;
 use super::MemUow;
 use super::repos::{dup, page};
 use crate::application::AppResult;
-use crate::domain::{ChangeFeed, DatabaseInstance, SyncedTable};
+use crate::domain::{ChangeFeed, DatabaseInstance, InstanceLevel, SyncedTable};
 use crate::ports::OltpRepository;
 
 fn remove<T>(items: &mut Vec<T>, id: impl Fn(&T) -> bool) -> bool {
@@ -58,6 +58,39 @@ impl OltpRepository for MemUow {
             .filter(|x| x.instance_id == instance)
             .count();
         Ok(i64::try_from(synced + feeds).unwrap_or(i64::MAX))
+    }
+    async fn instance_acl(&mut self, instance: Uuid) -> AppResult<Vec<(String, InstanceLevel)>> {
+        let mut rows: Vec<_> = self
+            .work
+            .instance_acl
+            .iter()
+            .filter(|(i, _, _)| *i == instance)
+            .map(|(_, p, l)| (p.clone(), *l))
+            .collect();
+        rows.sort();
+        Ok(rows)
+    }
+    async fn instance_acl_add(
+        &mut self,
+        instance: Uuid,
+        p: &str,
+        l: InstanceLevel,
+    ) -> AppResult<bool> {
+        let row = (instance, p.to_string(), l);
+        if self.work.instance_acl.contains(&row) {
+            return Ok(false);
+        }
+        self.work.instance_acl.push(row);
+        Ok(true)
+    }
+    async fn instance_acl_remove(
+        &mut self,
+        instance: Uuid,
+        p: &str,
+        l: InstanceLevel,
+    ) -> AppResult<bool> {
+        let row = (instance, p.to_string(), l);
+        Ok(remove(&mut self.work.instance_acl, |x| *x == row))
     }
     async fn insert_synced(&mut self, t: &SyncedTable) -> AppResult<()> {
         let w = &mut self.work.synced;

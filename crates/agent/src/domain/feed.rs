@@ -9,13 +9,26 @@
 //! snapshot and the property land together or not at all), so the property
 //! always names the last source transaction the table's current snapshot
 //! contains.
+//!
+//! Backfill (AC-OLTP-04): the first run copies the source's rows, read in a
+//! snapshot taken after the slot exists, in batches; the first batch's
+//! commit deletes what the table held, the last one also records the slot in
+//! `noddle.change-feed.slot` and resets the LSN to 0/0, so the slot's whole
+//! backlog is then applied on top. A table holding another slot's marker (or
+//! none) is backfilled again from scratch.
+
+use std::collections::BTreeMap;
 
 use lake_oltp::domain::{FeedBatch, RowChange};
+use lake_oltp::ports::SourceRow;
 
 use super::serving::SourceColumn;
 
 /// Table property holding the end LSN of the last applied source transaction.
 pub const LSN_PROPERTY: &str = "noddle.change-feed.lsn";
+
+/// Table property naming the slot whose backfill the table holds.
+pub const SLOT_PROPERTY: &str = "noddle.change-feed.slot";
 
 /// The op column of the change rows; no source column may use the name.
 const OP_COLUMN: &str = "__noddle_op";
@@ -225,9 +238,78 @@ fn merge(alias: &str, table: &LakeTable, types: &[(String, String)], batch: &Fee
     sql
 }
 
+/// Whether this run copies the source first: the run was asked to (a new
+/// feed) and the table does not hold this slot's finished backfill yet, so
+/// a retried or doubled first run copies once.
+pub fn needs_backfill(properties: &BTreeMap<String, String>, slot: &str, asked: bool) -> bool {
+    asked && properties.get(SLOT_PROPERTY).map(String::as_str) != Some(slot)
+}
+
+/// One backfill batch, run as one commit: the first batch starts with
+/// DELETE (the table must equal the source, also after a restarted
+/// backfill); the last one ends with the marker (`done`).
+pub struct BackfillBatch<'a> {
+    pub columns: &'a [String],
+    pub rows: &'a [SourceRow],
+    pub first: bool,
+    /// `Some(slot)` on the last batch.
+    pub done: Option<&'a str>,
+}
+
+pub fn backfill_statements(
+    alias: &str,
+    table: &LakeTable,
+    target: &[SourceColumn],
+    batch: &BackfillBatch<'_>,
+) -> Result<Vec<String>, FeedRuleError> {
+    let types = column_types(target, batch.columns)?;
+    let mut statements = Vec::new();
+    if batch.first {
+        statements.push(format!("DELETE FROM {}", table.quoted(alias)));
+    }
+    if !batch.rows.is_empty() {
+        statements.push(insert(alias, table, &types, batch.rows));
+    }
+    if let Some(slot) = batch.done {
+        statements.push(format!(
+            "SELECT * FROM set_iceberg_table_properties({}, {{{}: {}, {}: {}}})",
+            literal(&table.dotted(alias)),
+            literal(SLOT_PROPERTY),
+            literal(slot),
+            literal(LSN_PROPERTY),
+            literal(&lake_oltp::domain::Lsn::ZERO.to_string())
+        ));
+    }
+    Ok(statements)
+}
+
+fn insert(
+    alias: &str,
+    table: &LakeTable,
+    types: &[(String, String)],
+    rows: &[SourceRow],
+) -> String {
+    let mut values = Vec::with_capacity(rows.len());
+    for row in rows {
+        let cells: Vec<String> = types
+            .iter()
+            .enumerate()
+            .map(|(i, (_, t))| cast(row.get(i).and_then(Option::as_deref), t))
+            .collect();
+        values.push(format!("({})", cells.join(", ")));
+    }
+    let names: Vec<String> = types.iter().map(|(n, _)| ident(n)).collect();
+    format!(
+        "INSERT INTO {} ({}) VALUES {}",
+        table.quoted(alias),
+        names.join(", "),
+        values.join(", ")
+    )
+}
+
 /// The committed LSN from the target's properties (none yet: zero).
 pub fn committed_lsn(
-    properties: &std::collections::BTreeMap<String, String>,
+    properties: &BTreeMap<String, String>,
 ) -> Result<lake_oltp::domain::Lsn, lake_oltp::domain::DomainError> {
     match properties.get(LSN_PROPERTY) {
         Some(text) => lake_oltp::domain::Lsn::parse(text),
@@ -309,6 +391,69 @@ mod tests {
         let props = [(LSN_PROPERTY.to_string(), "0/2A".to_string())].into();
         assert_eq!(committed_lsn(&props).unwrap(), Lsn(0x2A));
         assert_eq!(committed_lsn(&Default::default()).unwrap(), Lsn::ZERO);
+    }
+
+    // covers("AC-OLTP-04")
+    #[test]
+    fn a_backfill_deletes_first_inserts_in_batches_and_marks_the_slot_last() {
+        let table = LakeTable::parse("sales.s1.orders", "sales").unwrap();
+        let columns = vec!["id".to_string(), "v".to_string()];
+        let rows = vec![
+            vec![Some("1".to_string()), Some("it's".to_string())],
+            vec![Some("2".to_string()), None],
+        ];
+        let batch = BackfillBatch {
+            columns: &columns,
+            rows: &rows,
+            first: true,
+            done: None,
+        };
+        let sql = backfill_statements("lake", &table, &target(), &batch).unwrap();
+        assert_eq!(sql[0], "DELETE FROM \"lake\".\"s1\".\"orders\"");
+        assert_eq!(
+            sql[1],
+            "INSERT INTO \"lake\".\"s1\".\"orders\" (\"id\", \"v\") VALUES \
+             (CAST('1' AS INTEGER), CAST('it''s' AS VARCHAR)), (CAST('2' AS INTEGER), CAST(NULL AS VARCHAR))"
+        );
+        assert_eq!(sql.len(), 2);
+        let last = BackfillBatch {
+            columns: &columns,
+            rows: &[],
+            first: false,
+            done: Some("noddle_feed_1"),
+        };
+        let sql = backfill_statements("lake", &table, &target(), &last).unwrap();
+        assert_eq!(
+            sql,
+            vec![
+                "SELECT * FROM set_iceberg_table_properties('lake.s1.orders', \
+                 {'noddle.change-feed.slot': 'noddle_feed_1', 'noddle.change-feed.lsn': '0/0'})"
+            ]
+        );
+        let extra = vec!["id".to_string(), "nope".to_string()];
+        let bad = BackfillBatch {
+            columns: &extra,
+            ..last
+        };
+        assert!(backfill_statements("lake", &table, &target(), &bad).is_err());
+    }
+
+    // covers("AC-OLTP-04")
+    #[test]
+    fn a_table_is_backfilled_once_per_slot_and_only_when_asked() {
+        let mut props = BTreeMap::new();
+        assert!(needs_backfill(&props, "noddle_feed_1", true));
+        assert!(!needs_backfill(&props, "noddle_feed_1", false));
+        props.insert(SLOT_PROPERTY.to_string(), "noddle_feed_0".to_string());
+        assert!(
+            needs_backfill(&props, "noddle_feed_1", true),
+            "an older feed's table"
+        );
+        props.insert(SLOT_PROPERTY.to_string(), "noddle_feed_1".to_string());
+        assert!(
+            !needs_backfill(&props, "noddle_feed_1", true),
+            "already copied"
+        );
     }
 
     #[test]

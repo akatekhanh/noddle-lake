@@ -280,3 +280,178 @@ async fn a_change_feed_applies_each_transaction_once_also_after_a_crash() {
     let feed = api.get_change_feed(&f.id).await.unwrap();
     assert_eq!(feed["applied_lsn"], lsn);
 }
+
+/// Polls `sql` (one boolean) until it is true.
+async fn until(pg: &mut OltpDb, sql: &str) -> anyhow::Result<()> {
+    let deadline = std::time::Instant::now() + WAIT;
+    while !pg.holds(sql).await? {
+        anyhow::ensure!(std::time::Instant::now() < deadline, "timed out: {sql}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    Ok(())
+}
+
+/// The source as text rows, ordered by key.
+const SELECT_SOURCE: &str = "SELECT id::text, v FROM src ORDER BY src.id";
+
+/// Changes committed while a backfill runs, in both windows: after the slot
+/// exists but before the snapshot (in the snapshot and in the slot), and
+/// while the snapshot is open (in the slot only).
+async fn change_during_backfill(pg: &mut OltpDb, slot: &str) -> anyhow::Result<()> {
+    until(pg, &slot_queries(slot).0).await?;
+    pg.exec(
+        "UPDATE src SET v = 'early' WHERE id = 10; DELETE FROM src WHERE id = 11; \
+         INSERT INTO src VALUES (7001, 'early')",
+    )
+    .await?;
+    let snapshot_open = "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = \
+         current_database() AND state = 'idle in transaction' AND pid <> pg_backend_pid())";
+    until(pg, snapshot_open).await?;
+    pg.exec(
+        "UPDATE src SET v = 'during' WHERE id IN (1, 2500, 4999); \
+         DELETE FROM src WHERE id IN (2, 4000); \
+         INSERT INTO src VALUES (7002, 'during'), (7003, NULL); \
+         UPDATE src SET v = 'again' WHERE id = 7001; \
+         BEGIN; UPDATE src SET id = 8000 WHERE id = 3; DELETE FROM src WHERE id = 4; COMMIT",
+    )
+    .await
+}
+
+// covers("AC-OLTP-04")
+#[tokio::test]
+async fn a_new_feed_backfills_existing_rows_and_rows_changed_meanwhile() {
+    let _serial = exclusive().await;
+    let stack = Stack::up().unwrap();
+    let sb = stack.sandbox(OWNER, &[]).await.unwrap();
+    let name = unique("bf");
+    let table = format!("lake.{}.{name}", sb.schema);
+    // A stale lake row the backfill must remove: the table ends equal to the source.
+    lake(
+        &stack,
+        &sb,
+        &[
+            format!("CREATE TABLE {table} (id INTEGER, v VARCHAR)"),
+            format!("INSERT INTO {table} VALUES (99999, 'stale')"),
+        ],
+    )
+    .unwrap();
+    let slow = [("LAKE_AGENT_TEST_FAULT", "slow_backfill")];
+    let _agent = AgentProcess::start_with("agent-1", &slow).unwrap();
+    let (instance, database) = instance(&stack).await.unwrap();
+    let mut pg = OltpDb::connect(&stack.storage.env, &database)
+        .await
+        .unwrap();
+    pg.exec(
+        "CREATE TABLE public.src (id integer PRIMARY KEY, v text); \
+         INSERT INTO src SELECT i, 'v' || i FROM generate_series(1, 5000) AS i",
+    )
+    .await
+    .unwrap();
+    let target = format!("{}.{}.{name}", sb.catalog, sb.schema);
+    let api = stack.user(OWNER);
+    let created = api
+        .create_change_feed(&instance, "src", &target)
+        .await
+        .unwrap();
+    let slot = created["slot_name"].as_str().unwrap().to_string();
+    change_during_backfill(&mut pg, &slot).await.unwrap();
+    let job = wait_ok(&stack, &created["last_job_id"]).await.unwrap();
+    // One row deleted and one inserted before the snapshot, or neither.
+    assert_eq!(job["result"]["backfilled_rows"], json!(5000), "{job}");
+
+    // Anything committed after the first run's peek comes with a refresh.
+    let id = created["id"].as_str().unwrap();
+    let refreshed = api.refresh_change_feed(id).await.unwrap();
+    let job = wait_ok(&stack, &refreshed["last_job_id"]).await.unwrap();
+    assert_eq!(job["result"]["backfilled_rows"], Value::Null, "{job}");
+    let source = pg.text_rows(SELECT_SOURCE).await.unwrap();
+    assert_eq!(source.len(), 4999);
+    let sql = format!("SELECT id, v FROM {table} ORDER BY id");
+    let lake_rows = as_text(&lake(&stack, &sb, &[sql]).unwrap(), &["id", "v"]);
+    assert_eq!(lake_rows.len(), source.len(), "no row missing or doubled");
+    let differ: Vec<_> = lake_rows
+        .iter()
+        .zip(&source)
+        .filter(|(l, s)| l != s)
+        .take(5)
+        .collect();
+    assert!(
+        differ.is_empty(),
+        "the lake table equals the source: {differ:?}"
+    );
+}
+
+/// Whether a feed's slot, and its publication, exist.
+fn slot_queries(slot: &str) -> (String, String) {
+    (
+        format!("SELECT EXISTS (SELECT 1 FROM pg_replication_slots WHERE slot_name = '{slot}')"),
+        format!("SELECT EXISTS (SELECT 1 FROM pg_publication WHERE pubname = '{slot}')"),
+    )
+}
+
+/// business-spec oltp: deleting a synced table drops its Postgres table;
+/// deleting a change feed drops its replication slot and publication.
+#[tokio::test]
+async fn deleting_a_synced_table_or_a_feed_drops_its_table_or_slot() {
+    let _serial = exclusive().await;
+    let stack = Stack::up().unwrap();
+    let sb = stack.sandbox(OWNER, &[]).await.unwrap();
+    let (name, _) = orders(&stack, &sb).unwrap();
+    let _agent = AgentProcess::start("agent-1").unwrap();
+    let (instance, database) = instance(&stack).await.unwrap();
+    let api = stack.user(OWNER);
+    let source = format!("{}.{}.{name}", sb.catalog, sb.schema);
+    let (status, synced) = api
+        .create_synced_table(&instance, &source, "app.orders", "SNAPSHOT")
+        .await
+        .unwrap();
+    assert_eq!(status, 202, "{synced}");
+    wait_ok(&stack, &synced["last_job_id"]).await.unwrap();
+    let mut pg = OltpDb::connect(&stack.storage.env, &database)
+        .await
+        .unwrap();
+    let table_exists = "SELECT to_regclass('app.orders') IS NOT NULL";
+    assert!(pg.holds(table_exists).await.unwrap());
+
+    pg.exec("CREATE TABLE public.src (id integer PRIMARY KEY, v text)")
+        .await
+        .unwrap();
+    let target = format!("{}.{}.{name}", sb.catalog, sb.schema);
+    let feed = api
+        .create_change_feed(&instance, "src", &target)
+        .await
+        .unwrap();
+    wait_ok(&stack, &feed["last_job_id"]).await.unwrap();
+    let (slot_exists, publication) = slot_queries(feed["slot_name"].as_str().unwrap());
+    assert!(pg.holds(&slot_exists).await.unwrap());
+
+    let id = synced["id"].as_str().unwrap();
+    let gone = api
+        .delete_oltp(&format!("/1.0/lake/synced-tables/{id}"))
+        .await
+        .unwrap();
+    wait_ok(&stack, &gone["cleanup_job_id"]).await.unwrap();
+    assert!(
+        !pg.holds(table_exists).await.unwrap(),
+        "the Postgres table is dropped"
+    );
+
+    let id = feed["id"].as_str().unwrap();
+    let gone = api
+        .delete_oltp(&format!("/1.0/lake/change-feeds/{id}"))
+        .await
+        .unwrap();
+    wait_ok(&stack, &gone["cleanup_job_id"]).await.unwrap();
+    assert!(
+        !pg.holds(&slot_exists).await.unwrap(),
+        "the slot is dropped"
+    );
+    assert!(
+        !pg.holds(&publication).await.unwrap(),
+        "the publication is dropped"
+    );
+
+    drop(pg);
+    let path = format!("/1.0/lake/database-instances/{instance}");
+    api.delete_oltp(&path).await.unwrap();
+}

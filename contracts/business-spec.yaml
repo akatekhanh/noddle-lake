@@ -270,6 +270,8 @@ oltp:
     - A synced table is refused for a source table with a row filter or column mask.
     - A change feed applies the inserts, updates and deletes of a Postgres table with a primary key to a lake table; creating one needs CAN_MANAGE on the instance and MODIFY on the target table, and its runs act as the creator.
     - A change feed applies each committed source transaction to the lake table exactly once in effect; a replay after a crash leaves the same table.
+    - A new change feed first copies the source's existing rows as of the slot's consistent point, then applies changes after it, so the lake table neither misses nor doubles a row.
+    - Deleting a synced table drops its Postgres table; deleting a change feed drops its replication slot and publication.
 
 state_machine:
   # Lifecycle of a job: any long-running work (ingest, transform, quality
@@ -451,6 +453,12 @@ acceptance_criteria:
   - id: AC-OLTP-03
     text: Creating a synced table needs MANAGE on the source table and CAN_MANAGE on the instance, and is refused for a source with a row filter or column mask.
     ref: oltp
+  - id: AC-OLTP-04
+    text: A change feed created on a table that already has rows makes the lake table equal the source, with no row missing or doubled, including rows changed while the backfill runs.
+    ref: oltp
+  - id: AC-OLTP-05
+    text: CAN_USE on a database instance can be granted to a user or group and revoked; after the revoke the principal's next call is denied, and IS_OWNER cannot be granted.
+    ref: workspace_objects
   - id: AC-HYB-01
     text: In hybrid, the control plane holds no storage credential and no key that can mint one; every storage credential is minted in the data plane from a grant the control plane signed.
     ref: offerings

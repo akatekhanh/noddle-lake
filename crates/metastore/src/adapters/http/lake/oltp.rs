@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use super::super::AppState;
 use super::super::auth::Caller;
 use super::super::error::UcError;
+use super::super::uc::dto::{PermissionsList, UpdatePermissions};
 use crate::application::catalogs::PageRequest;
 use crate::application::oltp::{CreateChangeFeed, CreateInstance, CreateSyncedTable};
 use crate::domain::{ChangeFeed, DatabaseInstance, SyncedTable};
@@ -193,6 +194,36 @@ pub async fn delete_instance(
     Ok(Json(json!({})))
 }
 
+pub async fn get_instance_permissions(
+    State(s): State<AppState>,
+    Caller(p): Caller,
+    Path(name): Path<String>,
+) -> Result<Json<PermissionsList>, UcError> {
+    let acl = s.services.oltp.get_permissions(&p, &name).await?;
+    Ok(Json(acl.into()))
+}
+
+/// Body: `{"changes": [{"principal", "add": [levels], "remove": [levels]}]}`.
+pub async fn update_instance_permissions(
+    State(s): State<AppState>,
+    Caller(p): Caller,
+    Path(name): Path<String>,
+    Json(b): Json<UpdatePermissions>,
+) -> Result<Json<PermissionsList>, UcError> {
+    let acl = s
+        .services
+        .oltp
+        .update_permissions(&p, &name, b.into_changes())
+        .await?;
+    Ok(Json(acl.into()))
+}
+
+/// 200 once the record is gone; the drop of the Postgres object runs as
+/// `cleanup_job_id` (see application::oltp).
+fn cleanup(job: uuid::Uuid) -> Json<Value> {
+    Json(json!({ "cleanup_job_id": job.to_string() }))
+}
+
 pub async fn list_synced(
     State(s): State<AppState>,
     Caller(p): Caller,
@@ -240,8 +271,7 @@ pub async fn delete_synced(
     Caller(p): Caller,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, UcError> {
-    s.services.oltp.delete_synced(&p, &id).await?;
-    Ok(Json(json!({})))
+    Ok(cleanup(s.services.oltp.delete_synced(&p, &id).await?))
 }
 
 pub async fn refresh_synced(
@@ -299,8 +329,7 @@ pub async fn delete_feed(
     Caller(p): Caller,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, UcError> {
-    s.services.oltp.delete_feed(&p, &id).await?;
-    Ok(Json(json!({})))
+    Ok(cleanup(s.services.oltp.delete_feed(&p, &id).await?))
 }
 
 pub async fn refresh_feed(

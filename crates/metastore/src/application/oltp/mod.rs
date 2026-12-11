@@ -4,7 +4,15 @@
 //! The control plane records names and queues jobs; the data plane creates
 //! databases, copies snapshots and decodes WAL. A record and the job it
 //! queues commit in one unit of work.
+//!
+//! Deleting a synced table or a change feed forgets the record at once and
+//! queues a cleanup job (agent.proto SyncTable.drop, ChangeFeed.drop) in the
+//! same unit of work; the API answers 200 with `cleanup_job_id`. Cleanup is
+//! idempotent and retried like any job; if it still fails, nothing is left
+//! that blocks deleteDatabaseInstance, whose drop removes the database's
+//! slots and the database itself.
 
+mod acl;
 pub mod claims;
 mod feeds;
 mod synced;
@@ -215,19 +223,19 @@ impl OltpService {
             (JobKind::OltpProvision, payload),
         )
         .await?;
+        let mut ops = acl::revoke_all(uow.as_mut(), instance.id).await?;
         uow.oltp().delete_instance(instance.id).await?;
         let on = object(AuthzKind::DatabaseInstance, instance.id);
         let ws = object(AuthzKind::Workspace, instance.workspace_id);
-        uow.outbox()
-            .enqueue(&[
-                TupleOp::Delete(RelationTuple::owner(
-                    &instance.owner,
-                    AuthzKind::DatabaseInstance,
-                    instance.id,
-                )),
-                TupleOp::Delete(RelationTuple::new(ws, "workspace", on)),
-            ])
-            .await?;
+        ops.extend([
+            TupleOp::Delete(RelationTuple::owner(
+                &instance.owner,
+                AuthzKind::DatabaseInstance,
+                instance.id,
+            )),
+            TupleOp::Delete(RelationTuple::new(ws, "workspace", on)),
+        ]);
+        uow.outbox().enqueue(&ops).await?;
         self.core.commit(uow, p.tenant).await
     }
 }

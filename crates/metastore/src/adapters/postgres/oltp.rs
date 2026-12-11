@@ -1,5 +1,5 @@
 //! OltpRepository: database instances, synced tables and change feeds of the
-//! calling workspace (migration 0004; RLS scopes every statement).
+//! calling workspace (migrations 0004 and 0005; RLS scopes every statement).
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -8,7 +8,7 @@ use uuid::Uuid;
 use super::{PgUnitOfWork, db_err};
 use crate::application::{AppError, AppResult};
 use crate::domain::{
-    ChangeFeed, DatabaseInstance, DomainError, InstanceState, SyncMode, SyncedTable,
+    ChangeFeed, DatabaseInstance, DomainError, InstanceLevel, InstanceState, SyncMode, SyncedTable,
 };
 use crate::ports::OltpRepository;
 
@@ -208,6 +208,60 @@ impl OltpRepository for PgUnitOfWork {
         .await
         .map_err(db_err)?;
         Ok(n)
+    }
+
+    async fn instance_acl(&mut self, instance: Uuid) -> AppResult<Vec<(String, InstanceLevel)>> {
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT principal, level FROM database_instance_acl WHERE instance_id = $1 \
+             ORDER BY principal, level",
+        )
+        .bind(instance)
+        .fetch_all(&mut *self.tx)
+        .await
+        .map_err(db_err)?;
+        rows.into_iter()
+            .map(|(p, l)| Ok((p, InstanceLevel::parse(&l).map_err(corrupt)?)))
+            .collect()
+    }
+
+    async fn instance_acl_add(
+        &mut self,
+        instance: Uuid,
+        principal: &str,
+        level: InstanceLevel,
+    ) -> AppResult<bool> {
+        let done = sqlx::query(
+            "INSERT INTO database_instance_acl (account_id, workspace_id, instance_id, principal, \
+             level) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING",
+        )
+        .bind(self.tenant.account_id)
+        .bind(self.tenant.workspace_id)
+        .bind(instance)
+        .bind(principal)
+        .bind(level.name())
+        .execute(&mut *self.tx)
+        .await
+        .map_err(db_err)?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    async fn instance_acl_remove(
+        &mut self,
+        instance: Uuid,
+        principal: &str,
+        level: InstanceLevel,
+    ) -> AppResult<bool> {
+        let done = sqlx::query(
+            "DELETE FROM database_instance_acl \
+             WHERE instance_id = $1 AND principal = $2 AND level = $3",
+        )
+        .bind(instance)
+        .bind(principal)
+        .bind(level.name())
+        .execute(&mut *self.tx)
+        .await
+        .map_err(db_err)?;
+        Ok(done.rows_affected() == 1)
     }
 
     async fn insert_synced(&mut self, t: &SyncedTable) -> AppResult<()> {

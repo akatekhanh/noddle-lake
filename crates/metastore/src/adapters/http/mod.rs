@@ -298,6 +298,18 @@ pub const ROUTES: &[Route] = &[
     route("deleteDatabaseInstance", "delete", INSTANCE, |f| {
         on(f, lake::oltp::delete_instance)
     }),
+    route(
+        "getDatabaseInstancePermissions",
+        "get",
+        INSTANCE_PERMISSIONS,
+        |f| on(f, lake::oltp::get_instance_permissions),
+    ),
+    route(
+        "updateDatabaseInstancePermissions",
+        "patch",
+        INSTANCE_PERMISSIONS,
+        |f| on(f, lake::oltp::update_instance_permissions),
+    ),
     route("listSyncedTables", "get", SYNCED_TABLES, |f| {
         on(f, lake::oltp::list_synced)
     }),
@@ -338,6 +350,7 @@ pub const ROUTES: &[Route] = &[
 
 const INSTANCES: &str = "/1.0/lake/database-instances";
 const INSTANCE: &str = "/1.0/lake/database-instances/{name}";
+const INSTANCE_PERMISSIONS: &str = "/1.0/lake/database-instances/{name}/permissions";
 const SYNCED_TABLES: &str = "/1.0/lake/synced-tables";
 const SYNCED_TABLE: &str = "/1.0/lake/synced-tables/{id}";
 const CHANGE_FEEDS: &str = "/1.0/lake/change-feeds";

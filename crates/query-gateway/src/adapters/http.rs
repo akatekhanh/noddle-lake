@@ -2,6 +2,7 @@
 //! result. `ROUTES` is what the router serves; a test compares it with the
 //! openapi operations marked `x-served-by: query_gateway`.
 
+use super::cors::{self, CorsPolicy};
 use crate::application::query::{QueryError, QueryRequest, QueryService};
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
@@ -47,10 +48,12 @@ pub struct ErrorBody {
     pub message: String,
 }
 
-pub fn router(service: Arc<QueryService>) -> Router {
+/// The gateway's routes behind the CORS allowlist (`cors::apply`).
+pub fn router(service: Arc<QueryService>, cors: Arc<CorsPolicy>) -> Router {
     Router::new()
         .route(ROUTES[0].1, post(run_query))
         .with_state(service)
+        .layer(axum::middleware::from_fn_with_state(cors, cors::apply))
 }
 
 async fn run_query(

@@ -3,12 +3,15 @@
 //! logical decoding; no extension).
 
 use async_trait::async_trait;
-use sqlx::{Connection, Executor, PgConnection};
+use sqlx::{Connection, Executor, PgConnection, Row};
 use tokio::io::AsyncReadExt;
 
 use super::{pg_error, sqlstate};
-use crate::domain::{Lsn, PgColumn, quote_ident, quote_literal};
-use crate::ports::{FeedSource, OltpError, OltpSession, TableLoad};
+use crate::domain::{Lsn, PgColumn, PgTable, quote_ident, quote_literal};
+use crate::ports::{FeedSource, OltpError, OltpSession, SourceRow, TableLoad};
+
+/// The backfill cursor; one per session at a time.
+const CURSOR: &str = "noddle_backfill";
 
 pub(super) struct PgSession {
     conn: PgConnection,
@@ -83,7 +86,45 @@ async fn copy_file(
     copy.finish().await.map_err(pg_error("finish COPY"))
 }
 
+/// `SELECT "a"::text, ... FROM table`: every value as Postgres prints it, the
+/// same text pgoutput sends, so backfilled and fed rows cast alike.
+fn snapshot_select(table: &PgTable, columns: &[String]) -> String {
+    let cells: Vec<String> = columns
+        .iter()
+        .map(|c| format!("{}::text", quote_ident(c)))
+        .collect();
+    format!("SELECT {} FROM {}", cells.join(", "), table.quoted())
+}
+
+fn text_row(row: &sqlx::postgres::PgRow) -> Result<SourceRow, OltpError> {
+    let mut cells = Vec::with_capacity(row.len());
+    for i in 0..row.len() {
+        let cell: Option<String> = row
+            .try_get(i)
+            .map_err(|_| OltpError::Refused("a backfill row is not text".into()))?;
+        cells.push(cell);
+    }
+    Ok(cells)
+}
+
 impl PgSession {
+    async fn source_columns(&mut self, table: &PgTable) -> Result<Vec<String>, OltpError> {
+        let columns: Vec<String> = sqlx::query_scalar(
+            "SELECT attname::text FROM pg_attribute WHERE attrelid = to_regclass($1) \
+             AND attnum > 0 AND NOT attisdropped ORDER BY attnum",
+        )
+        .bind(table.quoted())
+        .fetch_all(&mut self.conn)
+        .await
+        .map_err(pg_error("read the source columns"))?;
+        if columns.is_empty() {
+            return Err(OltpError::Refused(format!(
+                "source table {table} does not exist"
+            )));
+        }
+        Ok(columns)
+    }
+
     async fn has_primary_key(&mut self, feed: &FeedSource) -> Result<bool, OltpError> {
         let exists: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
             .bind(feed.table.quoted())
@@ -215,6 +256,73 @@ impl OltpSession for PgSession {
             .map(drop)
             .map_err(pg_error("advance the replication slot"))
     }
+
+    async fn lock_feed(&mut self, feed: &FeedSource) -> Result<(), OltpError> {
+        // Session-level: released when the connection closes, also on a crash.
+        let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock(hashtext($1))")
+            .bind(format!("noddle.change-feed:{}", feed.slot))
+            .fetch_one(&mut self.conn)
+            .await
+            .map_err(pg_error("lock the change feed"))?;
+        if locked {
+            Ok(())
+        } else {
+            Err(OltpError::Unavailable(
+                "another run of this change feed is in progress".into(),
+            ))
+        }
+    }
+
+    async fn open_snapshot(&mut self, table: &PgTable) -> Result<Vec<String>, OltpError> {
+        exec(
+            &mut self.conn,
+            "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY",
+            "begin the snapshot",
+        )
+        .await?;
+        // The first statement of the transaction fixes its snapshot.
+        let columns = self.source_columns(table).await?;
+        let declare = format!(
+            "DECLARE {CURSOR} NO SCROLL CURSOR FOR {}",
+            snapshot_select(table, &columns)
+        );
+        exec(&mut self.conn, &declare, "open the snapshot cursor").await?;
+        Ok(columns)
+    }
+
+    async fn fetch_snapshot(&mut self, max_rows: u32) -> Result<Vec<SourceRow>, OltpError> {
+        let fetch = format!("FETCH FORWARD {} FROM {CURSOR}", max_rows.max(1));
+        // No arguments: a simple query, rows in text format.
+        let rows = self
+            .conn
+            .fetch_all(fetch.as_str())
+            .await
+            .map_err(pg_error("read the snapshot"))?;
+        rows.iter().map(text_row).collect()
+    }
+
+    async fn close_snapshot(&mut self) -> Result<(), OltpError> {
+        exec(&mut self.conn, "COMMIT", "end the snapshot").await
+    }
+
+    async fn drop_feed(&mut self, feed: &FeedSource) -> Result<(), OltpError> {
+        self.lock_feed(feed).await?;
+        sqlx::query(
+            "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots \
+             WHERE slot_name = $1",
+        )
+        .bind(&feed.slot)
+        .execute(&mut self.conn)
+        .await
+        .map_err(pg_error("drop the replication slot"))?;
+        let drop = format!("DROP PUBLICATION IF EXISTS {}", quote_ident(&feed.slot));
+        exec(&mut self.conn, &drop, "drop the publication").await
+    }
+
+    async fn drop_table(&mut self, table: &PgTable) -> Result<(), OltpError> {
+        let drop = format!("DROP TABLE IF EXISTS {}", table.quoted());
+        exec(&mut self.conn, &drop, "drop the synced table").await
+    }
 }
 
 #[cfg(test)]
@@ -237,5 +345,16 @@ mod tests {
             pg_type: "integer".into(),
         }];
         assert_eq!(column_list(&cols), "\"a\"\"b\" integer");
+    }
+
+    // covers("AC-OLTP-04")
+    #[test]
+    fn the_snapshot_reads_every_column_as_text() {
+        let table = PgTable::parse("app.orders").unwrap();
+        let sql = snapshot_select(&table, &["id".into(), "v\"x".into()]);
+        assert_eq!(
+            sql,
+            "SELECT \"id\"::text, \"v\"\"x\"::text FROM \"app\".\"orders\""
+        );
     }
 }

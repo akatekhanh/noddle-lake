@@ -115,6 +115,7 @@ fn job_spec(spec: proto::JobSpec) -> Option<JobSpec> {
             snapshot_id: s.snapshot_id,
             database: s.database,
             target_table: s.target_table,
+            drop: s.drop,
         }),
         change_feed: spec.change_feed.map(|c| ChangeFeed {
             change_feed_id: c.change_feed_id,
@@ -122,6 +123,8 @@ fn job_spec(spec: proto::JobSpec) -> Option<JobSpec> {
             source_table: c.source_table,
             target_table: c.target_table,
             slot_name: c.slot_name,
+            drop: c.drop,
+            backfill: c.backfill,
         }),
         oltp_provision: spec.oltp_provision.map(|p| OltpProvision {
             database: p.database,

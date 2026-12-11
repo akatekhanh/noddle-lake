@@ -44,6 +44,7 @@ pub struct Mem {
     pub instances: Vec<crate::domain::DatabaseInstance>,
     pub synced: Vec<crate::domain::SyncedTable>,
     pub feeds: Vec<crate::domain::ChangeFeed>,
+    pub instance_acl: Vec<(Uuid, String, crate::domain::InstanceLevel)>,
 }
 
 pub struct MemUowFactory(pub Arc<Mutex<Mem>>);

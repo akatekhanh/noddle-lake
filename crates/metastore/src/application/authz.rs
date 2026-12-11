@@ -122,6 +122,14 @@ pub const OPERATION_CHECKS: &[(&str, &[&str])] = &[
         "deleteDatabaseInstance",
         &["check database_instance IS_OWNER"],
     ),
+    (
+        "getDatabaseInstancePermissions",
+        &["check database_instance CAN_MANAGE"],
+    ),
+    (
+        "updateDatabaseInstancePermissions",
+        &["check database_instance CAN_MANAGE"],
+    ),
     ("listSyncedTables", &["check database_instance CAN_USE"]),
     (
         "createSyncedTable",

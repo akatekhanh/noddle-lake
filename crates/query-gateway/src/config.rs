@@ -1,11 +1,14 @@
 //! Typed gateway configuration from the environment. Fails fast at startup.
 
+use crate::adapters::cors::CorsPolicy;
 use std::path::PathBuf;
 
 #[derive(Debug, thiserror::Error, PartialEq)]
 pub enum ConfigError {
     #[error("{0} is not set")]
     Missing(&'static str),
+    #[error(transparent)]
+    Origins(#[from] crate::adapters::cors::OriginError),
 }
 
 #[derive(Clone, PartialEq)]
@@ -20,6 +23,9 @@ pub struct GatewayConfig {
     pub metastore_url: String,
     /// Where the agent keeps the read-only users' passwords.
     pub serving_secret_dir: PathBuf,
+    /// Browser origins allowed to call the gateway (`LAKE_GATEWAY_ALLOWED_ORIGINS`,
+    /// comma-separated); empty sends no CORS headers.
+    pub cors: CorsPolicy,
 }
 
 impl std::fmt::Debug for GatewayConfig {
@@ -29,6 +35,7 @@ impl std::fmt::Debug for GatewayConfig {
             .field("openfga_url", &self.openfga_url)
             .field("clickhouse_url", &self.clickhouse_url)
             .field("metastore_url", &self.metastore_url)
+            .field("cors", &self.cors)
             .finish_non_exhaustive()
     }
 }
@@ -47,6 +54,7 @@ impl GatewayConfig {
             clickhouse_url: or("LAKE_CLICKHOUSE_URL", "http://127.0.0.1:8123"),
             metastore_url: or("LAKE_METASTORE_URL", "http://127.0.0.1:8480"),
             serving_secret_dir: or("LAKE_SERVING_SECRET_DIR", ".local/serving-secrets").into(),
+            cors: CorsPolicy::parse(&or("LAKE_GATEWAY_ALLOWED_ORIGINS", ""))?,
         })
     }
 }
@@ -70,5 +78,23 @@ mod tests {
             GatewayConfig::from_env(&|_| None),
             Err(ConfigError::Missing("LAKE_DATA_TOKEN_KEY"))
         );
+        assert!(!c.cors.is_enabled());
+    }
+
+    #[test]
+    fn reads_the_origin_allowlist_and_refuses_a_wildcard() {
+        let with = |origins: &'static str| {
+            move |k: &str| match k {
+                "LAKE_DATA_TOKEN_KEY" | "LAKE_OPENFGA_URL" => Some("x".to_string()),
+                "LAKE_GATEWAY_ALLOWED_ORIGINS" => Some(origins.to_string()),
+                _ => None,
+            }
+        };
+        let c = GatewayConfig::from_env(&with("https://a.test,http://localhost:5173")).unwrap();
+        assert!(c.cors.allows("https://a.test") && c.cors.allows("http://localhost:5173"));
+        assert!(matches!(
+            GatewayConfig::from_env(&with("*")),
+            Err(ConfigError::Origins(_))
+        ));
     }
 }

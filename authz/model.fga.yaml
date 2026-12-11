@@ -562,6 +562,10 @@ tests:
       - { user: user:duse, relation: g_can_use, object: database_instance:d }
       - { user: group:dusers#member, relation: g_can_use, object: database_instance:d }
       - { user: user:dgina, relation: member, object: group:dusers }
+      # A group granted CAN_MANAGE (AC-OLTP-05): its members manage, never own.
+      - { user: group:dmanagers#member, relation: g_can_manage, object: database_instance:d }
+      - { user: user:dmia, relation: member, object: group:dmanagers }
+      - { user: user:dmia, relation: caller, object: workspace:w }
       - { user: user:downer, relation: caller, object: workspace:w }
       - { user: user:dmanage, relation: caller, object: workspace:w }
       - { user: user:duse, relation: caller, object: workspace:w }
@@ -586,6 +590,9 @@ tests:
       - user: user:dgina
         object: database_instance:d
         assertions: { can_manage: false, can_use: true }
+      - user: user:dmia
+        object: database_instance:d
+        assertions: { can_own: false, can_manage: true, can_use: true }
       - user: user:dstranger
         object: database_instance:d
         assertions: { can_use: false }

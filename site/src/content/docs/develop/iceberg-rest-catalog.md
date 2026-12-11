@@ -51,5 +51,5 @@ Iceberg operations return the Iceberg error model, `{"error": {"message", "type"
 ## Next steps
 
 - [Connect DuckDB](/develop/connect-duckdb/) - a client of these endpoints.
-- [Connect Spark and PyIceberg](/develop/connect-spark-and-pyiceberg/) - other clients.
+- [Connect Spark, PyIceberg and ClickHouse](/develop/connect-spark-and-pyiceberg/) - other clients, tested by the contract suite (P-UC-01).
 - [Catalog model](/guides/governance/catalog-model/) - how Iceberg tables sit in the catalog.

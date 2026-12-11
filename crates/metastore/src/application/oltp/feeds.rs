@@ -23,8 +23,35 @@ pub struct CreateChangeFeed {
     pub target_table: String,
 }
 
-fn feed_payload(f: &ChangeFeed, i: &DatabaseInstance, catalog: &str) -> Value {
+/// What one run of the feed does (agent.proto ChangeFeed).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FeedRun {
+    /// Apply changes; `backfill` first copies the source's existing rows.
+    Apply { backfill: bool },
+    /// Drop the slot and the publication (the feed was deleted).
+    Drop,
+}
+
+impl FeedRun {
+    /// A run before any run succeeded still backfills, so a refresh queued
+    /// ahead of the first run cannot skip the copy (the agent copies once
+    /// per slot, whichever run comes first).
+    pub(super) fn for_refresh(f: &ChangeFeed) -> Self {
+        FeedRun::Apply {
+            backfill: f.applied_lsn.is_none(),
+        }
+    }
+}
+
+pub(super) fn feed_payload(
+    f: &ChangeFeed,
+    i: &DatabaseInstance,
+    catalog: &str,
+    run: FeedRun,
+) -> Value {
     json!({
+        "drop": run == FeedRun::Drop,
+        "backfill": run == FeedRun::Apply { backfill: true },
         "change_feed_id": f.id.to_string(),
         "catalog": catalog,
         "database": i.database(),
@@ -76,7 +103,8 @@ impl OltpService {
             created_by: p.name.clone(),
             created_at: self.core.now(),
         };
-        let payload = feed_payload(&feed, &instance, &t.catalog_name);
+        let run = FeedRun::Apply { backfill: true };
+        let payload = feed_payload(&feed, &instance, &t.catalog_name, run);
         feed.last_job_id = queue(
             &self.core,
             uow.as_mut(),
@@ -133,9 +161,9 @@ impl OltpService {
         Ok(feed)
     }
 
-    /// Forget the feed. Its slot and publication stay until the instance is
-    /// dropped (agent.proto ChangeFeed has no drop yet).
-    pub async fn delete_feed(&self, p: &Principal, id: &str) -> AppResult<()> {
+    /// Forget the feed and queue the drop of its slot and publication, run as
+    /// the caller; returns the cleanup job.
+    pub async fn delete_feed(&self, p: &Principal, id: &str) -> AppResult<Uuid> {
         let g = self.core.guard("deleteChangeFeed", p).await?;
         let mut uow = self.core.begin(p.tenant).await?;
         let feed = load(uow.as_mut(), id).await?;
@@ -145,8 +173,20 @@ impl OltpService {
             feed.instance_id,
         )
         .await?;
+        let instance = instance_by_id(uow.as_mut(), feed.instance_id).await?;
+        let catalog = catalog_of(&feed.target_table);
+        let payload = feed_payload(&feed, &instance, catalog, FeedRun::Drop);
+        let job = queue(
+            &self.core,
+            uow.as_mut(),
+            p,
+            &p.name,
+            (JobKind::ChangeFeed, payload),
+        )
+        .await?;
         uow.oltp().delete_feed(feed.id).await?;
-        uow.commit().await
+        self.core.commit(uow, p.tenant).await?;
+        Ok(job)
     }
 
     /// Queue a run that applies every change committed since the last
@@ -162,7 +202,8 @@ impl OltpService {
         )
         .await?;
         let instance = instance_by_id(uow.as_mut(), feed.instance_id).await?;
-        let payload = feed_payload(&feed, &instance, catalog_of(&feed.target_table));
+        let run = FeedRun::for_refresh(&feed);
+        let payload = feed_payload(&feed, &instance, catalog_of(&feed.target_table), run);
         let creator = feed.created_by.clone();
         feed.last_job_id = queue(
             &self.core,

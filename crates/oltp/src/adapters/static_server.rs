@@ -98,23 +98,27 @@ impl StaticServer {
 #[async_trait]
 impl OltpProvider for StaticServer {
     async fn provision(&self, database: &str) -> Result<(), OltpError> {
-        check_ident(database).map_err(|e| OltpError::Refused(e.to_string()))?;
-        let mut admin = self.admin().await?;
-        let exists: Option<i32> =
-            sqlx::query_scalar("SELECT 1 FROM pg_database WHERE datname = $1")
-                .bind(database)
-                .fetch_optional(&mut admin)
-                .await
-                .map_err(pg_error("look up the database"))?;
-        if exists.is_some() {
+        if self.exists(database).await? {
             return Ok(());
         }
+        let mut admin = self.admin().await?;
         let create = format!("CREATE DATABASE {}", quote_ident(database));
         match admin.execute(create.as_str()).await {
             // Another agent created it first (duplicate_database).
             Err(e) if sqlstate(&e).as_deref() == Some("42P04") => Ok(()),
             other => other.map(drop).map_err(pg_error("create the database")),
         }
+    }
+
+    async fn exists(&self, database: &str) -> Result<bool, OltpError> {
+        check_ident(database).map_err(|e| OltpError::Refused(e.to_string()))?;
+        let mut admin = self.admin().await?;
+        let found: Option<i32> = sqlx::query_scalar("SELECT 1 FROM pg_database WHERE datname = $1")
+            .bind(database)
+            .fetch_optional(&mut admin)
+            .await
+            .map_err(pg_error("look up the database"))?;
+        Ok(found.is_some())
     }
 
     async fn drop_database(&self, database: &str) -> Result<(), OltpError> {

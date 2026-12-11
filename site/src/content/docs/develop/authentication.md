@@ -41,6 +41,14 @@ curl -s -X POST http://127.0.0.1:8480/api/1.0/lake/data-tokens \
 
 The response holds `token`, `expires_at` (epoch ms) and `gateway_url`. A data token is bound to the caller and the calling workspace, lives at most 15 minutes, and is signed with `LAKE_DATA_TOKEN_KEY`, which the metastore and the gateway share. Its format is specified in the [DataToken schema](/reference/generated/rest-api/#datatoken-schema).
 
+### Calling the gateway from a browser
+
+A dashboard calls the gateway directly, from another origin than the gateway's. The gateway answers CORS only for the origins listed in `LAKE_GATEWAY_ALLOWED_ORIGINS`, comma-separated, such as `https://app.example.com,http://localhost:5173`. Leave it empty and the gateway sends no CORS headers, so browsers on other origins cannot read its responses.
+
+- A preflight (`OPTIONS`) from a listed origin, asking for `POST` with at most the `Authorization` and `Content-Type` headers, gets `204` with `Access-Control-Allow-Origin` set to that origin and a 10-minute `Access-Control-Max-Age`. Any other preflight gets `403` and no CORS headers.
+- A `POST` from a listed origin gets `Access-Control-Allow-Origin` set to that origin; every cross-origin response carries `Vary: Origin`.
+- There is no wildcard and no credentials mode: the data token travels in the `Authorization` header, never in a cookie. The gateway refuses to start when an entry is `*`, has a path, or is not `http://` or `https://`.
+
 ## After ADR-016
 
 The recommended design: users sign in with the customer's identity provider; its OIDC token is exchanged for a platform token, as Unity Catalog's `/auth/tokens` does; users and groups are provisioned by SCIM; service principals get OAuth client credentials from the same token service. The calling workspace will still travel in the token, because catalog bindings depend on it. This is a recommendation until the decision is made.

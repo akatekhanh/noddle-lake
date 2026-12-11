@@ -231,6 +231,11 @@ async fn drive_instances(h: &Harness, op: &str, p: &Principal) -> Outcome {
         }
         "getDatabaseInstance" => s.get_instance(p, "db1").await.map(drop),
         "deleteDatabaseInstance" => s.delete_instance(p, "db2").await,
+        "getDatabaseInstancePermissions" => s.get_permissions(p, "db1").await.map(drop),
+        "updateDatabaseInstancePermissions" => s
+            .update_permissions(p, "db1", grant("bob", "CAN_USE"))
+            .await
+            .map(drop),
         _ => return None,
     })
 }
@@ -254,7 +259,7 @@ async fn drive_synced(h: &Harness, op: &str, p: &Principal, ids: &Seeded) -> Out
             s.create_synced(p, req).await.map(drop)
         }
         "getSyncedTable" => s.get_synced(p, &o.synced).await.map(drop),
-        "deleteSyncedTable" => s.delete_synced(p, &o.spare_synced).await,
+        "deleteSyncedTable" => s.delete_synced(p, &o.spare_synced).await.map(drop),
         "refreshSyncedTable" => s.refresh_synced(p, &o.synced).await.map(drop),
         _ => return None,
     })
@@ -278,7 +283,7 @@ async fn drive_feeds(h: &Harness, op: &str, p: &Principal, ids: &Seeded) -> Outc
             s.create_feed(p, req).await.map(drop)
         }
         "getChangeFeed" => s.get_feed(p, &o.feed).await.map(drop),
-        "deleteChangeFeed" => s.delete_feed(p, &o.spare_feed).await,
+        "deleteChangeFeed" => s.delete_feed(p, &o.spare_feed).await.map(drop),
         "refreshChangeFeed" => s.refresh_feed(p, &o.feed).await.map(drop),
         _ => return None,
     })

@@ -113,6 +113,7 @@ message SyncTable {
   int64 snapshot_id = 3;
   string database = 4;        // physical Postgres database (db_<instance id>)
   string target_table = 5;    // postgres schema.table
+  bool drop = 6;              // drop target_table instead of copying (synced table deleted)
 }
 
 // Apply changes committed in a Postgres table since the last applied LSN to a lake
@@ -125,6 +126,10 @@ message ChangeFeed {
   string source_table = 3;    // postgres schema.table, with a primary key
   string target_table = 4;    // catalog.schema.table
   string slot_name = 5;       // logical replication slot owned by this feed
+  bool drop = 6;              // drop the slot and publication instead of applying (feed deleted)
+  // First run only: copy the source's existing rows at the slot's consistent point
+  // before applying changes, so the lake table starts complete (no gap, no double).
+  bool backfill = 7;
 }
 
 // Create (or drop, when drop is set) the Postgres database behind an instance.

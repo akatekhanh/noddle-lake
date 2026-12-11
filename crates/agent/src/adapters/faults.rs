@@ -12,3 +12,15 @@ impl FaultHook for ExitAfterLakeCommit {
         std::process::exit(86);
     }
 }
+
+/// `slow_backfill`: a backfill waits after its slot exists and after each
+/// batch, so an e2e test can write to the source while the copy runs.
+pub struct SlowBackfill;
+
+impl FaultHook for SlowBackfill {
+    fn after_lake_commit(&self) {}
+
+    fn backfill_pause(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(4)
+    }
+}

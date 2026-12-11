@@ -102,6 +102,8 @@ pub struct SyncTable {
     pub database: String,
     /// Postgres `schema.table`
     pub target_table: String,
+    /// Drop `target_table` instead of copying (the synced table was deleted).
+    pub drop: bool,
 }
 
 /// agent.proto ChangeFeed: Postgres changes applied to a lake table.
@@ -114,6 +116,10 @@ pub struct ChangeFeed {
     /// `catalog.schema.table`
     pub target_table: String,
     pub slot_name: String,
+    /// Drop the slot and publication instead of applying (the feed was deleted).
+    pub drop: bool,
+    /// Copy the source's existing rows first, once per slot (AC-OLTP-04).
+    pub backfill: bool,
 }
 
 /// agent.proto OltpProvision.
