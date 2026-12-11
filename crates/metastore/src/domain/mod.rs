@@ -1,20 +1,28 @@
 //! Pure domain: value objects, entities and rules from contracts/business-spec.yaml.
-//! No I/O, no async, no framework crates (guarded by tests/layering.rs).
+//! No I/O, no async, no framework crates (guarded by tests/test_spec.py P-LAYER-01).
 
 pub mod error;
+pub mod group;
 pub mod job;
+pub mod mart;
 pub mod names;
 pub mod principal;
 pub mod privilege;
 pub mod securable;
+pub mod token;
 pub mod tuple;
+pub mod workspace;
 
 pub use error::DomainError;
-pub use job::{Job, JobKind, JobStatus};
+pub use group::{Group, GroupChange, MembershipDiff};
+pub use job::{Job, JobKind, JobStatus, NewJob};
+pub use mart::Mart;
 pub use names::{Name, SchemaFullName, TableFullName};
 pub use principal::{Principal, Tenant};
 pub use privilege::{AclLevel, Grant, PermissionsChange, Privilege, PrivilegeAssignment};
 pub use securable::{
     AuthzKind, Catalog, Metastore, Schema, SecurableKind, StorageLayout, Table, TableState,
 };
+pub use token::{DataTokenClaims, JobTokenClaims};
 pub use tuple::{RelationTuple, TupleOp};
+pub use workspace::{AdminLevel, BindingType, CatalogBinding, IsolationMode, Workspace};

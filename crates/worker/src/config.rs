@@ -1,10 +1,13 @@
 //! Typed worker configuration from argv + env. Fails fast with a usage line.
 
+use crate::export::ExportSpec;
 use std::path::PathBuf;
 use std::time::Duration;
 
 pub const USAGE: &str = "\
 usage: lake-worker --endpoint <iceberg-rest-url> --catalog <name> --sql <statement> [--sql ...]
+       lake-worker --endpoint <url> --catalog <name> --export-table <schema.table>
+                   --snapshot-id <id> --export-path <file.parquet>     (serve copy)
                    [--alias <name>] [--transaction] [--keep-external-access]
                    [--max-attempts <n>] [--backoff-ms <ms>] [--commit-barrier <path>]
                    [--extension-dir <path>] [--temp-dir <path>] [--storage-prefix <url-prefix>]
@@ -16,6 +19,8 @@ pub enum ConfigError {
     Missing(&'static str),
     #[error("invalid value for {flag}: {value}\n{USAGE}")]
     Invalid { flag: String, value: String },
+    #[error("--sql and --export-table are mutually exclusive\n{USAGE}")]
+    SqlAndExport,
     #[error("unknown argument {0}\n{USAGE}")]
     Unknown(String),
 }
@@ -38,6 +43,8 @@ pub struct Config {
     /// Bearer token for the metastore; never printed.
     pub token: String,
     pub statements: Vec<String>,
+    /// Serve-copy mode: `statements` are this export's (see `export`).
+    pub export: Option<ExportSpec>,
     /// Run all statements in one transaction (one Iceberg commit).
     pub transaction: bool,
     /// Skip `enable_external_access=false` after ATTACH (diagnostics only).
@@ -78,100 +85,203 @@ impl Config {
         I: IntoIterator<Item = String>,
         F: Fn(&str) -> Option<String>,
     {
-        let env_flag = |k: &str| env(k).is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-        let mut endpoint = env("LAKE_WORKER_ENDPOINT");
-        let mut catalog = env("LAKE_WORKER_CATALOG");
-        let mut alias = env("LAKE_WORKER_ALIAS").unwrap_or_else(|| "lake".into());
-        let mut statements = vec![];
-        let mut transaction = env_flag("LAKE_WORKER_TRANSACTION");
-        let mut keep_external_access = env_flag("LAKE_WORKER_KEEP_EXTERNAL_ACCESS");
-        let mut max_attempts = parse_num(
-            "LAKE_WORKER_MAX_ATTEMPTS",
-            env("LAKE_WORKER_MAX_ATTEMPTS"),
-            1,
-        )?;
-        let mut backoff_ms =
-            parse_num("LAKE_WORKER_BACKOFF_MS", env("LAKE_WORKER_BACKOFF_MS"), 200)?;
-        let mut commit_barrier = env("LAKE_WORKER_COMMIT_BARRIER").map(PathBuf::from);
-        let mut extension_dir = env("LAKE_WORKER_EXTENSION_DIR").map(PathBuf::from);
-        let mut temp_dir = env("LAKE_WORKER_TEMP_DIR").map(PathBuf::from);
-        let mut storage_prefix =
-            env("LAKE_WORKER_STORAGE_PREFIX").unwrap_or_else(|| "s3://".into());
-
+        let mut raw = Raw::from_env(&env)?;
         let mut it = args.into_iter();
         while let Some(flag) = it.next() {
-            let mut value = |name: &'static str| it.next().ok_or(ConfigError::Missing(name));
-            match flag.as_str() {
-                "--endpoint" => endpoint = Some(value("--endpoint value")?),
-                "--catalog" => catalog = Some(value("--catalog value")?),
-                "--alias" => alias = value("--alias value")?,
-                "--sql" => statements.push(value("--sql value")?),
-                "--transaction" => transaction = true,
-                "--keep-external-access" => keep_external_access = true,
-                "--max-attempts" => {
-                    max_attempts =
-                        parse_num("--max-attempts", Some(value("--max-attempts value")?), 1)?
-                }
-                "--backoff-ms" => {
-                    backoff_ms = parse_num("--backoff-ms", Some(value("--backoff-ms value")?), 200)?
-                }
-                "--commit-barrier" => {
-                    commit_barrier = Some(PathBuf::from(value("--commit-barrier value")?))
-                }
-                "--extension-dir" => {
-                    extension_dir = Some(PathBuf::from(value("--extension-dir value")?))
-                }
-                "--temp-dir" => temp_dir = Some(PathBuf::from(value("--temp-dir value")?)),
-                "--storage-prefix" => storage_prefix = value("--storage-prefix value")?,
-                other => return Err(ConfigError::Unknown(other.to_string())),
-            }
+            raw.apply(&flag, &mut it)?;
         }
-
-        let endpoint = endpoint
-            .ok_or(ConfigError::Missing("--endpoint"))?
-            .trim_end_matches('/')
-            .to_string();
-        let catalog = catalog.ok_or(ConfigError::Missing("--catalog"))?;
         let token = env("LAKE_TOKEN")
             .filter(|t| !t.is_empty())
             .ok_or(ConfigError::Missing("LAKE_TOKEN"))?;
-        if statements.is_empty() {
-            return Err(ConfigError::Missing("--sql"));
-        }
-        if max_attempts == 0 {
-            return Err(ConfigError::Invalid {
-                flag: "--max-attempts".into(),
-                value: "0".into(),
-            });
-        }
-        if !endpoint.starts_with("http://") && !endpoint.starts_with("https://") {
-            return Err(ConfigError::Invalid {
-                flag: "--endpoint".into(),
-                value: endpoint,
-            });
-        }
+        raw.finish(token)
+    }
+}
+
+/// Settings as read so far: env first, then flags override.
+struct Raw {
+    endpoint: Option<String>,
+    catalog: Option<String>,
+    alias: String,
+    statements: Vec<String>,
+    transaction: bool,
+    keep_external_access: bool,
+    max_attempts: u64,
+    backoff_ms: u64,
+    commit_barrier: Option<PathBuf>,
+    extension_dir: Option<PathBuf>,
+    temp_dir: Option<PathBuf>,
+    storage_prefix: String,
+    export_table: Option<String>,
+    snapshot_id: Option<i64>,
+    export_path: Option<PathBuf>,
+}
+
+impl Raw {
+    fn from_env(env: &dyn Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
+        let flag = |k: &str| env(k).is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        let path = |k: &str| env(k).map(PathBuf::from);
         Ok(Self {
+            endpoint: env("LAKE_WORKER_ENDPOINT"),
+            catalog: env("LAKE_WORKER_CATALOG"),
+            alias: env("LAKE_WORKER_ALIAS").unwrap_or_else(|| "lake".into()),
+            statements: vec![],
+            transaction: flag("LAKE_WORKER_TRANSACTION"),
+            keep_external_access: flag("LAKE_WORKER_KEEP_EXTERNAL_ACCESS"),
+            max_attempts: parse_num(
+                "LAKE_WORKER_MAX_ATTEMPTS",
+                env("LAKE_WORKER_MAX_ATTEMPTS"),
+                1,
+            )?,
+            backoff_ms: parse_num("LAKE_WORKER_BACKOFF_MS", env("LAKE_WORKER_BACKOFF_MS"), 200)?,
+            commit_barrier: path("LAKE_WORKER_COMMIT_BARRIER"),
+            extension_dir: path("LAKE_WORKER_EXTENSION_DIR"),
+            temp_dir: path("LAKE_WORKER_TEMP_DIR"),
+            storage_prefix: env("LAKE_WORKER_STORAGE_PREFIX").unwrap_or_else(|| "s3://".into()),
+            export_table: None,
+            snapshot_id: None,
+            export_path: None,
+        })
+    }
+
+    /// Applies one flag, taking its value from `rest` when it has one.
+    fn apply(
+        &mut self,
+        flag: &str,
+        rest: &mut dyn Iterator<Item = String>,
+    ) -> Result<(), ConfigError> {
+        match flag {
+            "--transaction" => self.transaction = true,
+            "--keep-external-access" => self.keep_external_access = true,
+            _ => {
+                let value = rest.next();
+                self.apply_valued(flag, value)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_valued(&mut self, flag: &str, value: Option<String>) -> Result<(), ConfigError> {
+        let known = [
+            "--endpoint",
+            "--catalog",
+            "--alias",
+            "--sql",
+            "--max-attempts",
+            "--backoff-ms",
+            "--commit-barrier",
+            "--extension-dir",
+            "--temp-dir",
+            "--storage-prefix",
+            "--export-table",
+            "--snapshot-id",
+            "--export-path",
+        ];
+        let Some(name) = known.into_iter().find(|k| *k == flag) else {
+            return Err(ConfigError::Unknown(flag.to_string()));
+        };
+        let value = value.ok_or(ConfigError::Missing(name))?;
+        match name {
+            "--endpoint" => self.endpoint = Some(value),
+            "--catalog" => self.catalog = Some(value),
+            "--alias" => self.alias = value,
+            "--sql" => self.statements.push(value),
+            "--max-attempts" => self.max_attempts = parse_num(name, Some(value), 1)?,
+            "--backoff-ms" => self.backoff_ms = parse_num(name, Some(value), 200)?,
+            "--commit-barrier" => self.commit_barrier = Some(PathBuf::from(value)),
+            "--extension-dir" => self.extension_dir = Some(PathBuf::from(value)),
+            "--temp-dir" => self.temp_dir = Some(PathBuf::from(value)),
+            "--export-table" => self.export_table = Some(value),
+            "--snapshot-id" => self.snapshot_id = Some(parse_snapshot(value)?),
+            "--export-path" => self.export_path = Some(PathBuf::from(value)),
+            _ => self.storage_prefix = value,
+        }
+        Ok(())
+    }
+
+    fn finish(self, token: String) -> Result<Config, ConfigError> {
+        let endpoint = self
+            .endpoint
+            .clone()
+            .ok_or(ConfigError::Missing("--endpoint"))?
+            .trim_end_matches('/')
+            .to_string();
+        let catalog = self
+            .catalog
+            .clone()
+            .ok_or(ConfigError::Missing("--catalog"))?;
+        let export = self.export_spec(&catalog)?;
+        let statements = match &export {
+            Some(spec) if self.statements.is_empty() => spec.statements(&self.alias),
+            Some(_) => return Err(ConfigError::SqlAndExport),
+            None if self.statements.is_empty() => return Err(ConfigError::Missing("--sql")),
+            None => self.statements,
+        };
+        let invalid = |flag: &str, value: String| ConfigError::Invalid {
+            flag: flag.into(),
+            value,
+        };
+        let max_attempts = u32::try_from(self.max_attempts)
+            .ok()
+            .filter(|n| *n > 0)
+            .ok_or_else(|| invalid("--max-attempts", self.max_attempts.to_string()))?;
+        if !endpoint.starts_with("http://") && !endpoint.starts_with("https://") {
+            return Err(invalid("--endpoint", endpoint));
+        }
+        Ok(Config {
             endpoint,
             catalog,
-            alias,
+            alias: self.alias,
             token,
             statements,
+            export,
             // A barrier only makes sense around a single commit.
-            transaction: transaction || commit_barrier.is_some(),
-            keep_external_access,
+            transaction: self.transaction || self.commit_barrier.is_some(),
+            keep_external_access: self.keep_external_access,
             retry: RetryConfig {
-                max_attempts: max_attempts as u32,
-                base_backoff: Duration::from_millis(backoff_ms),
+                max_attempts,
+                base_backoff: Duration::from_millis(self.backoff_ms),
             },
-            commit_barrier,
-            extension_dir,
-            storage_prefix,
-            owns_temp_dir: temp_dir.is_none(),
-            temp_dir: temp_dir.unwrap_or_else(|| {
+            commit_barrier: self.commit_barrier,
+            extension_dir: self.extension_dir,
+            storage_prefix: self.storage_prefix,
+            owns_temp_dir: self.temp_dir.is_none(),
+            temp_dir: self.temp_dir.unwrap_or_else(|| {
                 std::env::temp_dir().join(format!("lake-worker-{}", std::process::id()))
             }),
         })
     }
+}
+
+impl Raw {
+    /// The export, when `--export-table` is given; it then needs the other two.
+    fn export_spec(&self, catalog: &str) -> Result<Option<ExportSpec>, ConfigError> {
+        let Some(name) = &self.export_table else {
+            return Ok(None);
+        };
+        let (schema, table) =
+            ExportSpec::parse_table(name, catalog).map_err(|_| ConfigError::Invalid {
+                flag: "--export-table".into(),
+                value: name.clone(),
+            })?;
+        Ok(Some(ExportSpec {
+            schema,
+            table,
+            snapshot_id: self
+                .snapshot_id
+                .ok_or(ConfigError::Missing("--snapshot-id"))?,
+            path: self
+                .export_path
+                .clone()
+                .ok_or(ConfigError::Missing("--export-path"))?,
+        }))
+    }
+}
+
+fn parse_snapshot(value: String) -> Result<i64, ConfigError> {
+    value.parse().map_err(|_| ConfigError::Invalid {
+        flag: "--snapshot-id".into(),
+        value,
+    })
 }
 
 fn parse_num(flag: &str, value: Option<String>, default: u64) -> Result<u64, ConfigError> {
@@ -256,6 +366,32 @@ mod tests {
             ),
             Err(ConfigError::Invalid { .. })
         ));
+    }
+
+    #[test]
+    fn export_mode_renders_its_own_statements() {
+        let base = ["--endpoint", "http://h", "--catalog", "c"];
+        let export = [
+            "--export-table",
+            "c.s1.t",
+            "--snapshot-id",
+            "7",
+            "--export-path",
+            "/tmp/x.parquet",
+        ];
+        let c = Config::parse(args(&[&base[..], &export[..]].concat()), with_token).unwrap();
+        assert_eq!(c.statements.len(), 3);
+        assert_eq!(c.export.as_ref().map(|e| e.snapshot_id), Some(7));
+        let with_sql = [&base[..], &export[..], &["--sql", "SELECT 1"][..]].concat();
+        assert_eq!(
+            Config::parse(args(&with_sql), with_token),
+            Err(ConfigError::SqlAndExport)
+        );
+        let no_snapshot = [&base[..], &["--export-table", "s1.t"][..]].concat();
+        assert_eq!(
+            Config::parse(args(&no_snapshot), with_token),
+            Err(ConfigError::Missing("--snapshot-id"))
+        );
     }
 
     #[test]

@@ -19,7 +19,9 @@ pub fn sha256_hex(data: &[u8]) -> String {
 }
 
 fn hmac(key: &[u8], data: &str) -> Vec<u8> {
-    let mut m = HmacSha256::new_from_slice(key).expect("any key length");
+    let Ok(mut m) = HmacSha256::new_from_slice(key) else {
+        unreachable!("HMAC accepts keys of any length");
+    };
     m.update(data.as_bytes());
     m.finalize().into_bytes().to_vec()
 }
@@ -41,75 +43,110 @@ pub fn uri_encode(s: &str, keep_slash: bool) -> String {
     out
 }
 
-/// Headers to add to a request so it is signed. `extra` are headers the
+/// The parts of an HTTP request that are signed. `extra` are headers the
 /// caller sends and wants signed (lower-case names), e.g. content-type.
-pub fn sign(
-    method: &str,
-    url: &reqwest::Url,
-    extra: &[(&str, &str)],
-    payload: &[u8],
+pub struct SignedRequest<'a> {
+    pub method: &'a str,
+    pub url: &'a reqwest::Url,
+    pub extra: &'a [(&'a str, &'a str)],
+    pub payload: &'a [u8],
+}
+
+/// Sorted header list (host, content hash, date, token, extras).
+fn signed_headers(
+    req: &SignedRequest<'_>,
     key: &SigningKey<'_>,
-    now: DateTime<Utc>,
+    amz_date: &str,
+    payload_hash: &str,
 ) -> Vec<(String, String)> {
-    let amz_date = now.format("%Y%m%dT%H%M%SZ").to_string();
-    let date = now.format("%Y%m%d").to_string();
-    let payload_hash = sha256_hex(payload);
-    let host = match url.port() {
-        Some(p) => format!("{}:{p}", url.host_str().unwrap_or_default()),
-        None => url.host_str().unwrap_or_default().to_string(),
+    let host = match req.url.port() {
+        Some(p) => format!("{}:{p}", req.url.host_str().unwrap_or_default()),
+        None => req.url.host_str().unwrap_or_default().to_string(),
     };
     let mut headers: Vec<(String, String)> = vec![
         ("host".into(), host),
-        ("x-amz-content-sha256".into(), payload_hash.clone()),
-        ("x-amz-date".into(), amz_date.clone()),
+        ("x-amz-content-sha256".into(), payload_hash.to_string()),
+        ("x-amz-date".into(), amz_date.to_string()),
     ];
     if let Some(t) = key.session_token {
         headers.push(("x-amz-security-token".into(), t.to_string()));
     }
-    for (k, v) in extra {
+    for (k, v) in req.extra {
         headers.push((k.to_ascii_lowercase(), v.trim().to_string()));
     }
     headers.sort();
+    headers
+}
+
+fn canonical_query(url: &reqwest::Url) -> String {
     let mut query: Vec<(String, String)> = url
         .query_pairs()
         .map(|(k, v)| (uri_encode(&k, false), uri_encode(&v, false)))
         .collect();
     query.sort();
-    let canonical_query = query
+    query
         .iter()
         .map(|(k, v)| format!("{k}={v}"))
         .collect::<Vec<_>>()
-        .join("&");
+        .join("&")
+}
+
+/// The canonical request and the signed-headers list.
+fn canonical_request(
+    req: &SignedRequest<'_>,
+    headers: &[(String, String)],
+    payload_hash: &str,
+) -> (String, String) {
     let canonical_headers: String = headers.iter().map(|(k, v)| format!("{k}:{v}\n")).collect();
-    let signed_headers = headers
+    let signed = headers
         .iter()
         .map(|(k, _)| k.as_str())
         .collect::<Vec<_>>()
         .join(";");
-    let path = if url.path().is_empty() {
+    let path = if req.url.path().is_empty() {
         "/"
     } else {
-        url.path()
+        req.url.path()
     };
     let canonical = format!(
-        "{method}\n{path}\n{canonical_query}\n{canonical_headers}\n{signed_headers}\n{payload_hash}"
+        "{}\n{path}\n{}\n{canonical_headers}\n{signed}\n{payload_hash}",
+        req.method,
+        canonical_query(req.url)
     );
+    (canonical, signed)
+}
+
+fn signature(key: &SigningKey<'_>, date: &str, to_sign: &str) -> String {
+    let k_date = hmac(format!("AWS4{}", key.secret_key).as_bytes(), date);
+    let k_region = hmac(&k_date, key.region);
+    let k_service = hmac(&k_region, key.service);
+    let k_signing = hmac(&k_service, "aws4_request");
+    hex::encode(hmac(&k_signing, to_sign))
+}
+
+/// Headers to add to a request so it is signed.
+pub fn sign(
+    req: &SignedRequest<'_>,
+    key: &SigningKey<'_>,
+    now: DateTime<Utc>,
+) -> Vec<(String, String)> {
+    let amz_date = now.format("%Y%m%dT%H%M%SZ").to_string();
+    let date = now.format("%Y%m%d").to_string();
+    let payload_hash = sha256_hex(req.payload);
+    let headers = signed_headers(req, key, &amz_date, &payload_hash);
+    let (canonical, signed) = canonical_request(req, &headers, &payload_hash);
     let scope = format!("{date}/{}/{}/aws4_request", key.region, key.service);
     let to_sign = format!(
         "AWS4-HMAC-SHA256\n{amz_date}\n{scope}\n{}",
         sha256_hex(canonical.as_bytes())
     );
-    let k_date = hmac(format!("AWS4{}", key.secret_key).as_bytes(), &date);
-    let k_region = hmac(&k_date, key.region);
-    let k_service = hmac(&k_region, key.service);
-    let k_signing = hmac(&k_service, "aws4_request");
-    let signature = hex::encode(hmac(&k_signing, &to_sign));
     let auth = format!(
-        "AWS4-HMAC-SHA256 Credential={}/{scope}, SignedHeaders={signed_headers}, Signature={signature}",
-        key.access_key
+        "AWS4-HMAC-SHA256 Credential={}/{scope}, SignedHeaders={signed}, Signature={}",
+        key.access_key,
+        signature(key, &date, &to_sign)
     );
     let mut out: Vec<(String, String)> = headers.into_iter().filter(|(k, _)| k != "host").collect();
-    out.retain(|(k, _)| !extra.iter().any(|(e, _)| e.eq_ignore_ascii_case(k)));
+    out.retain(|(k, _)| !req.extra.iter().any(|(e, _)| e.eq_ignore_ascii_case(k)));
     out.push(("authorization".into(), auth));
     out
 }
@@ -138,7 +175,13 @@ mod tests {
         let now = DateTime::parse_from_rfc3339("2013-05-24T00:00:00Z")
             .unwrap()
             .with_timezone(&Utc);
-        let headers = sign("GET", &url, &[("range", "bytes=0-9")], b"", &key, now);
+        let req = SignedRequest {
+            method: "GET",
+            url: &url,
+            extra: &[("range", "bytes=0-9")],
+            payload: b"",
+        };
+        let headers = sign(&req, &key, now);
         let auth = &headers
             .iter()
             .find(|(k, _)| k == "authorization")

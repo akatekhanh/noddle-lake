@@ -1,0 +1,9 @@
+#!/usr/bin/env sh
+# Dev certificate authority for the agent stream (P-AGENT-01), into the
+# gitignored dev/pki/: ca, server (SAN localhost, 127.0.0.1), agent-1, agent-2
+# (CN = agent id). Idempotent; prints the LAKE_AGENT_SERVER_TLS_* and LAKE_AGENT_TLS_* lines.
+#   dev/pki.sh [--agents N] [--force]
+# Implementation: crates/e2e/src/bin/pki.rs
+set -eu
+cd "$(dirname "$0")/.."
+CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target/b}" exec cargo run -q -p lake-e2e --bin lake-dev-pki -- "$@"

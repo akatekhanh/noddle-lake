@@ -1,5 +1,6 @@
 //! UC surface: metastore, catalogs, schemas, tables.
 
+pub mod bindings;
 pub mod dto;
 pub mod grants;
 

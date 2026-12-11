@@ -35,6 +35,15 @@ pub struct TempCreds {
     pub expiration: chrono::DateTime<chrono::Utc>,
 }
 
+/// One signed request: what `Client::send` puts on the wire.
+pub struct Call<'a> {
+    pub method: &'a str,
+    pub path: &'a str,
+    pub query: &'a [(String, String)],
+    pub extra_headers: &'a [(String, String)],
+    pub body: Vec<u8>,
+}
+
 impl Client {
     pub fn new(endpoint: &str, region: &str, creds: Creds) -> Self {
         Self {
@@ -56,15 +65,14 @@ impl Client {
         self.endpoint.split("://").nth(1).unwrap_or(&self.endpoint)
     }
 
-    pub async fn send(
-        &self,
-        service: &str,
-        method: &str,
-        path: &str,
-        query: &[(String, String)],
-        extra_headers: &[(String, String)],
-        body: Vec<u8>,
-    ) -> Result<Response> {
+    pub async fn send(&self, service: &str, call: Call<'_>) -> Result<Response> {
+        let Call {
+            method,
+            path,
+            query,
+            extra_headers,
+            body,
+        } = call;
         let req = Request {
             method,
             host: self.host(),
@@ -102,7 +110,14 @@ impl Client {
         query: &[(String, String)],
         body: Vec<u8>,
     ) -> Result<Response> {
-        self.send("s3", method, path, query, &[], body).await
+        let call = Call {
+            method,
+            path,
+            query,
+            extra_headers: &[],
+            body,
+        };
+        self.send("s3", call).await
     }
 
     pub async fn put_object(&self, bucket: &str, key: &str, body: &[u8]) -> Result<Response> {
@@ -155,7 +170,14 @@ impl Client {
             "content-type".to_string(),
             "application/x-www-form-urlencoded".to_string(),
         )];
-        let resp = self.send("sts", "POST", "/", &[], &ct, body).await?;
+        let call = Call {
+            method: "POST",
+            path: "/",
+            query: &[],
+            extra_headers: &ct,
+            body,
+        };
+        let resp = self.send("sts", call).await?;
         if !resp.ok() {
             bail!("AssumeRole failed: HTTP {} {}", resp.status, resp.text());
         }
@@ -186,15 +208,15 @@ impl Client {
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
-        self.send(
-            "s3",
+        let path = format!("/rustfs/admin/v3/{op}");
+        let call = Call {
             method,
-            &format!("/rustfs/admin/v3/{op}"),
-            &q,
-            &[],
+            path: &path,
+            query: &q,
+            extra_headers: &[],
             body,
-        )
-        .await
+        };
+        self.send("s3", call).await
     }
 }
 

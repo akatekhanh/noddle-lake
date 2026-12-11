@@ -1,0 +1,38 @@
+[package]
+name = "lake-query-gateway"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Query gateway (data plane): verifies data tokens, checks OpenFGA and runs serving queries as the workspace's read-only ClickHouse user."
+
+[lib]
+name = "lake_query_gateway"
+path = "src/lib.rs"
+
+[[bin]]
+name = "lake-query-gateway"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+reqwest.workspace = true
+async-trait = "0.1"
+axum = "0.8"
+sqlparser = { version = "0.59", features = ["visitor"] }
+hmac = "0.12"
+sha2 = "0.10"
+base64 = "0.22"
+
+[dev-dependencies]
+serde_yaml.workspace = true
+
+[lints]
+workspace = true

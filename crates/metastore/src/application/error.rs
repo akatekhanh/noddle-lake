@@ -11,10 +11,16 @@ pub enum Missing {
     Schema,
     Table,
     Job,
+    Workspace,
+    Group,
+    Mart,
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum AppError {
+    /// No valid platform token (401).
+    #[error("{0}")]
+    Unauthenticated(String),
     #[error("{0}")]
     PermissionDenied(String),
     #[error("{1}")]
@@ -40,6 +46,9 @@ impl AppError {
             Missing::Schema => "schema",
             Missing::Table => "table",
             Missing::Job => "job",
+            Missing::Workspace => "workspace",
+            Missing::Group => "group",
+            Missing::Mart => "mart",
         };
         AppError::NotFound(what, format!("NOT_FOUND: {kind} {name} does not exist"))
     }

@@ -3,15 +3,21 @@
 //! talk only to ports (never to adapters or framework crates).
 
 pub mod authz;
+pub mod bindings;
 pub mod bootstrap;
 pub mod catalogs;
 pub mod credentials;
 pub mod error;
+pub mod groups;
 pub mod iceberg;
 pub mod jobs;
 pub mod paging;
 pub mod permissions;
 mod resolve;
+pub mod scheduler;
+pub mod serving;
+mod subjects;
+pub mod workspaces;
 
 #[cfg(test)]
 mod tests;
@@ -22,8 +28,8 @@ pub use error::{AppError, AppResult, Missing};
 
 use crate::domain::{Principal, StorageLayout, Tenant};
 use crate::ports::{
-    Authorizer, Clock, CredentialVendor, IdGenerator, MetadataStore, OutboxRelay, UnitOfWork,
-    UnitOfWorkFactory,
+    Authorizer, Clock, CredentialVendor, IdGenerator, JobQueue, MetadataStore, OutboxRelay,
+    TokenSigner, UnitOfWork, UnitOfWorkFactory,
 };
 use authz::{Freshness, Guard};
 
@@ -35,6 +41,12 @@ pub struct Settings {
     pub list_scan_budget: usize,
     /// How long checks use higher consistency after a tuple change.
     pub fresh_window_secs: i64,
+    /// Query gateway URL handed out with data tokens.
+    pub gateway_url: String,
+    /// Agent lease length; heartbeats come every third of it.
+    pub lease_secs: i64,
+    /// Lifetime of the catalog token a claimed job carries.
+    pub job_token_ttl_secs: i64,
 }
 
 /// Everything the services depend on, as ports.
@@ -44,6 +56,8 @@ pub struct Deps {
     pub authorizer: Arc<dyn Authorizer>,
     pub vendor: Arc<dyn CredentialVendor>,
     pub metadata: Arc<dyn MetadataStore>,
+    pub queue: Arc<dyn JobQueue>,
+    pub tokens: Arc<dyn TokenSigner>,
     pub clock: Arc<dyn Clock>,
     pub ids: Arc<dyn IdGenerator>,
     pub settings: Settings,
@@ -72,13 +86,20 @@ impl Core {
         }
     }
 
-    fn guard<'a>(&'a self, op: &'static str, principal: &'a Principal) -> AppResult<Guard<'a>> {
-        Guard::new(
+    /// The guard of one operation, after the workspace gate (AC-WS-01).
+    async fn guard<'a>(
+        &'a self,
+        op: &'static str,
+        principal: &'a Principal,
+    ) -> AppResult<Guard<'a>> {
+        let guard = Guard::new(
             self.deps.authorizer.as_ref(),
             &self.freshness,
             op,
             principal,
-        )
+        )?;
+        guard.gate().await?;
+        Ok(guard)
     }
 
     async fn begin(&self, tenant: Tenant) -> AppResult<Box<dyn UnitOfWork>> {
@@ -93,16 +114,29 @@ impl Core {
         self.freshness.touch();
         Ok(())
     }
+
+    fn now(&self) -> chrono::DateTime<chrono::Utc> {
+        self.deps.clock.now()
+    }
+
+    fn new_id(&self) -> uuid::Uuid {
+        self.deps.ids.new_id()
+    }
 }
 
-/// The application facade the HTTP adapter calls.
+/// The application facade the adapters call.
 #[derive(Clone)]
 pub struct Services {
     pub catalogs: catalogs::CatalogService,
+    pub bindings: bindings::BindingService,
     pub permissions: permissions::PermissionService,
     pub credentials: credentials::CredentialService,
     pub iceberg: iceberg::IcebergService,
     pub jobs: jobs::JobService,
+    pub workspaces: workspaces::WorkspaceService,
+    pub groups: groups::GroupService,
+    pub serving: serving::ServingService,
+    pub scheduler: scheduler::SchedulerService,
     pub bootstrap: bootstrap::BootstrapService,
 }
 
@@ -111,10 +145,15 @@ impl Services {
         let core = Arc::new(Core::new(deps));
         Services {
             catalogs: catalogs::CatalogService::new(core.clone()),
+            bindings: bindings::BindingService::new(core.clone()),
             permissions: permissions::PermissionService::new(core.clone()),
             credentials: credentials::CredentialService::new(core.clone()),
             iceberg: iceberg::IcebergService::new(core.clone()),
             jobs: jobs::JobService::new(core.clone()),
+            workspaces: workspaces::WorkspaceService::new(core.clone()),
+            groups: groups::GroupService::new(core.clone()),
+            serving: serving::ServingService::new(core.clone()),
+            scheduler: scheduler::SchedulerService::new(core.clone()),
             bootstrap: bootstrap::BootstrapService::new(core),
         }
     }

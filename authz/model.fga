@@ -1,12 +1,33 @@
 # OpenFGA model (ADR-005). Semantics: contracts/business-spec.yaml
-# (privileges, ownership_rules, workspace_objects). Tests: model.fga.yaml.
+# (privileges, ownership_rules, workspace_objects, admin_scopes,
+# workspace_binding). Tests: model.fga.yaml.
 #
 # Three layers per securable:
 #   g_*    direct grants, written only through the metastore outbox (P-SOT-02)
 #   i_*    what a grant passes down to children (grants only; ownership passes
 #          down only as manage - "Ownership doesn't inherit downward")
-#   can_*  effective privilege = privilege AND usage on every ancestor.
-# The API checks can_* only. Workspace bindings arrive in phase 2.
+#   can_*  effective privilege = privilege AND usage on every ancestor AND the
+#          calling workspace may reach the catalog.
+# The API checks can_* only.
+#
+# Calling workspace (admin_scopes.workspace, workspace_binding). The workspace
+# travels in the token; the governance plane adds ONE contextual tuple to every
+# check it makes:
+#     user:<caller> caller workspace:<calling workspace>
+# `caller` is never stored. `acting` = the caller is in that workspace AND is
+# a MEMBER of it, so a non-member reaches nothing (AC-WS-01) even before the
+# per-request workspace gate (check workspace MEMBER) denies the call.
+# Every catalog-tree check ends in `reach` / `reach_write` of its catalog:
+#   open catalog      reachable from every workspace attached to its metastore
+#   isolated catalog  marked by the tuple `user:* isolated catalog:<id>`;
+#                     reachable only from workspaces bound with
+#                     `workspace:<id> bound_rw|bound_ro catalog:<id>`
+#   read_only binding reach but not reach_write: every write is denied
+#                     (MODIFY, CREATE SCHEMA, CREATE TABLE, MANAGE below the
+#                     catalog) (AC-PERM-06).
+# MANAGE on the catalog itself does not need reach, so its owner can always
+# repair isolation and bindings from any workspace; it grants no data access.
+# Any other checker (the query gateway) must send the same contextual tuple.
 model
   schema 1.1
 
@@ -16,17 +37,43 @@ type group
   relations
     define member: [user, group#member]
 
+# admin_scopes.account
+type account
+  relations
+    define admin: [user, group#member]
+    define can_account_admin: admin
+
+# admin_scopes.workspace. `user:*` member is used only by the account's
+# default workspace (dev tokens without a workspace act there).
+type workspace
+  relations
+    define account: [account]
+    define admin: [user, group#member]
+    define member: [user, user:*, group#member] or admin
+    define caller: [user]
+    define acting: caller and member
+    define can_member: member
+    define can_workspace_admin: admin or admin from account
+
 type metastore
   relations
     define admin: [user, group#member]
+    define attached: [workspace]
+    define acting: acting from attached
     define g_create_catalog: [user, group#member]
     define can_manage: admin
-    define can_create_catalog: g_create_catalog or admin
+    define can_create_catalog: (g_create_catalog or admin) and acting
 
 type catalog
   relations
     define parent: [metastore]
     define owner: [user, group#member]
+    define isolated: [user:*]
+    define bound_rw: [workspace]
+    define bound_ro: [workspace]
+    define reach_open: acting from parent but not isolated
+    define reach_write: reach_open or acting from bound_rw
+    define reach: reach_write or acting from bound_ro
     define g_all: [user, group#member]
     define g_manage: [user, group#member]
     define g_browse: [user, group#member]
@@ -44,9 +91,9 @@ type catalog
     define i_create_table: g_create_table or g_all
     define i_external_use_schema: g_external_use_schema
     define can_manage: i_manage
-    define can_use_catalog: g_use_catalog or g_all or owner
-    define can_browse: g_browse or g_all or owner or g_use_catalog or i_manage
-    define can_create_schema: (g_create_schema or g_all or owner) and can_use_catalog
+    define can_use_catalog: (g_use_catalog or g_all or owner) and reach
+    define can_browse: ((g_browse or g_all or owner or g_use_catalog) and reach) or i_manage
+    define can_create_schema: (g_create_schema or g_all or owner) and can_use_catalog and reach_write
 
 type schema
   relations
@@ -59,15 +106,16 @@ type schema
     define g_modify: [user, group#member]
     define g_create_table: [user, group#member]
     define g_external_use_schema: [user, group#member]
+    define reach_write: reach_write from parent
     define i_manage: g_manage or owner or i_manage from parent
     define i_use_schema: g_use_schema or g_all or i_use_schema from parent
     define i_select: g_select or g_all or i_select from parent
     define i_modify: g_modify or g_all or i_modify from parent
     define i_create_table: g_create_table or g_all or i_create_table from parent
     define i_external_use_schema: g_external_use_schema or i_external_use_schema from parent
-    define can_manage: i_manage
+    define can_manage: i_manage and reach_write
     define can_use_schema: (i_use_schema or owner) and can_use_catalog from parent
-    define can_create_table: (i_create_table or owner) and can_use_schema
+    define can_create_table: (i_create_table or owner) and can_use_schema and reach_write
     define can_external_use_schema: i_external_use_schema and can_use_schema
 
 type table
@@ -78,9 +126,9 @@ type table
     define g_manage: [user, group#member]
     define g_select: [user, group#member]
     define g_modify: [user, group#member]
-    define can_manage: g_manage or owner or i_manage from parent
+    define can_manage: (g_manage or owner or i_manage from parent) and reach_write from parent
     define can_select: (g_select or g_all or owner or i_select from parent) and can_use_schema from parent
-    define can_modify: (g_modify or g_all or owner or i_modify from parent) and can_select
+    define can_modify: (g_modify or g_all or owner or i_modify from parent) and can_select and reach_write from parent
 
 type job
   relations

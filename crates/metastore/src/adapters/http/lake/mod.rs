@@ -1,4 +1,8 @@
-//! Our extensions under /api/1.0/lake: jobs.
+//! Our extensions under /api/1.0/lake: jobs here; workspaces and serving in
+//! their own modules.
+
+pub mod serving;
+pub mod workspaces;
 
 use axum::Json;
 use axum::extract::{Path, State};
@@ -34,6 +38,7 @@ pub struct JobDto {
     pub claimed_by: Option<String>,
     pub lease_expires_at: Option<i64>,
     pub error: Option<String>,
+    pub result: Option<Value>,
     pub created_at: i64,
     pub finished_at: Option<i64>,
 }
@@ -52,6 +57,7 @@ impl From<Job> for JobDto {
             claimed_by: j.claimed_by,
             lease_expires_at: j.lease_expires_at.map(|t| t.timestamp_millis()),
             error: j.error,
+            result: j.result,
             created_at: j.created_at.timestamp_millis(),
             finished_at: j.finished_at.map(|t| t.timestamp_millis()),
         }

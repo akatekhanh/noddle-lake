@@ -12,7 +12,15 @@ use super::dto::{
     LoadTableResult,
 };
 use crate::application::AppError;
-use crate::application::iceberg::TableChange;
+use crate::application::iceberg::{NamespacePath, TableChange, TablePath};
+
+fn table_path((catalog, namespace, table): (String, String, String)) -> TablePath {
+    TablePath {
+        catalog,
+        namespace,
+        table,
+    }
+}
 
 /// `X-Iceberg-Access-Delegation: vended-credentials` asks for credentials in the response.
 fn wants_credentials(h: &HeaderMap) -> bool {
@@ -28,16 +36,11 @@ pub async fn create_table(
     Path((catalog, namespace)): Path<(String, String)>,
     Json(b): Json<CreateTableRequest>,
 ) -> Result<Json<LoadTableResult>, IcebergError> {
+    let path = NamespacePath { catalog, namespace };
     let t = s
         .services
         .iceberg
-        .create_table(
-            &p,
-            &catalog,
-            &namespace,
-            b.into(),
-            wants_credentials(&headers),
-        )
+        .create_table(&p, &path, b.into(), wants_credentials(&headers))
         .await?;
     Ok(Json(t.into()))
 }
@@ -46,18 +49,12 @@ pub async fn load_table(
     State(s): State<AppState>,
     IcebergCaller(p): IcebergCaller,
     headers: HeaderMap,
-    Path((catalog, namespace, table)): Path<(String, String, String)>,
+    Path(path): Path<(String, String, String)>,
 ) -> Result<Json<LoadTableResult>, IcebergError> {
     let t = s
         .services
         .iceberg
-        .load_table(
-            &p,
-            &catalog,
-            &namespace,
-            &table,
-            wants_credentials(&headers),
-        )
+        .load_table(&p, &table_path(path), wants_credentials(&headers))
         .await?;
     Ok(Json(t.into()))
 }
@@ -65,11 +62,11 @@ pub async fn load_table(
 pub async fn table_exists(
     State(s): State<AppState>,
     IcebergCaller(p): IcebergCaller,
-    Path((catalog, namespace, table)): Path<(String, String, String)>,
+    Path(path): Path<(String, String, String)>,
 ) -> Result<StatusCode, IcebergError> {
     s.services
         .iceberg
-        .table_exists(&p, &catalog, &namespace, &table)
+        .table_exists(&p, &table_path(path))
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -81,15 +78,15 @@ pub async fn commit_table(
     Json(b): Json<CommitTableRequest>,
 ) -> Result<Json<CommitTableResponse>, IcebergError> {
     let change = TableChange {
-        namespace: namespace.clone(),
-        table: table.clone(),
+        namespace,
+        table,
         requirements: b.requirements,
         updates: b.updates,
     };
     let done = s
         .services
         .iceberg
-        .commit_table(&p, &catalog, &namespace, &table, change)
+        .commit_table(&p, &catalog, change)
         .await?;
     Ok(Json(CommitTableResponse {
         metadata_location: done.metadata_location,
@@ -100,12 +97,9 @@ pub async fn commit_table(
 pub async fn drop_table(
     State(s): State<AppState>,
     IcebergCaller(p): IcebergCaller,
-    Path((catalog, namespace, table)): Path<(String, String, String)>,
+    Path(path): Path<(String, String, String)>,
 ) -> Result<StatusCode, IcebergError> {
-    s.services
-        .iceberg
-        .drop_table(&p, &catalog, &namespace, &table)
-        .await?;
+    s.services.iceberg.drop_table(&p, &table_path(path)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -1,14 +1,20 @@
 //! The shared test fixture. `Storage` needs only the dev stack; `Stack`
 //! adds a running metastore and hands out API clients and workers.
 
+pub mod agent;
 pub mod build;
 pub mod env;
+pub mod gateway;
+pub mod keys;
 pub mod metastore;
+pub mod process;
 pub mod worker;
 
+use crate::clients::clickhouse::ClickHouseAdmin;
 use crate::clients::metastore::Api;
 use crate::clients::s3::Client;
 use crate::clients::sigv4::Creds;
+pub use agent::AgentProcess;
 use anyhow::Result;
 pub use env::Env;
 pub use worker::{Worker, WorkerOutput};
@@ -19,6 +25,13 @@ pub fn principal_id(name: &str) -> uuid::Uuid {
         &uuid::Uuid::NAMESPACE_URL,
         format!("noddle-lake:user:{name}").as_bytes(),
     )
+}
+
+/// Tests in one binary that start agents run one at a time: every agent
+/// connected to the metastore is offered every pending job.
+pub async fn exclusive() -> tokio::sync::MutexGuard<'static, ()> {
+    static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    LOCK.lock().await
 }
 
 /// A name unique to this run, for securables and object prefixes.
@@ -103,6 +116,21 @@ impl Stack {
     pub fn admin(&self) -> Api {
         let admins = self.storage.env.or("LAKE_METASTORE_ADMINS", "admin");
         self.user(admins.split(',').next().unwrap_or("admin").trim())
+    }
+
+    /// ClickHouse as the dev stack's admin (reads only).
+    pub fn clickhouse(&self) -> Result<ClickHouseAdmin> {
+        let env = &self.storage.env;
+        Ok(ClickHouseAdmin::new(
+            &env.clickhouse_url(),
+            &env.clickhouse_user(),
+            &env.clickhouse_password()?,
+        ))
+    }
+
+    /// Base URL of the query gateway under test.
+    pub fn gateway(&self) -> Result<String> {
+        gateway::url()
     }
 
     pub fn iceberg_endpoint(&self) -> String {

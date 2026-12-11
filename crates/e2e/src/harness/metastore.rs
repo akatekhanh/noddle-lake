@@ -4,6 +4,7 @@
 
 use super::build::{Profile, binary, target_dir};
 use super::env::Env;
+use super::keys;
 use anyhow::{Context, Result, bail};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
@@ -23,8 +24,40 @@ const PASS_THROUGH: &[&str] = &[
     "LAKE_STS_SECRET_KEY",
     "LAKE_STS_ROLE_ARN",
     "LAKE_METASTORE_ADMINS",
+    "LAKE_ACCOUNT_ADMINS",
     "RUST_LOG",
 ];
+
+/// Lease of agent jobs under test: short, so AC-JOB-03 does not wait long.
+pub const LEASE_SECS: u64 = 6;
+
+/// The agent stream server (gRPC, mTLS) of the metastore under test.
+pub fn agent_listen(env: &Env) -> String {
+    format!("127.0.0.1:{}", env.or("LAKE_E2E_AGENT_PORT", "8491"))
+}
+
+/// Where the gateway under test listens (the metastore hands it out).
+pub fn gateway_listen(env: &Env) -> String {
+    format!("127.0.0.1:{}", env.or("LAKE_E2E_GATEWAY_PORT", "8486"))
+}
+
+/// Agent server, token keys and lease (phase 2).
+fn phase_two_env(cmd: &mut Command, env: &Env) -> Result<()> {
+    let pki = keys::pki()?;
+    let keys = keys::keys();
+    cmd.env("LAKE_AGENT_LISTEN", agent_listen(env))
+        .env("LAKE_AGENT_SERVER_TLS_CA", pki.file("ca.pem"))
+        .env("LAKE_AGENT_SERVER_TLS_CERT", pki.file("server.pem"))
+        .env("LAKE_AGENT_SERVER_TLS_KEY", pki.file("server-key.pem"))
+        .env("LAKE_AGENT_LEASE_SECS", LEASE_SECS.to_string())
+        .env("LAKE_TOKEN_KEY", &keys.token_key)
+        .env("LAKE_DATA_TOKEN_KEY", &keys.data_token_key)
+        .env(
+            "LAKE_GATEWAY_URL",
+            format!("http://{}", gateway_listen(env)),
+        );
+    Ok(())
+}
 
 /// Base URL of the metastore (started once per test binary).
 pub fn url() -> Result<String> {
@@ -54,7 +87,7 @@ fn start() -> Result<String> {
         "LAKE_METASTORE_BIN",
         Profile::Test,
     )?;
-    let log = target_dir().join("lake-metastore-e2e.log");
+    let log = target_dir()?.join("lake-metastore-e2e.log");
     let mut cmd = Command::new("sh");
     cmd.arg("-c")
         .arg(r#""$0" > "$1" 2>&1 & child=$!; trap 'kill $child 2>/dev/null' EXIT; while kill -0 "$2" 2>/dev/null && kill -0 $child 2>/dev/null; do sleep 0.3; done"#)
@@ -68,6 +101,7 @@ fn start() -> Result<String> {
         }
     }
     cmd.env("LAKE_DEV_AUTH", "1").env("LAKE_LISTEN", &addr);
+    phase_two_env(&mut cmd, &env)?;
     cmd.spawn().context("spawn lake-metastore")?;
     let deadline = Instant::now() + Duration::from_secs(60);
     while Instant::now() < deadline {

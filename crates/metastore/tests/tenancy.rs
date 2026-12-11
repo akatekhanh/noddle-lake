@@ -2,6 +2,8 @@
 //! invisible without the per-transaction account setting, and another
 //! account's setting sees none of them. Needs the dev stack.
 
+#![cfg(test)]
+
 mod common;
 
 use common::*;

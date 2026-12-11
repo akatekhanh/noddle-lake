@@ -4,6 +4,9 @@
 
 #![allow(dead_code)]
 
+pub mod agent;
+pub mod pki;
+
 use std::collections::HashMap;
 use std::net::TcpListener;
 use std::path::PathBuf;
@@ -16,6 +19,7 @@ use serde_json::{Value, json};
 use tokio::process::{Child, Command};
 
 pub const ADMIN: &str = "lake-test-admin";
+pub const GATEWAY_URL: &str = "http://127.0.0.1:1/gateway";
 
 fn dotenv() -> HashMap<String, String> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.env");
@@ -43,6 +47,52 @@ pub struct StackEnv {
     pub database_url: String,
 }
 
+fn server_vars(
+    env: &HashMap<String, String>,
+    database_url: &str,
+    s3_endpoint: &str,
+    (s3_access, s3_secret): (&str, &str),
+) -> Vec<(String, String)> {
+    let openfga = setting(
+        env,
+        "LAKE_OPENFGA_URL",
+        &format!(
+            "http://127.0.0.1:{}",
+            setting(env, "OPENFGA_HTTP_PORT", "8090")
+        ),
+    );
+    vec![
+        ("LAKE_DATABASE_URL".into(), database_url.into()),
+        ("LAKE_OPENFGA_URL".into(), openfga),
+        ("LAKE_S3_ENDPOINT".into(), s3_endpoint.into()),
+        ("LAKE_S3_REGION".into(), "us-east-1".into()),
+        (
+            "LAKE_S3_BUCKET".into(),
+            setting(env, "LAKE_S3_BUCKET", "lake"),
+        ),
+        ("LAKE_S3_ACCESS_KEY".into(), s3_access.into()),
+        ("LAKE_S3_SECRET_KEY".into(), s3_secret.into()),
+        (
+            "LAKE_STS_ENDPOINT".into(),
+            setting(env, "LAKE_STS_ENDPOINT", s3_endpoint),
+        ),
+        ("LAKE_DEV_AUTH".into(), "1".into()),
+        ("LAKE_METASTORE_ADMINS".into(), ADMIN.into()),
+        ("LAKE_ACCOUNT_ADMINS".into(), ADMIN.into()),
+        (
+            "LAKE_TOKEN_KEY".into(),
+            setting(env, "LAKE_TOKEN_KEY", "test-only-job-token-key"),
+        ),
+        (
+            "LAKE_DATA_TOKEN_KEY".into(),
+            setting(env, "LAKE_DATA_TOKEN_KEY", "test-only-data-token-key"),
+        ),
+        ("LAKE_GATEWAY_URL".into(), GATEWAY_URL.into()),
+        ("LAKE_LIST_SCAN_BUDGET".into(), "4".into()),
+        ("RUST_LOG".into(), "warn".into()),
+    ]
+}
+
 pub fn stack_env() -> StackEnv {
     let env = dotenv();
     let pg_password = setting(&env, "LAKE_PG_PASSWORD", "");
@@ -67,34 +117,7 @@ pub fn stack_env() -> StackEnv {
         "LAKE_S3_SECRET_KEY",
         &setting(&env, "RUSTFS_SECRET_KEY", ""),
     );
-    let openfga = setting(
-        &env,
-        "LAKE_OPENFGA_URL",
-        &format!(
-            "http://127.0.0.1:{}",
-            setting(&env, "OPENFGA_HTTP_PORT", "8090")
-        ),
-    );
-    let vars = vec![
-        ("LAKE_DATABASE_URL".into(), database_url.clone()),
-        ("LAKE_OPENFGA_URL".into(), openfga),
-        ("LAKE_S3_ENDPOINT".into(), s3_endpoint.clone()),
-        ("LAKE_S3_REGION".into(), "us-east-1".into()),
-        (
-            "LAKE_S3_BUCKET".into(),
-            setting(&env, "LAKE_S3_BUCKET", "lake"),
-        ),
-        ("LAKE_S3_ACCESS_KEY".into(), s3_access.clone()),
-        ("LAKE_S3_SECRET_KEY".into(), s3_secret.clone()),
-        (
-            "LAKE_STS_ENDPOINT".into(),
-            setting(&env, "LAKE_STS_ENDPOINT", &s3_endpoint),
-        ),
-        ("LAKE_DEV_AUTH".into(), "1".into()),
-        ("LAKE_METASTORE_ADMINS".into(), ADMIN.into()),
-        ("LAKE_LIST_SCAN_BUDGET".into(), "4".into()),
-        ("RUST_LOG".into(), "warn".into()),
-    ];
+    let vars = server_vars(&env, &database_url, &s3_endpoint, (&s3_access, &s3_secret));
     StackEnv {
         vars,
         s3_endpoint,
@@ -109,6 +132,8 @@ pub struct Server {
     pub base: String,
     pub http: reqwest::Client,
     pub env: StackEnv,
+    /// Where the agent stream listens (only when started with agent TLS).
+    pub agent_port: u16,
 }
 
 /// A unique suffix so tests can rerun against the same stack.
@@ -116,43 +141,83 @@ pub fn unique() -> String {
     uuid::Uuid::new_v4().simple().to_string()[..10].to_string()
 }
 
+fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+/// Extra settings for one server process.
+#[derive(Default)]
+pub struct Options {
+    /// Serve the agent stream with these PEM files (cert, key, ca).
+    pub agent_tls: Option<(String, String, String)>,
+    pub lease_secs: Option<u32>,
+}
+
 impl Server {
     pub async fn start() -> Server {
-        let port = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        Self::start_with(Options::default()).await
+    }
+
+    /// Start a server; a port lost to a race between picking and binding is retried.
+    pub async fn start_with(opts: Options) -> Server {
+        for _ in 0..3 {
+            if let Some(server) = Self::try_start(&opts).await {
+                return server;
+            }
+        }
+        panic!("lake-metastore did not start; is the dev stack up (dev/compose.yaml)?");
+    }
+
+    async fn try_start(opts: &Options) -> Option<Server> {
+        let port = free_port();
+        let agent_port = free_port();
         let env = stack_env();
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_lake-metastore"));
         cmd.envs(env.vars.iter().cloned())
             .env("LAKE_LISTEN", format!("127.0.0.1:{port}"))
+            .env("LAKE_AGENT_LISTEN", format!("127.0.0.1:{agent_port}"))
+            .env_remove("LAKE_AGENT_SERVER_TLS_CERT")
+            .env_remove("LAKE_AGENT_SERVER_TLS_KEY")
+            .env_remove("LAKE_AGENT_SERVER_TLS_CA")
             .stdout(Stdio::null())
             .stderr(Stdio::inherit())
             .kill_on_drop(true);
-        let child = cmd.spawn().expect("start lake-metastore");
-        let server = Server {
-            _child: child,
-            base: format!("http://127.0.0.1:{port}/api"),
-            http: reqwest::Client::new(),
-            env,
-        };
+        if let Some((cert, key, ca)) = &opts.agent_tls {
+            cmd.env("LAKE_AGENT_SERVER_TLS_CERT", cert)
+                .env("LAKE_AGENT_SERVER_TLS_KEY", key)
+                .env("LAKE_AGENT_SERVER_TLS_CA", ca);
+        }
+        if let Some(l) = opts.lease_secs {
+            cmd.env("LAKE_AGENT_LEASE_SECS", l.to_string());
+        }
+        let mut child = cmd.spawn().expect("start lake-metastore");
+        let server_base = format!("http://127.0.0.1:{port}/api");
+        let http = reqwest::Client::new();
         for _ in 0..150 {
-            if let Ok(r) = server
-                .http
-                .get(format!(
-                    "{}/2.1/unity-catalog/metastore_summary",
-                    server.base
-                ))
+            if child.try_wait().ok().flatten().is_some() {
+                return None;
+            }
+            if let Ok(r) = http
+                .get(format!("{server_base}/2.1/unity-catalog/metastore_summary"))
                 .send()
                 .await
                 && r.status() == StatusCode::UNAUTHORIZED
             {
-                return server;
+                return Some(Server {
+                    _child: child,
+                    base: server_base,
+                    http,
+                    env,
+                    agent_port,
+                });
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        panic!("lake-metastore did not start; is the dev stack up (dev/compose.yaml)?");
+        None
     }
 
     /// Send a request as `token` (`dev:<name>` or `devjob:<name>`).
@@ -187,6 +252,46 @@ impl Server {
         self.call(token, Method::POST, path, Some(body)).await
     }
 
+    pub async fn patch(&self, token: &str, path: &str, body: Value) -> (StatusCode, Value) {
+        self.call(token, Method::PATCH, path, Some(body)).await
+    }
+
+    pub async fn delete(&self, token: &str, path: &str) -> (StatusCode, Value) {
+        self.call(token, Method::DELETE, path, None).await
+    }
+
+    /// The value of one server setting (as passed to the process).
+    pub fn var(&self, key: &str) -> String {
+        self.env
+            .vars
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default()
+    }
+
+    /// Create workspace `name` as the admin; returns its id.
+    pub async fn workspace(&self, name: &str) -> String {
+        let (s, v) = self
+            .post(&admin(), "/1.0/lake/workspaces", json!({ "name": name }))
+            .await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        v["id"].as_str().unwrap().to_string()
+    }
+
+    /// Give `principal` a role in workspace `id` as the admin (its creator).
+    pub async fn add_member(&self, id: &str, principal: &str, role: &str) {
+        let body = json!({ "changes": [{ "principal": principal, "add": [role] }] });
+        let (s, v) = self
+            .patch(
+                &admin(),
+                &format!("/1.0/lake/workspaces/{id}/members"),
+                body,
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+    }
+
     pub async fn metastore_id(&self) -> String {
         let (_, v) = self
             .get(&admin(), "/2.1/unity-catalog/metastore_summary")
@@ -198,13 +303,12 @@ impl Server {
     pub async fn grant(
         &self,
         token: &str,
-        securable: &str,
-        name: &str,
+        (securable, name): (&str, &str),
         principal: &str,
         privs: &[&str],
     ) {
         let (s, v) = self
-            .change(token, securable, name, principal, privs, &[])
+            .change(token, (securable, name), principal, (privs, &[]))
             .await;
         assert_eq!(
             s,
@@ -216,11 +320,9 @@ impl Server {
     pub async fn change(
         &self,
         token: &str,
-        securable: &str,
-        name: &str,
+        (securable, name): (&str, &str),
         principal: &str,
-        add: &[&str],
-        remove: &[&str],
+        (add, remove): (&[&str], &[&str]),
     ) -> (StatusCode, Value) {
         let body = json!({ "changes": [{ "principal": principal, "add": add, "remove": remove }] });
         self.call(
@@ -235,7 +337,7 @@ impl Server {
     /// A catalog `c_<sfx>` with schema `s`, owned by `owner` (who gets CREATE CATALOG).
     pub async fn catalog(&self, owner: &str, sfx: &str) -> String {
         let ms = self.metastore_id().await;
-        self.grant(&admin(), "metastore", &ms, owner, &["CREATE CATALOG"])
+        self.grant(&admin(), ("metastore", &ms), owner, &["CREATE CATALOG"])
             .await;
         let catalog = format!("c_{sfx}");
         let (s, v) = self

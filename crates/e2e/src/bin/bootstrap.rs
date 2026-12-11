@@ -12,7 +12,10 @@
 //!      and `lake-sts` (the parent identity for STS AssumeRole), both bound to
 //!      `lake-bucket`. Secrets come from LAKE_S3_SECRET_KEY /
 //!      LAKE_STS_SECRET_KEY when already set (env or .env), else are generated;
-//!   4. proves AssumeRole with a prefix session policy works for `lake-sts`.
+//!   4. proves AssumeRole with a prefix session policy works for `lake-sts`;
+//!   5. prints the phase-2 lines: LAKE_TOKEN_KEY / LAKE_DATA_TOKEN_KEY (random
+//!      dev keys, kept when already set), ClickHouse, agent stream, gateway.
+//!      Run dev/pki.sh for the LAKE_AGENT_TLS_* lines.
 //!
 //! RustFS 1.0.7 also lets the root user AssumeRole; we still use a non-root
 //! parent so a session policy is intersected with a bucket-scoped policy.
@@ -91,7 +94,7 @@ async fn main() -> Result<()> {
 
     let pg_port = env.or("LAKE_PG_PORT", "5442");
     let pg_password = env.get("LAKE_PG_PASSWORD")?;
-    let lines = vec![
+    let mut lines = vec![
         (
             "LAKE_DATABASE_URL",
             format!("postgres://lake:{pg_password}@127.0.0.1:{pg_port}/metastore"),
@@ -119,6 +122,7 @@ async fn main() -> Result<()> {
             format!("127.0.0.1:{}", env.or("LAKE_METASTORE_PORT", "8480")),
         ),
     ];
+    lines.extend(phase_two_lines(&env));
     for (k, v) in &lines {
         println!("{k}={v}");
     }
@@ -126,6 +130,56 @@ async fn main() -> Result<()> {
         merge_env_file(&lines)?;
     }
     Ok(())
+}
+
+/// Phase 2: token keys (kept when already set), the data plane's ClickHouse
+/// admin and serving secrets, the agent stream and the query gateway.
+/// The TLS file lines come from dev/pki.sh.
+fn phase_two_lines(env: &Env) -> Vec<(&'static str, String)> {
+    let random = || {
+        format!(
+            "{}{}",
+            uuid::Uuid::new_v4().simple(),
+            uuid::Uuid::new_v4().simple()
+        )
+    };
+    let gateway_port = env.or("LAKE_GATEWAY_PORT", "8485");
+    vec![
+        (
+            "LAKE_TOKEN_KEY",
+            env.opt("LAKE_TOKEN_KEY").unwrap_or_else(random),
+        ),
+        (
+            "LAKE_DATA_TOKEN_KEY",
+            env.opt("LAKE_DATA_TOKEN_KEY").unwrap_or_else(random),
+        ),
+        ("LAKE_CLICKHOUSE_URL", env.clickhouse_url()),
+        ("LAKE_CLICKHOUSE_USER", env.clickhouse_user()),
+        (
+            "LAKE_CLICKHOUSE_PASSWORD",
+            env.clickhouse_password().unwrap_or_default(),
+        ),
+        (
+            "LAKE_SERVING_SECRET_DIR",
+            repo_root()
+                .join(".local/serving-secrets")
+                .display()
+                .to_string(),
+        ),
+        (
+            "LAKE_METASTORE_URL",
+            format!("http://127.0.0.1:{}", env.or("LAKE_METASTORE_PORT", "8480")),
+        ),
+        (
+            "LAKE_CONTROL_URL",
+            format!("https://localhost:{}", env.or("LAKE_AGENT_PORT", "8490")),
+        ),
+        ("LAKE_GATEWAY_LISTEN", format!("127.0.0.1:{gateway_port}")),
+        (
+            "LAKE_GATEWAY_URL",
+            format!("http://127.0.0.1:{gateway_port}"),
+        ),
+    ]
 }
 
 fn check(r: Response, what: &str) -> Result<()> {

@@ -1,9 +1,13 @@
 # OpenFGA model tests (ADR-005). Each test encodes one rule from
 # contracts/business-spec.yaml (privileges, ownership_rules, workspace_objects,
-# identity.rules). Run from the repo root:
+# admin_scopes, workspace_binding, identity.rules). Run from the repo root:
 #   docker run --rm -v "$PWD/authz:/authz" openfga/cli model test --tests /authz/model.fga.yaml
 #
 # Shared fixture: metastore m > catalog c > schemas s, s2 > tables t (in s), t2 (in s2).
+# Workspace w is attached to m and open to every user (like the default
+# workspace). The service sends `user:<caller> caller workspace:<ws>` as a
+# contextual tuple on every check; the CLI test format has no contextual
+# tuples, so the fixtures store those `caller` tuples instead.
 name: noddle-lake privilege model
 model_file: ./model.fga
 
@@ -13,6 +17,42 @@ tuples:
   - { user: catalog:c, relation: parent, object: schema:s2 }
   - { user: schema:s, relation: parent, object: table:t }
   - { user: schema:s2, relation: parent, object: table:t2 }
+  - { user: workspace:w, relation: attached, object: metastore:m }
+  - { user: "user:*", relation: member, object: workspace:w }
+  - { user: user:a, relation: caller, object: workspace:w }
+  - { user: user:all, relation: caller, object: workspace:w }
+  - { user: user:all_t, relation: caller, object: workspace:w }
+  - { user: user:b, relation: caller, object: workspace:w }
+  - { user: user:boss, relation: caller, object: workspace:w }
+  - { user: user:browser, relation: caller, object: workspace:w }
+  - { user: user:cowner, relation: caller, object: workspace:w }
+  - { user: user:creator, relation: caller, object: workspace:w }
+  - { user: user:cs, relation: caller, object: workspace:w }
+  - { user: user:cs_ok, relation: caller, object: workspace:w }
+  - { user: user:ct, relation: caller, object: workspace:w }
+  - { user: user:ct_ok, relation: caller, object: workspace:w }
+  - { user: user:ext, relation: caller, object: workspace:w }
+  - { user: user:ext_bare, relation: caller, object: workspace:w }
+  - { user: user:ext_c, relation: caller, object: workspace:w }
+  - { user: user:full, relation: caller, object: workspace:w }
+  - { user: user:gina, relation: caller, object: workspace:w }
+  - { user: user:hank, relation: caller, object: workspace:w }
+  - { user: user:ivan, relation: caller, object: workspace:w }
+  - { user: user:lister, relation: caller, object: workspace:w }
+  - { user: user:madmin, relation: caller, object: workspace:w }
+  - { user: user:mgr, relation: caller, object: workspace:w }
+  - { user: user:mgr_t, relation: caller, object: workspace:w }
+  - { user: user:no_catalog, relation: caller, object: workspace:w }
+  - { user: user:no_schema, relation: caller, object: workspace:w }
+  - { user: user:olga, relation: caller, object: workspace:w }
+  - { user: user:only_select, relation: caller, object: workspace:w }
+  - { user: user:reader, relation: caller, object: workspace:w }
+  - { user: user:rw, relation: caller, object: workspace:w }
+  - { user: user:sch, relation: caller, object: workspace:w }
+  - { user: user:sowner, relation: caller, object: workspace:w }
+  - { user: user:towner, relation: caller, object: workspace:w }
+  - { user: user:towner_used, relation: caller, object: workspace:w }
+  - { user: user:writer, relation: caller, object: workspace:w }
 
 tests:
   - name: SELECT needs USE SCHEMA and USE CATALOG (AC-PERM-01)
@@ -381,3 +421,135 @@ tests:
         type: schema
         assertions:
           can_use_schema: [schema:s]
+
+  # --- phase 2: workspaces, bindings, groups ---------------------------------
+
+  - name: a non-member of the calling workspace reaches nothing, whatever its grants (AC-WS-01)
+    tuples:
+      - { user: workspace:closed, relation: attached, object: metastore:m }
+      - { user: user:member_x, relation: member, object: workspace:closed }
+      - { user: user:member_x, relation: caller, object: workspace:closed }
+      - { user: user:outsider, relation: caller, object: workspace:closed }
+      - { user: user:member_x, relation: g_all, object: catalog:c }
+      - { user: user:outsider, relation: g_all, object: catalog:c }
+      - { user: user:outsider, relation: owner, object: table:t }
+    check:
+      - user: user:member_x
+        object: workspace:closed
+        assertions: { can_member: true, can_workspace_admin: false }
+      - user: user:member_x
+        object: table:t
+        assertions: { can_select: true, can_modify: true }
+      - user: user:outsider
+        object: workspace:closed
+        assertions: { can_member: false }
+      - user: user:outsider
+        object: catalog:c
+        assertions: { can_use_catalog: false, can_browse: false }
+      - user: user:outsider
+        object: table:t
+        assertions: { can_select: false, can_modify: false }
+
+  - name: workspace admins are members; account admins administer every workspace of the account
+    tuples:
+      - { user: account:acc, relation: account, object: workspace:ws1 }
+      - { user: user:wadmin, relation: admin, object: workspace:ws1 }
+      - { user: user:aadmin, relation: admin, object: account:acc }
+      - { user: group:ops#member, relation: member, object: workspace:ws1 }
+      - { user: user:opal, relation: member, object: group:ops }
+    check:
+      - user: user:wadmin
+        object: workspace:ws1
+        assertions: { can_member: true, can_workspace_admin: true }
+      - user: user:aadmin
+        object: account:acc
+        assertions: { can_account_admin: true }
+      - user: user:aadmin
+        object: workspace:ws1
+        assertions: { can_workspace_admin: true, can_member: false }
+      - user: user:opal
+        object: workspace:ws1
+        assertions: { can_member: true, can_workspace_admin: false }
+      - user: user:wadmin
+        object: account:acc
+        assertions: { can_account_admin: false }
+
+  - name: an isolated catalog is reachable only from bound workspaces; read_only blocks writes (AC-PERM-06)
+    tuples:
+      - { user: metastore:m, relation: parent, object: catalog:iso }
+      - { user: catalog:iso, relation: parent, object: schema:iso_s }
+      - { user: schema:iso_s, relation: parent, object: table:iso_t }
+      - { user: "user:*", relation: isolated, object: catalog:iso }
+      - { user: workspace:wrw, relation: bound_rw, object: catalog:iso }
+      - { user: workspace:wro, relation: bound_ro, object: catalog:iso }
+      - { user: workspace:wrw, relation: attached, object: metastore:m }
+      - { user: workspace:wro, relation: attached, object: metastore:m }
+      - { user: workspace:wnone, relation: attached, object: metastore:m }
+      - { user: user:in_rw, relation: member, object: workspace:wrw }
+      - { user: user:in_rw, relation: caller, object: workspace:wrw }
+      - { user: user:in_ro, relation: member, object: workspace:wro }
+      - { user: user:in_ro, relation: caller, object: workspace:wro }
+      - { user: user:in_none, relation: member, object: workspace:wnone }
+      - { user: user:in_none, relation: caller, object: workspace:wnone }
+      - { user: user:in_rw, relation: g_all, object: catalog:iso }
+      - { user: user:in_ro, relation: g_all, object: catalog:iso }
+      - { user: user:in_none, relation: g_all, object: catalog:iso }
+      - { user: user:iso_owner, relation: owner, object: catalog:iso }
+      - { user: user:iso_owner, relation: member, object: workspace:wnone }
+      - { user: user:iso_owner, relation: caller, object: workspace:wnone }
+    check:
+      - user: user:in_rw
+        object: table:iso_t
+        assertions: { can_select: true, can_modify: true }
+      - user: user:in_rw
+        object: schema:iso_s
+        assertions: { can_create_table: true }
+      - user: user:in_ro
+        object: table:iso_t
+        assertions: { can_select: true, can_modify: false, can_manage: false }
+      - user: user:in_ro
+        object: schema:iso_s
+        assertions: { can_use_schema: true, can_create_table: false }
+      - user: user:in_ro
+        object: catalog:iso
+        assertions: { can_use_catalog: true, can_create_schema: false }
+      - user: user:in_none
+        object: catalog:iso
+        assertions: { can_use_catalog: false, can_browse: false }
+      - user: user:in_none
+        object: table:iso_t
+        assertions: { can_select: false, can_modify: false }
+      # The owner repairs bindings from anywhere, without data access.
+      - user: user:iso_owner
+        object: catalog:iso
+        assertions: { can_manage: true, can_browse: true, can_use_catalog: false }
+      - user: user:iso_owner
+        object: table:iso_t
+        assertions: { can_manage: false, can_select: false }
+
+  - name: an open catalog ignores bindings, a read_only binding included
+    tuples:
+      - { user: workspace:w, relation: bound_ro, object: catalog:c }
+      - { user: user:openrw, relation: g_all, object: catalog:c }
+      - { user: user:openrw, relation: caller, object: workspace:w }
+    check:
+      - user: user:openrw
+        object: table:t
+        assertions: { can_select: true, can_modify: true }
+
+  - name: removing a member from a group revokes the group's grants (AC-PERM-09)
+    tuples:
+      - { user: group:analysts#member, relation: g_use_catalog, object: catalog:c }
+      - { user: group:analysts#member, relation: g_use_schema, object: catalog:c }
+      - { user: group:analysts#member, relation: g_select, object: catalog:c }
+      - { user: user:still_in, relation: member, object: group:analysts }
+      - { user: user:still_in, relation: caller, object: workspace:w }
+      # user:left_out was removed from the group: only the caller tuple remains.
+      - { user: user:left_out, relation: caller, object: workspace:w }
+    check:
+      - user: user:still_in
+        object: table:t
+        assertions: { can_select: true }
+      - user: user:left_out
+        object: table:t
+        assertions: { can_select: false }

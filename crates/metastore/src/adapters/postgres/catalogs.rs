@@ -10,7 +10,7 @@ use uuid::Uuid;
 use super::{PgUnitOfWork, db_err};
 use crate::application::AppResult;
 use crate::domain::securable::Audit;
-use crate::domain::{Catalog, Metastore, Schema};
+use crate::domain::{BindingType, Catalog, CatalogBinding, IsolationMode, Metastore, Schema};
 use crate::ports::CatalogRepository;
 
 #[derive(sqlx::FromRow)]
@@ -21,6 +21,7 @@ struct CatalogRow {
     comment: Option<String>,
     properties: Json<BTreeMap<String, String>>,
     storage_root: String,
+    isolation_mode: String,
     owner: String,
     created_at: DateTime<Utc>,
     created_by: String,
@@ -37,6 +38,9 @@ impl From<CatalogRow> for Catalog {
             comment: r.comment,
             properties: r.properties.0,
             storage_root: r.storage_root,
+            // The column's CHECK admits only the two spellings.
+            isolation_mode: IsolationMode::parse(&r.isolation_mode)
+                .unwrap_or(IsolationMode::Isolated),
             audit: Audit {
                 owner: r.owner,
                 created_at: r.created_at,
@@ -83,7 +87,7 @@ impl From<SchemaRow> for Schema {
     }
 }
 
-const CATALOG_COLS: &str = "id, metastore_id, name, comment, properties, storage_root, owner, created_at, created_by, updated_at, updated_by";
+const CATALOG_COLS: &str = "id, metastore_id, name, comment, properties, storage_root, isolation_mode, owner, created_at, created_by, updated_at, updated_by";
 const SCHEMA_SELECT: &str = "SELECT s.id, s.catalog_id, c.name AS catalog_name, s.name, s.comment, s.properties, s.owner, \
      s.created_at, s.created_by, s.updated_at, s.updated_by FROM schemas s JOIN catalogs c ON c.id = s.catalog_id";
 
@@ -153,8 +157,8 @@ impl CatalogRepository for PgUnitOfWork {
 
     async fn insert_catalog(&mut self, c: &Catalog) -> AppResult<()> {
         sqlx::query(
-            "INSERT INTO catalogs (id, account_id, metastore_id, name, comment, properties, storage_root, owner, created_at, created_by) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+            "INSERT INTO catalogs (id, account_id, metastore_id, name, comment, properties, storage_root, owner, created_at, created_by, isolation_mode) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
         )
         .bind(c.id)
         .bind(self.tenant.account_id)
@@ -166,6 +170,7 @@ impl CatalogRepository for PgUnitOfWork {
         .bind(&c.audit.owner)
         .bind(c.audit.created_at)
         .bind(&c.audit.created_by)
+        .bind(c.isolation_mode.as_str())
         .execute(&mut *self.tx)
         .await
         .map_err(db_err)?;
@@ -221,5 +226,95 @@ impl CatalogRepository for PgUnitOfWork {
         .await
         .map_err(db_err)?;
         Ok(())
+    }
+
+    async fn update_catalog(&mut self, c: &Catalog) -> AppResult<()> {
+        sqlx::query(
+            "UPDATE catalogs SET comment = $2, properties = $3, owner = $4, isolation_mode = $5, \
+             updated_at = $6, updated_by = $7 WHERE id = $1",
+        )
+        .bind(c.id)
+        .bind(&c.comment)
+        .bind(Json(&c.properties))
+        .bind(&c.audit.owner)
+        .bind(c.isolation_mode.as_str())
+        .bind(c.audit.updated_at)
+        .bind(&c.audit.updated_by)
+        .execute(&mut *self.tx)
+        .await
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn bindings(&mut self, catalog: Uuid) -> AppResult<Vec<CatalogBinding>> {
+        let rows: Vec<(Uuid, String)> = sqlx::query_as(
+            "SELECT workspace_id, binding_type FROM catalog_bindings WHERE catalog_id = $1 ORDER BY workspace_id",
+        )
+        .bind(catalog)
+        .fetch_all(&mut *self.tx)
+        .await
+        .map_err(db_err)?;
+        rows.into_iter()
+            .map(|(workspace_id, kind)| {
+                Ok(CatalogBinding {
+                    workspace_id,
+                    binding_type: BindingType::parse(&kind)?,
+                })
+            })
+            .collect()
+    }
+
+    async fn put_binding(
+        &mut self,
+        catalog: Uuid,
+        binding: &CatalogBinding,
+    ) -> AppResult<Option<BindingType>> {
+        let before = self.binding_type(catalog, binding.workspace_id).await?;
+        sqlx::query(
+            "INSERT INTO catalog_bindings (account_id, catalog_id, workspace_id, binding_type) VALUES ($1, $2, $3, $4) \
+             ON CONFLICT (catalog_id, workspace_id) DO UPDATE SET binding_type = EXCLUDED.binding_type",
+        )
+        .bind(self.tenant.account_id)
+        .bind(catalog)
+        .bind(binding.workspace_id)
+        .bind(binding.binding_type.as_str())
+        .execute(&mut *self.tx)
+        .await
+        .map_err(db_err)?;
+        Ok(before)
+    }
+
+    async fn remove_binding(
+        &mut self,
+        catalog: Uuid,
+        workspace: Uuid,
+    ) -> AppResult<Option<BindingType>> {
+        let row: Option<(String,)> = sqlx::query_as(
+            "DELETE FROM catalog_bindings WHERE catalog_id = $1 AND workspace_id = $2 RETURNING binding_type",
+        )
+        .bind(catalog)
+        .bind(workspace)
+        .fetch_optional(&mut *self.tx)
+        .await
+        .map_err(db_err)?;
+        Ok(row.map(|(k,)| BindingType::parse(&k)).transpose()?)
+    }
+}
+
+impl PgUnitOfWork {
+    async fn binding_type(
+        &mut self,
+        catalog: Uuid,
+        workspace: Uuid,
+    ) -> AppResult<Option<BindingType>> {
+        let row: Option<(String,)> = sqlx::query_as(
+            "SELECT binding_type FROM catalog_bindings WHERE catalog_id = $1 AND workspace_id = $2 FOR UPDATE",
+        )
+        .bind(catalog)
+        .bind(workspace)
+        .fetch_optional(&mut *self.tx)
+        .await
+        .map_err(db_err)?;
+        Ok(row.map(|(k,)| BindingType::parse(&k)).transpose()?)
     }
 }

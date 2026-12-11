@@ -55,9 +55,26 @@ pub enum JobKind {
     QualityScan,
     Sync,
     Export,
+    /// One SQL statement run by a DuckDB worker as the run-as principal.
+    Sql,
+    /// Copy a lake table into the serving engine at a pinned snapshot.
+    ServeCopy,
 }
 
 impl JobKind {
+    pub const ALL: [JobKind; 7] = [
+        JobKind::Ingest,
+        JobKind::Transform,
+        JobKind::QualityScan,
+        JobKind::Sync,
+        JobKind::Export,
+        JobKind::Sql,
+        JobKind::ServeCopy,
+    ];
+
+    /// Kinds a data-plane agent can run today; other kinds wait for their runner.
+    pub const AGENT_KINDS: [JobKind; 2] = [JobKind::Sql, JobKind::ServeCopy];
+
     pub fn as_str(self) -> &'static str {
         match self {
             JobKind::Ingest => "ingest",
@@ -65,21 +82,29 @@ impl JobKind {
             JobKind::QualityScan => "quality_scan",
             JobKind::Sync => "sync",
             JobKind::Export => "export",
+            JobKind::Sql => "sql",
+            JobKind::ServeCopy => "serve_copy",
         }
     }
 
     pub fn parse(raw: &str) -> Result<Self, DomainError> {
-        [
-            JobKind::Ingest,
-            JobKind::Transform,
-            JobKind::QualityScan,
-            JobKind::Sync,
-            JobKind::Export,
-        ]
-        .into_iter()
-        .find(|k| k.as_str() == raw)
-        .ok_or_else(|| DomainError::Invalid(format!("unknown job kind {raw:?}")))
+        JobKind::ALL
+            .into_iter()
+            .find(|k| k.as_str() == raw)
+            .ok_or_else(|| DomainError::Invalid(format!("unknown job kind {raw:?}")))
     }
+}
+
+/// What a submitter asks for; `Job::submit` turns it into a pending job.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NewJob {
+    pub id: Uuid,
+    pub workspace_id: Uuid,
+    pub kind: JobKind,
+    /// Becomes IS_OWNER and run-as.
+    pub owner: String,
+    pub payload: Value,
+    pub max_attempts: i32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -97,39 +122,35 @@ pub struct Job {
     pub claimed_by: Option<String>,
     pub lease_expires_at: Option<DateTime<Utc>>,
     pub error: Option<String>,
+    /// Small summary an agent reported on completion (never table data).
+    pub result: Option<Value>,
     pub created_at: DateTime<Utc>,
     pub finished_at: Option<DateTime<Utc>>,
 }
 
 impl Job {
     /// A new pending job (state_machine.initial); the submitter becomes IS_OWNER and run-as.
-    pub fn submit(
-        id: Uuid,
-        workspace_id: Uuid,
-        kind: JobKind,
-        owner: &str,
-        payload: Value,
-        max_attempts: i32,
-        now: DateTime<Utc>,
-    ) -> Result<Self, DomainError> {
-        if !(1..=100).contains(&max_attempts) {
+    pub fn submit(new: NewJob, now: DateTime<Utc>) -> Result<Self, DomainError> {
+        if !(1..=100).contains(&new.max_attempts) {
             return Err(DomainError::Invalid(
                 "max_attempts must be between 1 and 100".into(),
             ));
         }
+        validate_payload(new.kind, &new.payload)?;
         Ok(Job {
-            id,
-            workspace_id,
-            kind,
+            id: new.id,
+            workspace_id: new.workspace_id,
+            kind: new.kind,
             status: JobStatus::Pending,
-            owner: owner.to_string(),
-            run_as: owner.to_string(),
-            payload,
+            run_as: new.owner.clone(),
+            owner: new.owner,
+            payload: new.payload,
             attempt: 0,
-            max_attempts,
+            max_attempts: new.max_attempts,
             claimed_by: None,
             lease_expires_at: None,
             error: None,
+            result: None,
             created_at: now,
             finished_at: None,
         })
@@ -185,6 +206,34 @@ impl Job {
         Ok(())
     }
 
+    /// The agent reported a failure: a retryable one goes back to pending
+    /// while attempts remain (requeue_job), anything else is final (fail_job).
+    pub fn fail_or_retry(
+        &mut self,
+        error: &str,
+        retryable: bool,
+        now: DateTime<Utc>,
+    ) -> Result<(), DomainError> {
+        if retryable && self.status == JobStatus::Running && self.attempt < self.max_attempts {
+            self.requeue()?;
+            self.error = Some(error.to_string());
+            return Ok(());
+        }
+        self.fail(error, now)
+    }
+
+    /// The lease ran out: back to pending keeping the attempt count, or
+    /// failed when no attempts remain (state_machine.invariants).
+    pub fn expire_lease(&mut self, now: DateTime<Utc>) -> Result<(), DomainError> {
+        let held_by = self.claimed_by.clone().unwrap_or_default();
+        self.fail_or_retry(&format!("lease of agent {held_by} expired"), true, now)
+    }
+
+    /// Whether `agent` holds this job's lease right now.
+    pub fn held_by(&self, agent: &str) -> bool {
+        self.status == JobStatus::Running && self.claimed_by.as_deref() == Some(agent)
+    }
+
     /// cancel_job: pending or running -> cancelled.
     pub fn cancel(&mut self, now: DateTime<Utc>) -> Result<(), DomainError> {
         self.require("cancel", &[JobStatus::Pending, JobStatus::Running])?;
@@ -194,21 +243,53 @@ impl Job {
     }
 }
 
+/// A `sql` job names its catalog and statement; a `serve_copy` job is pinned
+/// to a snapshot. Other kinds carry free-form payloads.
+fn validate_payload(kind: JobKind, payload: &Value) -> Result<(), DomainError> {
+    let text = |key: &str| {
+        payload
+            .get(key)
+            .and_then(Value::as_str)
+            .is_some_and(|v| !v.is_empty())
+    };
+    let ok = match kind {
+        JobKind::Sql => text("catalog") && text("sql"),
+        JobKind::ServeCopy => {
+            text("mart_id")
+                && text("source_table")
+                && text("target_table")
+                && payload.get("snapshot_id").and_then(Value::as_i64).is_some()
+        }
+        _ => true,
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(DomainError::Invalid(format!(
+            "a {} job needs {}",
+            kind.as_str(),
+            match kind {
+                JobKind::Sql => "payload.catalog and payload.sql",
+                _ => "payload.mart_id, source_table, target_table and snapshot_id",
+            }
+        )))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn job() -> Job {
-        Job::submit(
-            Uuid::nil(),
-            Uuid::nil(),
-            JobKind::Transform,
-            "alice",
-            Value::Null,
-            2,
-            Utc::now(),
-        )
-        .unwrap()
+        let new = NewJob {
+            id: Uuid::nil(),
+            workspace_id: Uuid::nil(),
+            kind: JobKind::Transform,
+            owner: "alice".into(),
+            payload: Value::Null,
+            max_attempts: 2,
+        };
+        Job::submit(new, Utc::now()).unwrap()
     }
 
     #[test]
@@ -235,6 +316,33 @@ mod tests {
         j.claim("a", Utc::now()).unwrap();
         j.requeue().unwrap();
         assert!(j.claim("a", Utc::now()).is_err());
+    }
+
+    #[test]
+    fn retryable_failures_and_expired_leases_keep_attempts() {
+        let mut j = job();
+        j.claim("a", Utc::now()).unwrap();
+        j.fail_or_retry("flaky", true, Utc::now()).unwrap();
+        assert_eq!((j.status, j.attempt), (JobStatus::Pending, 1));
+        j.claim("b", Utc::now()).unwrap();
+        assert!(j.held_by("b") && !j.held_by("a"));
+        j.expire_lease(Utc::now()).unwrap();
+        assert_eq!(j.status, JobStatus::Failed, "the last attempt is final");
+    }
+
+    #[test]
+    fn agent_kinds_need_their_payload() {
+        let mut new = NewJob {
+            id: Uuid::nil(),
+            workspace_id: Uuid::nil(),
+            kind: JobKind::Sql,
+            owner: "alice".into(),
+            payload: serde_json::json!({ "catalog": "c" }),
+            max_attempts: 1,
+        };
+        assert!(Job::submit(new.clone(), Utc::now()).is_err());
+        new.payload = serde_json::json!({ "catalog": "c", "sql": "SELECT 1" });
+        assert!(Job::submit(new, Utc::now()).is_ok());
     }
 
     #[test]

@@ -12,7 +12,7 @@ use super::{PgUnitOfWork, db_err};
 use crate::application::AppResult;
 use crate::domain::securable::Audit;
 use crate::domain::{Table, TableState};
-use crate::ports::TableRepository;
+use crate::ports::{PointerSwap, TableRepository};
 
 #[derive(sqlx::FromRow)]
 struct TableRow {
@@ -158,23 +158,16 @@ impl TableRepository for PgUnitOfWork {
         Ok(())
     }
 
-    async fn compare_and_swap(
-        &mut self,
-        id: Uuid,
-        expected_version: i64,
-        metadata_location: &str,
-        metadata: &Value,
-        updated_by: &str,
-    ) -> AppResult<bool> {
+    async fn compare_and_swap(&mut self, swap: &PointerSwap<'_>) -> AppResult<bool> {
         let done = sqlx::query(
             "UPDATE tables SET metadata_location = $3, metadata = $4, version = version + 1, state = 'active', \
              updated_at = now(), updated_by = $5 WHERE id = $1 AND version = $2",
         )
-        .bind(id)
-        .bind(expected_version)
-        .bind(metadata_location)
-        .bind(metadata)
-        .bind(updated_by)
+        .bind(swap.table_id)
+        .bind(swap.expected_version)
+        .bind(swap.metadata_location)
+        .bind(swap.metadata)
+        .bind(swap.updated_by)
         .execute(&mut *self.tx)
         .await
         .map_err(db_err)?;

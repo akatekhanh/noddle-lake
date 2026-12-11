@@ -40,6 +40,25 @@ impl RelationTuple {
     pub fn grant(principal: &str, relation: impl Into<String>, kind: AuthzKind, id: Uuid) -> Self {
         Self::new(user(principal), relation, object(kind, id))
     }
+
+    /// The contextual tuple every check carries: `principal` calls from `workspace`.
+    pub fn caller(principal: &str, workspace: Uuid) -> Self {
+        Self::new(
+            user(principal),
+            "caller",
+            object(AuthzKind::Workspace, workspace),
+        )
+    }
+
+    /// The marker that makes a catalog isolated (every user is subject to it).
+    pub fn isolated(catalog: Uuid) -> Self {
+        Self::new("user:*", "isolated", object(AuthzKind::Catalog, catalog))
+    }
+}
+
+/// `group:<id>#member`: every member of a group, as a tuple subject.
+pub fn group_members(group: Uuid) -> String {
+    format!("{}#member", object(AuthzKind::Group, group))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,6 +66,9 @@ pub enum TupleOp {
     Write(RelationTuple),
     Delete(RelationTuple),
 }
+
+/// Every user (wildcard subject); used for the default workspace's membership.
+pub const ANY_USER: &str = "user:*";
 
 /// `user:<uuid>` for a principal name.
 pub fn user(principal: &str) -> String {

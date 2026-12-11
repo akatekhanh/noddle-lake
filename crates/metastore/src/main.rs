@@ -1,35 +1,38 @@
 //! Composition root: load config, build adapters, wire them into services,
-//! start the server. No logic lives here.
+//! start the servers. No logic lives here.
+//!
+//! Phase 2 co-locates the scheduler with the metastore: this process also
+//! runs the agent stream server (when configured) and the lease sweeper.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
+use lake_metastore::adapters::grpc::{self, AgentTls};
 use lake_metastore::adapters::http::{AppState, router};
 use lake_metastore::adapters::openfga::OpenFga;
-use lake_metastore::adapters::postgres::{self, PgOutboxRelay, PgUnitOfWorkFactory};
+use lake_metastore::adapters::postgres::{self, PgJobQueue, PgOutboxRelay, PgUnitOfWorkFactory};
 use lake_metastore::adapters::s3::{S3Client, S3Credentials, S3MetadataStore};
 use lake_metastore::adapters::sts::StsVendor;
+use lake_metastore::adapters::tokens::HmacTokens;
+use lake_metastore::application::bootstrap::Admins;
 use lake_metastore::application::{Deps, Services, Settings};
 use lake_metastore::config::Config;
 use lake_metastore::domain::Tenant;
 use lake_metastore::ports::system::{RandomIds, SystemClock};
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
-        )
-        .init();
-    let cfg = Config::from_env()?;
+fn settings(cfg: &Config) -> Settings {
+    Settings {
+        bucket: cfg.s3.bucket.clone(),
+        list_scan_budget: cfg.list_scan_budget,
+        fresh_window_secs: 10,
+        gateway_url: cfg.scheduler.gateway_url.clone(),
+        lease_secs: cfg.scheduler.lease_secs,
+        job_token_ttl_secs: cfg.scheduler.job_token_ttl_secs,
+    }
+}
 
-    let pool = postgres::connect(&cfg.database_url).await?;
-    let fga = Arc::new(
-        OpenFga::connect(&cfg.openfga_url, &pool)
-            .await
-            .context("OpenFGA bootstrap")?,
-    );
+async fn object_store(cfg: &Config) -> anyhow::Result<S3Client> {
     let s3 = S3Client::new(
         &cfg.s3.endpoint,
         &cfg.s3.region,
@@ -42,7 +45,63 @@ async fn main() -> anyhow::Result<()> {
     s3.ensure_bucket(&cfg.s3.bucket)
         .await
         .context("object storage bootstrap")?;
+    Ok(s3)
+}
+
+/// Every lease_secs / 3, return expired leases to the queue (or fail them).
+fn spawn_sweeper(services: Arc<Services>, every: Duration) {
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(every);
+        loop {
+            ticker.tick().await;
+            match services.scheduler.sweep().await {
+                Ok(0) => {}
+                Ok(n) => tracing::info!(expired = n, "lease sweep"),
+                Err(e) => tracing::warn!(error = %e, "lease sweep failed"),
+            }
+        }
+    });
+}
+
+async fn start_agent_server(cfg: &Config, services: &Arc<Services>) -> anyhow::Result<()> {
+    let Some(agent) = &cfg.scheduler.agent else {
+        tracing::info!("agent stream server disabled (LAKE_AGENT_SERVER_TLS_* not set)");
+        return Ok(());
+    };
+    let tls = AgentTls::from_files(&agent.cert, &agent.key, &agent.ca)?;
+    let bound = grpc::spawn(
+        agent.listen,
+        tls,
+        services.scheduler.clone(),
+        Duration::from_secs(1),
+    )
+    .await?;
+    tracing::info!(listen = %bound, "agent stream server ready");
+    Ok(())
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
+        )
+        .init();
+    let cfg = Config::from_env()?;
+
+    let pool = postgres::connect(&cfg.database_url).await?;
+    let scheduler_pool = postgres::connect_scheduler(&cfg.database_url).await?;
+    let fga = Arc::new(
+        OpenFga::connect(&cfg.openfga_url, &pool)
+            .await
+            .context("OpenFGA bootstrap")?,
+    );
+    let s3 = object_store(&cfg).await?;
     let relay = Arc::new(PgOutboxRelay::new(pool.clone(), fga.clone()));
+    let tokens = Arc::new(HmacTokens::new(
+        cfg.scheduler.token_key.as_deref(),
+        cfg.scheduler.data_token_key.as_deref(),
+    ));
 
     let services = Arc::new(Services::new(Deps {
         uow: Arc::new(PgUnitOfWorkFactory::new(pool.clone())),
@@ -50,24 +109,32 @@ async fn main() -> anyhow::Result<()> {
         authorizer: fga.clone(),
         vendor: Arc::new(StsVendor::new(cfg.sts.clone(), cfg.s3.clone())?),
         metadata: Arc::new(S3MetadataStore::new(s3)),
+        queue: Arc::new(PgJobQueue::new(scheduler_pool)),
+        tokens: tokens.clone(),
         clock: Arc::new(SystemClock),
         ids: Arc::new(RandomIds),
-        settings: Settings {
-            bucket: cfg.s3.bucket.clone(),
-            list_scan_budget: cfg.list_scan_budget,
-            fresh_window_secs: 10,
-        },
+        settings: settings(&cfg),
     }));
+    let admins = Admins {
+        account: cfg.account_admins.clone(),
+        metastore: cfg.metastore_admins.clone(),
+    };
     let ms = services
         .bootstrap
-        .ensure_metastore(Tenant::dev(), "dev", &cfg.metastore_admins)
+        .ensure_metastore(Tenant::dev(), "dev", &admins)
         .await?;
     relay.spawn_background(Duration::from_secs(2));
+    let sweep_every = u64::try_from(cfg.scheduler.lease_secs / 3)
+        .unwrap_or(1)
+        .max(1);
+    spawn_sweeper(services.clone(), Duration::from_secs(sweep_every));
+    start_agent_server(&cfg, &services).await?;
 
     let app = router(AppState {
         services,
         dev_auth: cfg.dev_auth,
-    });
+        tokens,
+    })?;
     let listener = tokio::net::TcpListener::bind(cfg.listen).await?;
     tracing::info!(listen = %cfg.listen, metastore = %ms.id, fga_store = fga.store_id(), "metastore ready");
     axum::serve(listener, app).await?;

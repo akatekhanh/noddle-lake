@@ -1,0 +1,278 @@
+//! Every operation makes exactly its declared checks (P-AUTHZ-02), after
+//! exactly one workspace gate (AC-WS-01).
+
+use std::collections::HashSet;
+
+use serde_json::json;
+
+use super::super::AppError;
+use super::super::authz::{CheckSpec, Mode, OPERATION_CHECKS, WORKSPACE_GATE};
+use super::super::bindings::{UpdateBindings, UpdateCatalog};
+use super::super::catalogs::{CreateCatalog, CreateSchema, PageRequest};
+use super::super::credentials::TableOperation;
+use super::super::jobs::SubmitJob;
+use super::super::permissions::{RawChange, SecurableRef};
+use super::super::serving::CreateMart;
+use super::fakes::{Call, Harness, harness};
+use super::{Seeded, change, create_table, ext, ns, path, seed};
+use crate::domain::{GroupChange, Principal, Tenant};
+
+type Outcome = Option<Result<(), AppError>>;
+
+fn grant(principal: &str, privilege: &str) -> Vec<RawChange> {
+    vec![RawChange {
+        principal: principal.into(),
+        add: vec![privilege.into()],
+        remove: vec![],
+    }]
+}
+
+fn table_id(h: &Harness) -> String {
+    let mem = h.mem.lock().unwrap();
+    mem.tables
+        .iter()
+        .find(|t| t.name == "t")
+        .unwrap()
+        .id
+        .to_string()
+}
+
+fn table_ref(full_name: &str) -> SecurableRef<'_> {
+    SecurableRef {
+        securable_type: "table",
+        full_name,
+    }
+}
+
+async fn drive_uc(h: &Harness, op: &str, p: &Principal) -> Outcome {
+    let s = &h.services;
+    let pg = PageRequest::default;
+    Some(match op {
+        "getMetastoreSummary" => s.catalogs.metastore_summary(p).await.map(drop),
+        "listCatalogs" => s.catalogs.list_catalogs(p, pg()).await.map(drop),
+        "createCatalog" => {
+            let req = CreateCatalog {
+                name: "c9".into(),
+                ..Default::default()
+            };
+            s.catalogs.create_catalog(p, req).await.map(drop)
+        }
+        "getCatalog" => s.catalogs.get_catalog(p, "c").await.map(drop),
+        "listSchemas" => s.catalogs.list_schemas(p, "c", pg()).await.map(drop),
+        "createSchema" => {
+            let req = CreateSchema {
+                catalog_name: "c".into(),
+                name: "s9".into(),
+                ..Default::default()
+            };
+            s.catalogs.create_schema(p, req).await.map(drop)
+        }
+        "listTables" => s.catalogs.list_tables(p, "c", "s", pg()).await.map(drop),
+        "getTable" => s.catalogs.get_table(p, "c.s.t").await.map(drop),
+        "getPermissions" => s
+            .permissions
+            .get(p, table_ref("c.s.t"), None)
+            .await
+            .map(drop),
+        "updatePermissions" => {
+            let r = s
+                .permissions
+                .update(p, table_ref("c.s.t"), grant("bob", "SELECT"));
+            r.await.map(drop)
+        }
+        "generateTemporaryTableCredentials" => s
+            .credentials
+            .temporary_table_credentials(p, &table_id(h), TableOperation::ReadWrite)
+            .await
+            .map(drop),
+        _ => return None,
+    })
+}
+
+async fn drive_iceberg(h: &Harness, op: &str, p: &Principal) -> Outcome {
+    let s = &h.services.iceberg;
+    let pg = PageRequest::default;
+    Some(match op {
+        "icebergGetConfig" => s.config(p, Some("c")).await.map(drop),
+        "icebergListNamespaces" => s.list_namespaces(p, "c", None, pg()).await.map(drop),
+        "icebergCreateNamespace" => s
+            .create_namespace(p, "c", &["n9".into()], Default::default())
+            .await
+            .map(drop),
+        "icebergLoadNamespace" => s.load_namespace(p, "c", "s").await.map(drop),
+        "icebergNamespaceExists" => s.namespace_exists(p, "c", "s").await,
+        "icebergListTables" => s.list_tables(p, "c", "s", pg()).await.map(drop),
+        "icebergCreateTable" => s
+            .create_table(p, &ns(), create_table("t9"), true)
+            .await
+            .map(drop),
+        "icebergLoadTable" => s.load_table(p, &path("t"), true).await.map(drop),
+        "icebergTableExists" => s.table_exists(p, &path("t")).await,
+        "icebergCommitTable" => s.commit_table(p, "c", change("t")).await.map(drop),
+        "icebergDropTable" => s.drop_table(p, &path("t2")).await,
+        "icebergCommitTransaction" => s.commit_transaction(p, "c", vec![change("t")]).await,
+        _ => return None,
+    })
+}
+
+async fn drive_jobs(h: &Harness, op: &str, p: &Principal, job: &str) -> Outcome {
+    let s = &h.services.jobs;
+    Some(match op {
+        "submitJob" => {
+            let req = SubmitJob {
+                kind: "ingest".into(),
+                max_attempts: Some(1),
+                payload: json!(null),
+            };
+            s.submit(p, req).await.map(drop)
+        }
+        "getJob" => s.get(p, job).await.map(drop),
+        "cancelJob" => s.cancel(p, job).await.map(drop),
+        "getJobPermissions" => s.get_permissions(p, job).await.map(drop),
+        "updateJobPermissions" => s
+            .update_permissions(p, job, grant("bob", "CAN_VIEW"))
+            .await
+            .map(drop),
+        _ => return None,
+    })
+}
+
+async fn drive_governance(h: &Harness, op: &str, p: &Principal, ids: &Seeded) -> Outcome {
+    let s = &h.services;
+    let pg = PageRequest::default;
+    let ws = ids.workspace.as_str();
+    Some(match op {
+        "updateCatalog" => {
+            let req = UpdateCatalog {
+                comment: Some("hello".into()),
+                ..Default::default()
+            };
+            s.bindings.update_catalog(p, "c", req).await.map(drop)
+        }
+        "getBindings" => s.bindings.get(p, "catalog", "c").await.map(drop),
+        "updateBindings" => {
+            let req = UpdateBindings {
+                add: vec![(ws.to_string(), "BINDING_TYPE_READ_ONLY".into())],
+                remove: vec![],
+            };
+            s.bindings.update(p, "catalog", "c", req).await.map(drop)
+        }
+        "listWorkspaces" => s.workspaces.list(p, pg()).await.map(drop),
+        "createWorkspace" => s.workspaces.create(p, "w9").await.map(drop),
+        "getWorkspace" => s.workspaces.get(p, ws).await.map(drop),
+        "listWorkspaceMembers" => s.workspaces.members(p, ws).await.map(drop),
+        "updateWorkspaceMembers" => s
+            .workspaces
+            .update_members(p, ws, grant("bob", "MEMBER"))
+            .await
+            .map(drop),
+        _ => return None,
+    })
+}
+
+async fn drive_identity_serving(h: &Harness, op: &str, p: &Principal, ids: &Seeded) -> Outcome {
+    let s = &h.services;
+    Some(match op {
+        "listGroups" => s.groups.list(p, None).await.map(drop),
+        "createGroup" => s.groups.create(p, "g9", vec!["bob".into()]).await.map(drop),
+        "getGroup" => s.groups.get(p, &ids.group).await.map(drop),
+        "patchGroup" => {
+            let changes = vec![GroupChange::AddMembers(vec!["carol".into()])];
+            s.groups.patch(p, &ids.group, changes).await.map(drop)
+        }
+        "deleteGroup" => s.groups.delete(p, &ids.spare_group).await,
+        "createDataToken" => s.serving.create_data_token(p, None).await.map(drop),
+        "listMarts" => s
+            .serving
+            .list_marts(p, PageRequest::default())
+            .await
+            .map(drop),
+        "createMart" => {
+            let req = CreateMart {
+                name: "m9".into(),
+                source_table: "c.s.t3".into(),
+            };
+            s.serving.create_mart(p, req).await.map(drop)
+        }
+        "refreshMart" => s.serving.refresh_mart(p, &ids.mart).await.map(drop),
+        _ => return None,
+    })
+}
+
+/// Run one operation through its service, in every scenario that exercises a
+/// conditional check (external caller, READ_WRITE).
+async fn drive(h: &Harness, op: &str, ids: &Seeded) {
+    let p = &ext("eve");
+    let outcome = match drive_uc(h, op, p).await {
+        Some(r) => Some(r),
+        None => match drive_iceberg(h, op, p).await {
+            Some(r) => Some(r),
+            None => match drive_jobs(h, op, p, &ids.job).await {
+                Some(r) => Some(r),
+                None => match drive_governance(h, op, p, ids).await {
+                    Some(r) => Some(r),
+                    None => drive_identity_serving(h, op, p, ids).await,
+                },
+            },
+        },
+    };
+    let Some(r) = outcome else {
+        panic!("no driver for {op}: add one when adding an operation");
+    };
+    r.unwrap_or_else(|e| panic!("{op}: {e:?}"));
+}
+
+fn matches(spec: &CheckSpec, call: &Call) -> bool {
+    (spec.mode == Mode::Filter) == call.filter
+        && spec.relation == call.relation
+        && spec
+            .object_type
+            .is_none_or(|t| t.as_str() == call.object_type)
+}
+
+/// Remove the one workspace gate the guard makes; it must come first.
+fn without_gate(op: &str, mut calls: Vec<Call>) -> HashSet<Call> {
+    let gate = format!("workspace:{}", Tenant::dev().workspace_id);
+    let first = calls.first().cloned();
+    assert!(
+        first.is_some_and(|c| !c.filter && c.relation == WORKSPACE_GATE && c.object == gate),
+        "{op}: the first check must be the workspace gate, got {calls:?}"
+    );
+    calls.remove(0);
+    calls.into_iter().collect()
+}
+
+fn assert_declared(op: &str, declared: &[&str], calls: &HashSet<Call>) {
+    let raws: Vec<&str> = declared
+        .iter()
+        .copied()
+        .filter(|c| *c != "authenticated")
+        .collect();
+    let specs: Vec<CheckSpec> = raws.iter().filter_map(|c| CheckSpec::parse(c)).collect();
+    assert_eq!(raws.len(), specs.len(), "{op}: unparsable x-authz entry");
+    for call in calls {
+        assert!(
+            specs.iter().any(|s| matches(s, call)),
+            "{op}: undeclared check {call:?}"
+        );
+    }
+    for (raw, spec) in raws.iter().zip(&specs) {
+        assert!(
+            calls.iter().any(|c| matches(spec, c)),
+            "{op}: declared {raw:?} but never made"
+        );
+    }
+}
+
+// covers("AC-WS-01")
+#[tokio::test]
+async fn every_operation_makes_exactly_its_declared_checks() {
+    let h = harness();
+    let ids = seed(&h).await;
+    for (op, declared) in OPERATION_CHECKS {
+        h.authz.take();
+        drive(&h, op, &ids).await;
+        let calls = without_gate(op, h.authz.take());
+        assert_declared(op, declared, &calls);
+    }
+}

@@ -355,7 +355,6 @@ acceptance_criteria:
   - id: AC-PERM-06
     text: An isolated catalog denies a principal with explicit grants when the call comes from an unbound workspace; a read_only binding denies writes.
     ref: workspace_binding
-    status: planned
   - id: AC-PERM-07
     text: After a revoke returns, the revoked principal's next request is denied.
     ref: flows.grant
@@ -379,30 +378,24 @@ acceptance_criteria:
   - id: AC-PERM-09
     text: Adding a principal to a group in a token claim changes nothing; removing them from the group in the directory revokes the group's grants on the next request.
     ref: identity
-    status: planned
   - id: AC-JOB-02
     text: A principal with CAN_VIEW on a job can read its status but cannot cancel it; CAN_MANAGE_RUN can.
     ref: workspace_objects
   - id: AC-JOB-03
     text: A running job whose agent stops renewing its lease returns to pending with its attempt count kept, and another agent can claim it.
     ref: state_machine.invariants
-    status: planned
   - id: AC-SERVE-01
     text: A dashboard query returns rows only from tables the caller may SELECT, and no serving-engine credential ever reaches the browser.
     ref: flows.read_table
-    status: planned
   - id: AC-SERVE-02
     text: A served mart equals the lake table at the snapshot it was copied from; a later lake commit changes the mart only after the next refresh.
     ref: capabilities
-    status: planned
   - id: AC-WS-01
     text: A principal who is not a MEMBER of a workspace gets PERMISSION_DENIED for every call made in that workspace, whatever its grants.
     ref: admin_scopes
-    status: planned
   - id: AC-JOB-01
     text: Two agents claiming the same pending job never both succeed.
     ref: state_machine.invariants
-    status: planned
 
 out_of_scope:
   - Delta Sharing (shares, recipients, providers) in v1.

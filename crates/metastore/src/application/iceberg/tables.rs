@@ -5,13 +5,14 @@ use iceberg::MetadataLocation;
 use iceberg::TableCreation;
 use iceberg::spec::{FormatVersion, TableMetadata, TableMetadataBuilder};
 
-use super::{CreateTable, IcebergService, LoadedTable, namespace_name};
-use crate::application::{AppError, AppResult, resolve};
+use super::{CreateTable, IcebergService, LoadedTable, NamespacePath, TablePath, namespace_name};
+use crate::application::{AppError, AppResult, resolve, subjects};
 use crate::domain::securable::Audit;
 use crate::domain::{
-    AuthzKind, Name, Principal, RelationTuple, SecurableKind, Table, TableState, TupleOp,
+    AuthzKind, Catalog, Name, Principal, RelationTuple, Schema, SecurableKind, Table, TableState,
+    TupleOp,
 };
-use crate::ports::{Access, CredentialRequest, VendedCredential};
+use crate::ports::{Access, CredentialRequest, UnitOfWork, VendedCredential};
 
 pub(super) fn parse_metadata(t: &Table) -> AppResult<TableMetadata> {
     let v = t
@@ -20,6 +21,58 @@ pub(super) fn parse_metadata(t: &Table) -> AppResult<TableMetadata> {
         .ok_or_else(|| AppError::internal(format!("table {} has no metadata", t.id)))?;
     serde_json::from_value(v)
         .map_err(|e| AppError::internal(format!("stored metadata of {} is unreadable: {e}", t.id)))
+}
+
+/// Iceberg reserves format-version as a property; clients send it there.
+fn format_version(
+    properties: &mut std::collections::BTreeMap<String, String>,
+) -> AppResult<FormatVersion> {
+    match properties.remove("format-version").as_deref() {
+        None | Some("2") => Ok(FormatVersion::V2),
+        Some("1") => Ok(FormatVersion::V1),
+        Some("3") => Ok(FormatVersion::V3),
+        Some(other) => Err(AppError::invalid(format!(
+            "unsupported format-version {other}"
+        ))),
+    }
+}
+
+/// The first metadata of a new managed table at `location`.
+fn initial_metadata(name: &Name, location: &str, req: &CreateTable) -> AppResult<TableMetadata> {
+    if let Some(asked) = req.location.as_deref()
+        && asked.trim_end_matches('/') != location
+    {
+        return Err(AppError::invalid(
+            "only managed tables are supported; omit location (phase 1)",
+        ));
+    }
+    let mut properties = req.properties.clone();
+    let version = format_version(&mut properties)?;
+    let creation = TableCreation::builder()
+        .name(name.to_string())
+        .location(location.to_string())
+        .schema(req.schema.clone())
+        .partition_spec_opt(req.partition_spec.clone())
+        .sort_order_opt(req.write_order.clone())
+        .properties(properties)
+        .format_version(version)
+        .build();
+    Ok(TableMetadataBuilder::from_table_creation(creation)?
+        .build()?
+        .metadata)
+}
+
+/// The tuples a new table needs: its parent and its owner.
+fn table_tuples(table: &Table, owner: &str) -> [TupleOp; 2] {
+    [
+        TupleOp::Write(RelationTuple::parent(
+            AuthzKind::Table,
+            table.id,
+            AuthzKind::Schema,
+            table.schema_id,
+        )),
+        TupleOp::Write(RelationTuple::owner(owner, AuthzKind::Table, table.id)),
+    ]
 }
 
 impl IcebergService {
@@ -37,93 +90,56 @@ impl IcebergService {
         self.core.deps.vendor.vend(&req).await
     }
 
-    pub async fn create_table(
+    /// Drop an abandoned stage-create of the same name; refuse a live table.
+    async fn clear_name(
+        uow: &mut dyn UnitOfWork,
+        schema: &Schema,
+        name: &Name,
+    ) -> AppResult<Vec<TupleOp>> {
+        let Some(existing) = uow
+            .tables()
+            .table_by_name(schema.id, name.as_str(), true)
+            .await?
+        else {
+            return Ok(vec![]);
+        };
+        if existing.state == TableState::Active {
+            return Err(AppError::AlreadyExists(format!(
+                "table {}.{}.{name} already exists",
+                schema.catalog_name, schema.name
+            )));
+        }
+        let ops = drop_ops(uow, &existing).await?;
+        uow.tables().delete_table(existing.id).await?;
+        Ok(ops)
+    }
+
+    /// Write the first metadata file unless the create is staged.
+    async fn first_metadata_file(
+        &self,
+        metadata: &TableMetadata,
+        staged: bool,
+    ) -> AppResult<Option<String>> {
+        if staged {
+            return Ok(None);
+        }
+        let location = MetadataLocation::try_new_with_metadata(metadata)?.to_string();
+        let body = serde_json::to_vec(metadata).map_err(anyhow::Error::from)?;
+        self.core.deps.metadata.write(&location, body).await?;
+        Ok(Some(location))
+    }
+
+    fn new_table(
         &self,
         p: &Principal,
-        catalog: &str,
-        namespace: &str,
-        req: CreateTable,
-        vend: bool,
-    ) -> AppResult<LoadedTable> {
-        let g = self.core.guard("icebergCreateTable", p)?;
-        let ns = namespace_name(namespace)?;
-        let name = Name::parse(&req.name)?;
-        let mut uow = self.core.begin(p.tenant).await?;
-        let (c, s) = resolve::schema(uow.as_mut(), catalog, &ns).await?;
-        g.check("check schema CREATE TABLE", AuthzKind::Schema, s.id)
-            .await?;
-        g.check(
-            "check schema EXTERNAL USE SCHEMA when external",
-            AuthzKind::Schema,
-            s.id,
-        )
-        .await?;
-
-        let mut ops = Vec::new();
-        if let Some(existing) = uow
-            .tables()
-            .table_by_name(s.id, name.as_str(), true)
-            .await?
-        {
-            if existing.state == TableState::Active {
-                return Err(AppError::AlreadyExists(format!(
-                    "table {catalog}.{ns}.{name} already exists"
-                )));
-            }
-            // An abandoned stage-create: replace it.
-            ops.extend(drop_ops(uow.as_mut(), &existing).await?);
-            uow.tables().delete_table(existing.id).await?;
-        }
-
-        let id = self.core.deps.ids.new_id();
-        let location = self.core.layout.table_location(c.id, s.id, id);
-        if let Some(asked) = req.location.as_deref()
-            && asked.trim_end_matches('/') != location
-        {
-            return Err(AppError::invalid(
-                "only managed tables are supported; omit location (phase 1)",
-            ));
-        }
-        // Iceberg reserves format-version as a property; clients send it there.
-        let mut properties = req.properties.clone();
-        let format_version = match properties.remove("format-version").as_deref() {
-            None | Some("2") => FormatVersion::V2,
-            Some("1") => FormatVersion::V1,
-            Some("3") => FormatVersion::V3,
-            Some(other) => {
-                return Err(AppError::invalid(format!(
-                    "unsupported format-version {other}"
-                )));
-            }
-        };
-        let creation = TableCreation::builder()
-            .name(name.to_string())
-            .location(location.clone())
-            .schema(req.schema)
-            .partition_spec_opt(req.partition_spec)
-            .sort_order_opt(req.write_order)
-            .properties(properties)
-            .format_version(format_version)
-            .build();
-        let metadata = TableMetadataBuilder::from_table_creation(creation)?
-            .build()?
-            .metadata;
-        let metadata_location = if req.stage_create {
-            None
-        } else {
-            let loc = MetadataLocation::try_new_with_metadata(&metadata)?.to_string();
-            self.core
-                .deps
-                .metadata
-                .write(
-                    &loc,
-                    serde_json::to_vec(&metadata).map_err(anyhow::Error::from)?,
-                )
-                .await?;
-            Some(loc)
-        };
-        let now = self.core.deps.clock.now();
-        let table = Table {
+        place: (&Catalog, &Schema),
+        name: &Name,
+        req: &CreateTable,
+    ) -> Table {
+        let (c, s) = place;
+        let id = self.core.new_id();
+        let staged = req.stage_create;
+        Table {
             id,
             schema_id: s.id,
             catalog_id: c.id,
@@ -132,60 +148,79 @@ impl IcebergService {
             name: name.to_string(),
             table_type: "MANAGED".into(),
             data_source_format: "ICEBERG".into(),
-            storage_location: location.clone(),
+            storage_location: self.core.layout.table_location(c.id, s.id, id),
             comment: req.properties.get("comment").cloned(),
-            properties: req.properties,
-            state: if req.stage_create {
+            properties: req.properties.clone(),
+            state: if staged {
                 TableState::Staged
             } else {
                 TableState::Active
             },
-            metadata_location: metadata_location.clone(),
-            metadata: Some(serde_json::to_value(&metadata).map_err(anyhow::Error::from)?),
-            version: if req.stage_create { 0 } else { 1 },
-            audit: Audit::new(&p.name, now),
-        };
-        uow.tables().insert_table(&table).await?;
-        ops.push(TupleOp::Write(RelationTuple::parent(
-            AuthzKind::Table,
-            id,
+            metadata_location: None,
+            metadata: None,
+            version: if staged { 0 } else { 1 },
+            audit: Audit::new(&p.name, self.core.now()),
+        }
+    }
+
+    pub async fn create_table(
+        &self,
+        p: &Principal,
+        path: &NamespacePath,
+        req: CreateTable,
+        vend: bool,
+    ) -> AppResult<LoadedTable> {
+        let g = self.core.guard("icebergCreateTable", p).await?;
+        let ns = namespace_name(&path.namespace)?;
+        let name = Name::parse(&req.name)?;
+        let mut uow = self.core.begin(p.tenant).await?;
+        let (c, s) = resolve::schema(uow.as_mut(), &path.catalog, &ns).await?;
+        g.check("check schema CREATE TABLE", AuthzKind::Schema, s.id)
+            .await?;
+        g.check(
+            "check schema EXTERNAL USE SCHEMA when external",
             AuthzKind::Schema,
             s.id,
-        )));
-        ops.push(TupleOp::Write(RelationTuple::owner(
-            &p.name,
-            AuthzKind::Table,
-            id,
-        )));
+        )
+        .await?;
+        let mut ops = Self::clear_name(uow.as_mut(), &s, &name).await?;
+        let mut table = self.new_table(p, (&c, &s), &name, &req);
+        let metadata = initial_metadata(&name, &table.storage_location, &req)?;
+        table.metadata_location = self
+            .first_metadata_file(&metadata, req.stage_create)
+            .await?;
+        table.metadata = Some(serde_json::to_value(&metadata).map_err(anyhow::Error::from)?);
+        uow.tables().insert_table(&table).await?;
+        ops.extend(table_tuples(&table, &p.name));
         uow.outbox().enqueue(&ops).await?;
         self.core.commit(uow, p.tenant).await?;
-
         // The creator owns the table, so it may write it.
-        let credential = if vend {
-            Some(self.vend(p, &location, Access::ReadWrite).await?)
-        } else {
-            None
+        let credential = match vend {
+            true => Some(
+                self.vend(p, &table.storage_location, Access::ReadWrite)
+                    .await?,
+            ),
+            false => None,
         };
         Ok(LoadedTable {
-            metadata_location,
+            metadata_location: table.metadata_location,
             metadata,
             credential,
-            location,
+            location: table.storage_location,
         })
     }
 
     pub async fn load_table(
         &self,
         p: &Principal,
-        catalog: &str,
-        namespace: &str,
-        table: &str,
+        path: &TablePath,
         vend: bool,
     ) -> AppResult<LoadedTable> {
-        let g = self.core.guard("icebergLoadTable", p)?;
-        let ns = namespace_name(namespace)?;
+        let g = self.core.guard("icebergLoadTable", p).await?;
+        let ns = namespace_name(&path.namespace)?;
         let mut uow = self.core.begin(p.tenant).await?;
-        let (_, s, t) = resolve::table(uow.as_mut(), catalog, &ns, table, false).await?;
+        let (_, s, t) =
+            resolve::table(uow.as_mut(), &path.catalog, &ns, &path.table, false).await?;
         drop(uow);
         g.check("check table SELECT", AuthzKind::Table, t.id)
             .await?;
@@ -196,21 +231,17 @@ impl IcebergService {
         )
         .await?;
         let writable = g
-            .filter("filter table MODIFY", AuthzKind::Table, &[t.id])
-            .await?
-            .first()
-            .copied()
-            .unwrap_or(false);
+            .filter_one("filter table MODIFY", AuthzKind::Table, t.id)
+            .await?;
         let metadata = parse_metadata(&t)?;
-        let credential = if vend {
-            let access = if writable {
-                Access::ReadWrite
-            } else {
-                Access::Read
-            };
-            Some(self.vend(p, &t.storage_location, access).await?)
+        let access = if writable {
+            Access::ReadWrite
         } else {
-            None
+            Access::Read
+        };
+        let credential = match vend {
+            true => Some(self.vend(p, &t.storage_location, access).await?),
+            false => None,
         };
         Ok(LoadedTable {
             metadata_location: t.metadata_location.clone(),
@@ -220,33 +251,22 @@ impl IcebergService {
         })
     }
 
-    pub async fn table_exists(
-        &self,
-        p: &Principal,
-        catalog: &str,
-        namespace: &str,
-        table: &str,
-    ) -> AppResult<()> {
-        let g = self.core.guard("icebergTableExists", p)?;
-        let ns = namespace_name(namespace)?;
+    pub async fn table_exists(&self, p: &Principal, path: &TablePath) -> AppResult<()> {
+        let g = self.core.guard("icebergTableExists", p).await?;
+        let ns = namespace_name(&path.namespace)?;
         let mut uow = self.core.begin(p.tenant).await?;
-        let (_, _, t) = resolve::table(uow.as_mut(), catalog, &ns, table, false).await?;
+        let (_, _, t) =
+            resolve::table(uow.as_mut(), &path.catalog, &ns, &path.table, false).await?;
         g.check("check table SELECT", AuthzKind::Table, t.id).await
     }
 
     /// Drops the table's catalog entry, grants and tuples. Data files are not
     /// purged yet (known gap).
-    pub async fn drop_table(
-        &self,
-        p: &Principal,
-        catalog: &str,
-        namespace: &str,
-        table: &str,
-    ) -> AppResult<()> {
-        let g = self.core.guard("icebergDropTable", p)?;
-        let ns = namespace_name(namespace)?;
+    pub async fn drop_table(&self, p: &Principal, path: &TablePath) -> AppResult<()> {
+        let g = self.core.guard("icebergDropTable", p).await?;
+        let ns = namespace_name(&path.namespace)?;
         let mut uow = self.core.begin(p.tenant).await?;
-        let (_, _, t) = resolve::table(uow.as_mut(), catalog, &ns, table, true).await?;
+        let (_, _, t) = resolve::table(uow.as_mut(), &path.catalog, &ns, &path.table, true).await?;
         g.check("check table MANAGE", AuthzKind::Table, t.id)
             .await?;
         let ops = drop_ops(uow.as_mut(), &t).await?;
@@ -257,8 +277,10 @@ impl IcebergService {
 }
 
 /// Remove a table's grants and list the tuples that must go with it.
-async fn drop_ops(uow: &mut dyn crate::ports::UnitOfWork, t: &Table) -> AppResult<Vec<TupleOp>> {
+async fn drop_ops(uow: &mut dyn UnitOfWork, t: &Table) -> AppResult<Vec<TupleOp>> {
     let grants = uow.grants().remove_all(SecurableKind::Table, t.id).await?;
+    let owner = subjects::subject(uow, &t.audit.owner).await?;
+    let table_object = crate::domain::tuple::object(AuthzKind::Table, t.id);
     let mut ops = vec![
         TupleOp::Delete(RelationTuple::parent(
             AuthzKind::Table,
@@ -266,17 +288,18 @@ async fn drop_ops(uow: &mut dyn crate::ports::UnitOfWork, t: &Table) -> AppResul
             AuthzKind::Schema,
             t.schema_id,
         )),
-        TupleOp::Delete(RelationTuple::owner(&t.audit.owner, AuthzKind::Table, t.id)),
+        TupleOp::Delete(RelationTuple::new(owner, "owner", table_object.clone())),
     ];
     for gr in grants {
-        if let Ok(priv_) = crate::domain::Privilege::parse(&gr.privilege) {
-            ops.push(TupleOp::Delete(RelationTuple::grant(
-                &gr.principal,
-                priv_.grant_relation(),
-                AuthzKind::Table,
-                t.id,
-            )));
-        }
+        let Ok(privilege) = crate::domain::Privilege::parse(&gr.privilege) else {
+            continue;
+        };
+        let subject = subjects::subject(uow, &gr.principal).await?;
+        ops.push(TupleOp::Delete(RelationTuple::new(
+            subject,
+            privilege.grant_relation(),
+            table_object.clone(),
+        )));
     }
     Ok(ops)
 }

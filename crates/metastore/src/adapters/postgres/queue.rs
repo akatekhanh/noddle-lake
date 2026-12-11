@@ -1,0 +1,131 @@
+//! JobQueue over the jobs table, as role lake_scheduler (migration 0002):
+//! the one actor allowed to see jobs of every tenant. Claims lock the row
+//! with FOR UPDATE SKIP LOCKED, so two agents racing for one job cannot both
+//! win (AC-JOB-01).
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use sqlx::{PgPool, Postgres, Transaction};
+use uuid::Uuid;
+
+use super::db_err;
+use super::jobs::{JOB_COLS, JobRow, update_job};
+use crate::application::AppResult;
+use crate::domain::{Job, JobKind, JobStatus};
+use crate::ports::{JobLock, JobQueue, LockWait, ServedSnapshot};
+
+pub struct PgJobQueue {
+    pool: PgPool,
+}
+
+impl PgJobQueue {
+    /// `pool` must run as lake_scheduler (see `connect_scheduler`).
+    pub fn new(pool: PgPool) -> Self {
+        PgJobQueue { pool }
+    }
+}
+
+struct PgJobLock {
+    tx: Transaction<'static, Postgres>,
+}
+
+fn kind_names(kinds: &[JobKind]) -> Vec<&'static str> {
+    kinds.iter().map(|k| k.as_str()).collect()
+}
+
+fn limit(n: usize) -> i64 {
+    i64::try_from(n).unwrap_or(i64::MAX)
+}
+
+#[async_trait]
+impl JobQueue for PgJobQueue {
+    async fn pending(&self, kinds: &[JobKind], max: usize) -> AppResult<Vec<(Uuid, JobKind)>> {
+        let rows: Vec<(Uuid, String)> = sqlx::query_as(
+            "SELECT id, kind FROM jobs WHERE status = 'pending' AND kind = ANY($1) AND attempt < max_attempts \
+             ORDER BY created_at LIMIT $2",
+        )
+        .bind(kind_names(kinds))
+        .bind(limit(max))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_err)?;
+        rows.into_iter()
+            .map(|(id, kind)| Ok((id, JobKind::parse(&kind)?)))
+            .collect()
+    }
+
+    async fn lock(&self, id: Uuid, wait: LockWait) -> AppResult<Option<(Job, Box<dyn JobLock>)>> {
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        let suffix = match wait {
+            LockWait::Skip => "FOR UPDATE SKIP LOCKED",
+            LockWait::Wait => "FOR UPDATE",
+        };
+        let sql = format!("SELECT {JOB_COLS} FROM jobs WHERE id = $1 {suffix}");
+        let row: Option<JobRow> = sqlx::query_as(&sql)
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let job = Job::try_from(row)?;
+        Ok(Some((job, Box::new(PgJobLock { tx }))))
+    }
+
+    async fn renew(&self, agent: &str, ids: &[Uuid], until: DateTime<Utc>) -> AppResult<Vec<Uuid>> {
+        let rows: Vec<(Uuid,)> = sqlx::query_as(
+            "UPDATE jobs SET lease_expires_at = $3 WHERE id = ANY($1) AND claimed_by = $2 AND status = 'running' \
+             RETURNING id",
+        )
+        .bind(ids)
+        .bind(agent)
+        .bind(until)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_err)?;
+        Ok(rows.into_iter().map(|(id,)| id).collect())
+    }
+
+    async fn statuses(&self, ids: &[Uuid]) -> AppResult<Vec<(Uuid, JobStatus)>> {
+        let rows: Vec<(Uuid, String)> =
+            sqlx::query_as("SELECT id, status FROM jobs WHERE id = ANY($1)")
+                .bind(ids)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(db_err)?;
+        rows.into_iter()
+            .map(|(id, s)| Ok((id, JobStatus::parse(&s)?)))
+            .collect()
+    }
+
+    async fn expired(&self, now: DateTime<Utc>) -> AppResult<Vec<Uuid>> {
+        let rows: Vec<(Uuid,)> = sqlx::query_as(
+            "SELECT id FROM jobs WHERE status = 'running' AND lease_expires_at < $1 ORDER BY lease_expires_at LIMIT 500",
+        )
+        .bind(now)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_err)?;
+        Ok(rows.into_iter().map(|(id,)| id).collect())
+    }
+}
+
+#[async_trait]
+impl JobLock for PgJobLock {
+    async fn save(mut self: Box<Self>, job: &Job, served: Option<ServedSnapshot>) -> AppResult<()> {
+        update_job(&mut self.tx, job).await?;
+        if let Some(s) = served {
+            sqlx::query(
+                "UPDATE marts SET served_snapshot_id = $2, refreshed_at = now() \
+                 WHERE id = $1 AND (served_snapshot_id IS DISTINCT FROM $2)",
+            )
+            .bind(s.mart_id)
+            .bind(s.snapshot_id)
+            .execute(&mut *self.tx)
+            .await
+            .map_err(db_err)?;
+        }
+        self.tx.commit().await.map_err(db_err)
+    }
+}

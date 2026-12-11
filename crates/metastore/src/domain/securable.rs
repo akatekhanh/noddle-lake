@@ -7,6 +7,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::DomainError;
+use super::workspace::IsolationMode;
 
 /// Every business-spec securable type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -83,6 +84,9 @@ impl SecurableKind {
 /// Object types in the authorization model: securables plus workspace objects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AuthzKind {
+    Account,
+    Workspace,
+    Group,
     Metastore,
     Catalog,
     Schema,
@@ -91,8 +95,22 @@ pub enum AuthzKind {
 }
 
 impl AuthzKind {
+    pub const ALL: [AuthzKind; 8] = [
+        AuthzKind::Account,
+        AuthzKind::Workspace,
+        AuthzKind::Group,
+        AuthzKind::Metastore,
+        AuthzKind::Catalog,
+        AuthzKind::Schema,
+        AuthzKind::Table,
+        AuthzKind::Job,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
+            AuthzKind::Account => "account",
+            AuthzKind::Workspace => "workspace",
+            AuthzKind::Group => "group",
             AuthzKind::Metastore => "metastore",
             AuthzKind::Catalog => "catalog",
             AuthzKind::Schema => "schema",
@@ -102,15 +120,12 @@ impl AuthzKind {
     }
 
     pub fn parse(raw: &str) -> Option<Self> {
-        [
-            AuthzKind::Metastore,
-            AuthzKind::Catalog,
-            AuthzKind::Schema,
-            AuthzKind::Table,
-            AuthzKind::Job,
-        ]
-        .into_iter()
-        .find(|k| k.as_str() == raw)
+        AuthzKind::ALL.into_iter().find(|k| k.as_str() == raw)
+    }
+
+    /// Admin-scope types, whose checks name admin_scopes levels.
+    pub fn is_admin_scope(self) -> bool {
+        matches!(self, AuthzKind::Account | AuthzKind::Workspace)
     }
 }
 
@@ -150,6 +165,7 @@ pub struct Catalog {
     pub comment: Option<String>,
     pub properties: BTreeMap<String, String>,
     pub storage_root: String,
+    pub isolation_mode: IsolationMode,
     pub audit: Audit,
 }
 

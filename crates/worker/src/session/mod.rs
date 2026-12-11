@@ -33,7 +33,10 @@ pub struct Session {
 }
 
 pub struct SessionBuilder {
-    policy: LockdownPolicy,
+    /// Prefixes reachable once external access is off.
+    allowed: Vec<String>,
+    /// Lockdown settings dropped for diagnostics.
+    without: Vec<String>,
     spec: AttachSpec,
     paths: Paths,
 }
@@ -44,16 +47,31 @@ impl SessionBuilder {
     pub fn new(spec: AttachSpec, storage_prefix: &str) -> Self {
         let allowed = vec![format!("{}/", spec.endpoint), storage_prefix.to_string()];
         Self {
-            policy: LockdownPolicy::strict(allowed),
+            allowed,
+            without: vec![],
             spec,
             paths: Paths::default(),
         }
     }
 
+    /// Keeps one more local directory reachable (e.g. a serve-copy export dir).
+    pub fn allow_directory(mut self, dir: &str) -> Self {
+        self.allowed.push(format!("{}/", dir.trim_end_matches('/')));
+        self
+    }
+
     /// Drops one lockdown setting (diagnostics; see `LockdownPolicy::without`).
     pub fn without_setting(mut self, name: &str) -> Self {
-        self.policy = self.policy.without(name);
+        self.without.push(name.to_string());
         self
+    }
+
+    fn policy(&self) -> LockdownPolicy {
+        let mut policy = LockdownPolicy::strict(self.allowed.clone());
+        for name in &self.without {
+            policy = policy.without(name);
+        }
+        policy
     }
 
     pub fn extension_dir(mut self, dir: Option<String>) -> Self {
@@ -67,7 +85,7 @@ impl SessionBuilder {
     }
 
     pub fn steps(&self) -> Vec<Step> {
-        plan::plan(&self.policy, &self.spec, &self.paths)
+        plan::plan(&self.policy(), &self.spec, &self.paths)
     }
 
     /// Opens an in-memory database and runs the plan.

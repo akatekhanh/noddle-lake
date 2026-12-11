@@ -12,7 +12,7 @@ use iceberg::{TableRequirement, TableUpdate};
 
 pub use commit::Committed;
 
-use super::catalogs::{CatalogService, CreateSchema, PageRequest};
+use super::catalogs::{CatalogService, CreateSchema, PageRequest, TablesPage};
 use super::{AppError, AppResult, Core, resolve};
 use crate::domain::{AuthzKind, Principal, Schema, Table};
 use crate::ports::VendedCredential;
@@ -46,6 +46,21 @@ pub struct LoadedTable {
     pub location: String,
 }
 
+/// A namespace of a catalog, as Iceberg REST paths name it.
+#[derive(Clone, Debug)]
+pub struct NamespacePath {
+    pub catalog: String,
+    pub namespace: String,
+}
+
+/// A table of a namespace, as Iceberg REST paths name it.
+#[derive(Clone, Debug)]
+pub struct TablePath {
+    pub catalog: String,
+    pub namespace: String,
+    pub table: String,
+}
+
 /// One table's requirements and updates in a commit.
 #[derive(Clone, Debug)]
 pub struct TableChange {
@@ -74,7 +89,7 @@ impl IcebergService {
         p: &Principal,
         warehouse: Option<&str>,
     ) -> AppResult<WarehouseConfig> {
-        let g = self.core.guard("icebergGetConfig", p)?;
+        let g = self.core.guard("icebergGetConfig", p).await?;
         let warehouse = warehouse
             .filter(|w| !w.is_empty())
             .ok_or_else(|| AppError::invalid("warehouse is required: pass the catalog name"))?;
@@ -96,7 +111,7 @@ impl IcebergService {
         page: PageRequest,
     ) -> AppResult<(Vec<Schema>, Option<String>)> {
         if parent.is_some_and(|x| !x.is_empty()) {
-            self.core.guard("icebergListNamespaces", p)?;
+            self.core.guard("icebergListNamespaces", p).await?;
             return Ok((vec![], None));
         }
         self.catalogs
@@ -152,7 +167,7 @@ impl IcebergService {
         catalog: &str,
         namespace: &str,
     ) -> AppResult<Schema> {
-        let g = self.core.guard(op, p)?;
+        let g = self.core.guard(op, p).await?;
         let ns = namespace_name(namespace)?;
         let mut uow = self.core.begin(p.tenant).await?;
         let (_, s) = resolve::schema(uow.as_mut(), catalog, &ns).await?;
@@ -169,9 +184,14 @@ impl IcebergService {
         page: PageRequest,
     ) -> AppResult<(Vec<Table>, Option<String>)> {
         let ns = namespace_name(namespace)?;
-        self.catalogs
-            .tables_page(p, "icebergListTables", catalog, &ns, page, MAX_PAGE)
-            .await
+        let req = TablesPage {
+            op: "icebergListTables",
+            catalog,
+            schema: &ns,
+            page,
+            server_max: MAX_PAGE,
+        };
+        self.catalogs.tables_page(p, req).await
     }
 }
 

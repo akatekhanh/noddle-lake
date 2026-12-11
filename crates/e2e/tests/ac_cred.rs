@@ -2,9 +2,10 @@
 //! Iceberg REST loadTable work for that table's location only and expire
 //! within one hour.
 
+use anyhow::Result;
 use lake_e2e::clients::s3::{Client, xml_first};
 use lake_e2e::clients::sigv4::Creds;
-use lake_e2e::harness::{Stack, unique};
+use lake_e2e::harness::{Sandbox, Stack, unique};
 use serde_json::Value;
 
 const USER: &str = "e2e_external";
@@ -37,31 +38,27 @@ fn prefix_of(location: &str, bucket: &str) -> String {
         .to_string()
 }
 
-// covers("AC-CRED-01")
-#[tokio::test]
-async fn vended_credentials_cover_the_table_location_only_and_expire_within_an_hour() {
-    let stack = Stack::up().unwrap();
-    let bucket = stack.storage.bucket.clone();
+/// Two tables in a fresh sandbox the external user may read; returns
+/// (sandbox, first table, second table).
+async fn two_tables(stack: &Stack) -> Result<(Sandbox, String, String)> {
     // External use needs EXTERNAL USE SCHEMA (granted by the catalog owner, the admin).
-    let sb = stack.sandbox(USER, &["EXTERNAL USE SCHEMA"]).await.unwrap();
+    let sb = stack.sandbox(USER, &["EXTERNAL USE SCHEMA"]).await?;
     let (t1, t2) = (unique("t"), unique("t"));
-    let mut w = stack.worker(&sb.catalog, USER).unwrap();
+    let mut w = stack.worker(&sb.catalog, USER)?;
     for t in [&t1, &t2] {
         let fq = format!("lake.{}.{t}", sb.schema);
         w = w
             .sql(&format!("CREATE TABLE {fq} (id INTEGER)"))
             .sql(&format!("INSERT INTO {fq} VALUES (1)"));
     }
-    w.run().unwrap().expect_ok();
+    w.run()?.expect_ok();
+    Ok((sb, t1, t2))
+}
 
-    let api = stack.user(USER);
-    let before = chrono::Utc::now();
-    let (status, load1) = api.load_table(&sb.catalog, &sb.schema, &t1).await.unwrap();
-    assert_eq!(status, 200, "{load1}");
-    let (status, load2) = api.load_table(&sb.catalog, &sb.schema, &t2).await.unwrap();
-    assert_eq!(status, 200, "{load2}");
-
-    let cfg = storage_config(&load1);
+/// An S3 client holding the credentials vended in `load`, after checking the
+/// endpoint (R-02) and that they expire within one hour.
+fn vended_client(stack: &Stack, load: &Value, before: i64) -> Client {
+    let cfg = storage_config(load);
     let endpoint = s(&cfg, "s3.endpoint");
     assert_eq!(
         endpoint.trim_end_matches('/'),
@@ -75,64 +72,54 @@ async fn vended_credentials_cover_the_table_location_only_and_expire_within_an_h
     };
     let exp_ms: i64 = s(&cfg, "s3.session-token-expires-at-ms")
         .parse()
-        .expect("expiry in epoch ms");
-    let ttl_ms = exp_ms - before.timestamp_millis();
+        .unwrap_or_default();
+    let ttl_ms = exp_ms - before;
     assert!(
         ttl_ms > 0 && ttl_ms <= 3_600_000 + 30_000,
         "TTL {ttl_ms} ms exceeds one hour"
     );
-    let scoped = Client::new(&endpoint, &stack.storage.env.region(), creds);
+    Client::new(&endpoint, &stack.storage.env.region(), creds)
+}
 
-    let loc1 = load1["metadata"]["location"].as_str().expect("t1 location");
-    let loc2 = load2["metadata"]["location"].as_str().expect("t2 location");
-    let (p1, p2) = (prefix_of(loc1, &bucket), prefix_of(loc2, &bucket));
+/// Own table: list and read its metadata file.
+async fn own_table_is_readable(scoped: &Client, bucket: &str, load: &Value) -> Result<()> {
+    let location = s_of(load, "/metadata/location");
     assert!(
-        loc1.starts_with(&format!("s3://{bucket}/metastore/")),
-        "managed location layout: {loc1}"
+        location.starts_with(&format!("s3://{bucket}/metastore/")),
+        "managed location layout: {location}"
     );
-
-    // Own table: list and read its metadata file.
-    let meta_key = prefix_of(
-        load1["metadata-location"]
-            .as_str()
-            .expect("metadata-location"),
-        &bucket,
-    );
-    let get = scoped.get_object(&bucket, &meta_key).await.unwrap();
+    let meta_key = prefix_of(&s_of(load, "/metadata-location"), bucket);
+    let get = scoped.get_object(bucket, &meta_key).await?;
     assert!(get.ok(), "read own metadata: {} {}", get.status, get.text());
-    let list = scoped
-        .list_objects(&bucket, &format!("{p1}/"))
-        .await
-        .unwrap();
+    let own = prefix_of(&location, bucket);
+    let list = scoped.list_objects(bucket, &format!("{own}/")).await?;
     assert!(list.ok(), "list own table: {} {}", list.status, list.text());
     assert!(!Client::keys(&list).is_empty());
+    Ok(())
+}
 
-    // Sibling table in the same schema, and the schema itself: denied.
-    let sibling_meta = prefix_of(load2["metadata-location"].as_str().unwrap(), &bucket);
-    for (what, r) in [
+/// Sibling table in the same schema, and the schema itself: denied.
+async fn sibling_table_is_denied(scoped: &Client, bucket: &str, sibling: &Value) -> Result<()> {
+    let sibling_meta = prefix_of(&s_of(sibling, "/metadata-location"), bucket);
+    let p2 = prefix_of(&s_of(sibling, "/metadata/location"), bucket);
+    let attempts = [
         (
             "get sibling table",
-            scoped.get_object(&bucket, &sibling_meta).await.unwrap(),
+            scoped.get_object(bucket, &sibling_meta).await?,
         ),
         (
             "list sibling table",
-            scoped
-                .list_objects(&bucket, &format!("{p2}/"))
-                .await
-                .unwrap(),
+            scoped.list_objects(bucket, &format!("{p2}/")).await?,
         ),
         (
             "put sibling table",
             scoped
-                .put_object(&bucket, &format!("{p2}/evil"), b"x")
-                .await
-                .unwrap(),
+                .put_object(bucket, &format!("{p2}/evil"), b"x")
+                .await?,
         ),
-        (
-            "list bucket",
-            scoped.list_objects(&bucket, "").await.unwrap(),
-        ),
-    ] {
+        ("list bucket", scoped.list_objects(bucket, "").await?),
+    ];
+    for (what, r) in attempts {
         assert_eq!(
             r.status,
             403,
@@ -141,4 +128,35 @@ async fn vended_credentials_cover_the_table_location_only_and_expire_within_an_h
             xml_first(&r.text(), "Code").unwrap_or_default()
         );
     }
+    Ok(())
+}
+
+fn s_of(v: &Value, pointer: &str) -> String {
+    v.pointer(pointer)
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("loadTable result lacks {pointer}"))
+        .to_string()
+}
+
+// covers("AC-CRED-01")
+#[tokio::test]
+async fn vended_credentials_cover_the_table_location_only_and_expire_within_an_hour() {
+    let stack = Stack::up().unwrap();
+    let bucket = stack.storage.bucket.clone();
+    let (sb, t1, t2) = two_tables(&stack).await.unwrap();
+
+    let api = stack.user(USER);
+    let before = chrono::Utc::now().timestamp_millis();
+    let (status, load1) = api.load_table(&sb.catalog, &sb.schema, &t1).await.unwrap();
+    assert_eq!(status, 200, "{load1}");
+    let (status, load2) = api.load_table(&sb.catalog, &sb.schema, &t2).await.unwrap();
+    assert_eq!(status, 200, "{load2}");
+
+    let scoped = vended_client(&stack, &load1, before);
+    own_table_is_readable(&scoped, &bucket, &load1)
+        .await
+        .unwrap();
+    sibling_table_is_denied(&scoped, &bucket, &load2)
+        .await
+        .unwrap();
 }

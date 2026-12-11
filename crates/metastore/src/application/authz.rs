@@ -3,15 +3,20 @@
 //! (tests/contract_guards.rs compares them); a service can only make a check
 //! its operation declares, and the recording tests in application/tests prove
 //! each declared check is actually made.
+//!
+//! Every guard first passes the workspace gate (AC-WS-01): the caller must be
+//! a MEMBER of the calling workspace, whatever the operation. Every check
+//! carries the contextual tuple `user:<caller> caller workspace:<ws>` so the
+//! model can apply catalog bindings (authz/model.fga).
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use chrono::{DateTime, Duration, Utc};
 use uuid::Uuid;
 
 use super::{AppError, AppResult};
 use crate::domain::tuple::{object, user};
-use crate::domain::{AclLevel, AuthzKind, Principal, Privilege, RelationTuple};
+use crate::domain::{AclLevel, AdminLevel, AuthzKind, Principal, Privilege, RelationTuple};
 use crate::ports::{Authorizer, Clock, Consistency};
 
 /// operationId -> x-authz, one string per check (grammar in openapi.yaml).
@@ -76,7 +81,30 @@ pub const OPERATION_CHECKS: &[(&str, &[&str])] = &[
     ("cancelJob", &["check job CAN_MANAGE_RUN"]),
     ("getJobPermissions", &["check job CAN_MANAGE"]),
     ("updateJobPermissions", &["check job CAN_MANAGE"]),
+    ("updateCatalog", &["check catalog MANAGE"]),
+    ("getBindings", &["check catalog BROWSE"]),
+    ("updateBindings", &["check catalog MANAGE"]),
+    ("listWorkspaces", &["filter workspace MEMBER"]),
+    ("createWorkspace", &["check account ACCOUNT_ADMIN"]),
+    ("getWorkspace", &["check workspace MEMBER"]),
+    ("listWorkspaceMembers", &["check workspace MEMBER"]),
+    (
+        "updateWorkspaceMembers",
+        &["check workspace WORKSPACE_ADMIN"],
+    ),
+    ("listGroups", &["authenticated"]),
+    ("createGroup", &["check account ACCOUNT_ADMIN"]),
+    ("getGroup", &["authenticated"]),
+    ("patchGroup", &["check account ACCOUNT_ADMIN"]),
+    ("deleteGroup", &["check account ACCOUNT_ADMIN"]),
+    ("createDataToken", &["check workspace MEMBER"]),
+    ("listMarts", &["filter table SELECT"]),
+    ("createMart", &["check table MANAGE"]),
+    ("refreshMart", &["check table MANAGE"]),
 ];
+
+/// The gate every guarded call passes first (AC-WS-01).
+pub const WORKSPACE_GATE: &str = "can_member";
 
 pub fn declared(op: &str) -> Option<&'static [&'static str]> {
     OPERATION_CHECKS
@@ -122,11 +150,7 @@ impl CheckSpec {
         } else {
             Some(AuthzKind::parse(ty)?)
         };
-        let relation = if object_type == Some(AuthzKind::Job) {
-            AclLevel::parse(&permission).ok()?.check_relation()
-        } else {
-            Privilege::parse(&permission).ok()?.check_relation()?
-        };
+        let relation = relation_for(object_type, &permission)?;
         Some(CheckSpec {
             mode,
             object_type,
@@ -134,6 +158,18 @@ impl CheckSpec {
             relation,
             when_external,
         })
+    }
+}
+
+/// The can_* relation a declared check evaluates.
+fn relation_for(object_type: Option<AuthzKind>, permission: &str) -> Option<String> {
+    match object_type {
+        Some(AuthzKind::Job) => Some(AclLevel::parse(permission).ok()?.check_relation()),
+        Some(kind) if kind.is_admin_scope() => {
+            let level = AdminLevel::parse(permission).ok()?;
+            (level.scope() == kind.as_str()).then(|| level.check_relation())
+        }
+        _ => Privilege::parse(permission).ok()?.check_relation(),
     }
 }
 
@@ -154,11 +190,18 @@ impl Freshness {
     }
 
     pub fn touch(&self) {
-        *self.last_change.lock().expect("poisoned") = Some(self.clock.now());
+        *self
+            .last_change
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(self.clock.now());
     }
 
     pub fn consistency(&self) -> Consistency {
-        match *self.last_change.lock().expect("poisoned") {
+        match *self
+            .last_change
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+        {
             Some(t) if self.clock.now() - t < self.window => Consistency::HigherConsistency,
             _ => Consistency::MinimizeLatency,
         }
@@ -172,6 +215,8 @@ pub struct Guard<'a> {
     op: &'static str,
     declared: &'static [&'static str],
     principal: &'a Principal,
+    /// Contextual tuples of every check: the calling workspace.
+    context: [RelationTuple; 1],
 }
 
 impl<'a> Guard<'a> {
@@ -183,13 +228,38 @@ impl<'a> Guard<'a> {
     ) -> AppResult<Self> {
         let declared = declared(op)
             .ok_or_else(|| AppError::internal(format!("operation {op} declares no x-authz")))?;
+        let context = [RelationTuple::caller(
+            &principal.name,
+            principal.tenant.workspace_id,
+        )];
         Ok(Guard {
             authorizer,
             freshness,
             op,
             declared,
             principal,
+            context,
         })
+    }
+
+    /// AC-WS-01: deny unless the caller is a MEMBER of the calling workspace.
+    pub async fn gate(&self) -> AppResult<()> {
+        let tuple = RelationTuple::new(
+            user(&self.principal.name),
+            WORKSPACE_GATE,
+            object(AuthzKind::Workspace, self.principal.tenant.workspace_id),
+        );
+        let member = self
+            .authorizer
+            .check(&tuple, &self.context, self.freshness.consistency())
+            .await?;
+        if member {
+            Ok(())
+        } else {
+            Err(AppError::PermissionDenied(
+                "PERMISSION_DENIED: you are not a member of this workspace.".into(),
+            ))
+        }
     }
 
     pub fn principal(&self) -> &Principal {
@@ -235,26 +305,41 @@ impl<'a> Guard<'a> {
         }
     }
 
-    /// Evaluate a declared `check` without failing on deny.
-    pub async fn allowed(&self, spec: &str, kind: AuthzKind, id: Uuid) -> AppResult<bool> {
+    async fn evaluate(
+        &self,
+        spec: &str,
+        kind: AuthzKind,
+        id: Uuid,
+    ) -> AppResult<(CheckSpec, bool)> {
         let s = self.spec(spec, kind)?;
         if s.mode != Mode::Check {
             return Err(AppError::internal(format!("{spec:?} is not a check")));
         }
         if s.when_external && !self.principal.external {
-            return Ok(true);
+            return Ok((s, true));
         }
-        self.authorizer
-            .check(&self.tuple(&s, kind, id), self.freshness.consistency())
-            .await
+        let allowed = self
+            .authorizer
+            .check(
+                &self.tuple(&s, kind, id),
+                &self.context,
+                self.freshness.consistency(),
+            )
+            .await?;
+        Ok((s, allowed))
+    }
+
+    /// Evaluate a declared `check` without failing on deny.
+    pub async fn allowed(&self, spec: &str, kind: AuthzKind, id: Uuid) -> AppResult<bool> {
+        Ok(self.evaluate(spec, kind, id).await?.1)
     }
 
     /// Deny with PERMISSION_DENIED unless the declared check passes.
     pub async fn check(&self, spec: &str, kind: AuthzKind, id: Uuid) -> AppResult<()> {
-        if self.allowed(spec, kind, id).await? {
+        let (s, allowed) = self.evaluate(spec, kind, id).await?;
+        if allowed {
             return Ok(());
         }
-        let s = CheckSpec::parse(spec).expect("validated above");
         Err(AppError::PermissionDenied(format!(
             "PERMISSION_DENIED: you do not have {} on this {}.",
             s.permission,
@@ -273,8 +358,18 @@ impl<'a> Guard<'a> {
         }
         let tuples: Vec<RelationTuple> = ids.iter().map(|id| self.tuple(&s, kind, *id)).collect();
         self.authorizer
-            .batch_check(&tuples, self.freshness.consistency())
+            .batch_check(&tuples, &self.context, self.freshness.consistency())
             .await
+    }
+
+    /// The first result of a one-item filter.
+    pub async fn filter_one(&self, spec: &str, kind: AuthzKind, id: Uuid) -> AppResult<bool> {
+        Ok(self
+            .filter(spec, kind, &[id])
+            .await?
+            .first()
+            .copied()
+            .unwrap_or(false))
     }
 }
 
@@ -303,5 +398,8 @@ mod tests {
         assert_eq!(s.relation, "can_manage_run");
         let s = CheckSpec::parse("filter any MANAGE").unwrap();
         assert_eq!((s.mode, s.object_type), (Mode::Filter, None));
+        let s = CheckSpec::parse("check workspace WORKSPACE_ADMIN").unwrap();
+        assert_eq!(s.relation, "can_workspace_admin");
+        assert!(CheckSpec::parse("check workspace ACCOUNT_ADMIN").is_none());
     }
 }

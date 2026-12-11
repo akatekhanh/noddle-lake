@@ -7,9 +7,13 @@
 
 mod catalogs;
 mod grants;
+mod groups;
 mod jobs;
+mod marts;
 mod outbox;
+mod queue;
 mod tables;
+mod workspaces;
 
 use std::time::Duration;
 
@@ -19,12 +23,13 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{Connection, Executor, PgConnection, PgPool, Postgres, Transaction};
 
 pub use outbox::PgOutboxRelay;
+pub use queue::PgJobQueue;
 
 use crate::application::{AppError, AppResult};
 use crate::domain::Tenant;
 use crate::ports::{
-    CatalogRepository, GrantRepository, JobRepository, TableRepository, TupleOutbox, UnitOfWork,
-    UnitOfWorkFactory,
+    CatalogRepository, GrantRepository, GroupRepository, JobRepository, MartRepository,
+    TableRepository, TupleOutbox, UnitOfWork, UnitOfWorkFactory, WorkspaceRepository,
 };
 
 static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
@@ -41,12 +46,26 @@ pub async fn connect(database_url: &str) -> anyhow::Result<PgPool> {
         .await
         .context("running migrations")?;
     admin.close().await?;
+    pool_as(opts, "SET ROLE lake_app", 16).await
+}
+
+/// A pool for the scheduler (lake_scheduler, migration 0002). Call after `connect`.
+pub async fn connect_scheduler(database_url: &str) -> anyhow::Result<PgPool> {
+    let opts: PgConnectOptions = database_url.parse().context("LAKE_DATABASE_URL")?;
+    pool_as(opts, "SET ROLE lake_scheduler", 4).await
+}
+
+async fn pool_as(
+    opts: PgConnectOptions,
+    set_role: &'static str,
+    size: u32,
+) -> anyhow::Result<PgPool> {
     let pool = PgPoolOptions::new()
-        .max_connections(16)
+        .max_connections(size)
         .acquire_timeout(Duration::from_secs(10))
-        .after_connect(|conn, _| {
+        .after_connect(move |conn, _| {
             Box::pin(async move {
-                conn.execute("SET ROLE lake_app").await?;
+                conn.execute(set_role).await?;
                 Ok(())
             })
         })
@@ -120,6 +139,15 @@ impl UnitOfWork for PgUnitOfWork {
         self
     }
     fn jobs(&mut self) -> &mut dyn JobRepository {
+        self
+    }
+    fn workspaces(&mut self) -> &mut dyn WorkspaceRepository {
+        self
+    }
+    fn groups(&mut self) -> &mut dyn GroupRepository {
+        self
+    }
+    fn marts(&mut self) -> &mut dyn MartRepository {
         self
     }
     fn outbox(&mut self) -> &mut dyn TupleOutbox {

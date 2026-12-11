@@ -1,20 +1,20 @@
 //! Jobs (business-spec state_machine, workspace_objects ACLs). Submitting only
-//! records a pending row (P-PLANE-01); data-plane agents claim it in phase 2.
+//! records a pending row (P-PLANE-01); a data-plane agent claims it over its
+//! outbound stream (application::scheduler).
 
 use std::sync::Arc;
 
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::{AppError, AppResult, Core, Missing};
+use super::permissions::RawChange;
+use super::{AppError, AppResult, Core, Missing, subjects};
 use crate::domain::tuple::object;
 use crate::domain::{
-    AclLevel, AuthzKind, Job, JobKind, PermissionsChange, Principal, PrivilegeAssignment,
-    RelationTuple, TupleOp,
+    AclLevel, AuthzKind, Grant, Job, JobKind, NewJob, PermissionsChange, Principal,
+    PrivilegeAssignment, RelationTuple, TupleOp,
 };
 use crate::ports::UnitOfWork;
-
-use super::permissions::RawChange;
 
 #[derive(Clone, Debug)]
 pub struct SubmitJob {
@@ -23,9 +23,41 @@ pub struct SubmitJob {
     pub payload: Value,
 }
 
+pub const DEFAULT_MAX_ATTEMPTS: i32 = 3;
+
 #[derive(Clone)]
 pub struct JobService {
     core: Arc<Core>,
+}
+
+/// Record a pending job in `uow` owned by (and running as) the caller.
+pub(super) async fn enqueue(
+    core: &Core,
+    uow: &mut dyn UnitOfWork,
+    p: &Principal,
+    new: (JobKind, Value, i32),
+) -> AppResult<Job> {
+    let (kind, payload, max_attempts) = new;
+    let job = Job::submit(
+        NewJob {
+            id: core.new_id(),
+            workspace_id: p.tenant.workspace_id,
+            kind,
+            owner: p.name.clone(),
+            payload,
+            max_attempts,
+        },
+        core.now(),
+    )?;
+    uow.jobs().insert(&job).await?;
+    uow.outbox()
+        .enqueue(&[TupleOp::Write(RelationTuple::owner(
+            &p.name,
+            AuthzKind::Job,
+            job.id,
+        ))])
+        .await?;
+    Ok(job)
 }
 
 impl JobService {
@@ -34,26 +66,11 @@ impl JobService {
     }
 
     pub async fn submit(&self, p: &Principal, req: SubmitJob) -> AppResult<Job> {
-        self.core.guard("submitJob", p)?.authenticated()?;
+        self.core.guard("submitJob", p).await?.authenticated()?;
         let kind = JobKind::parse(&req.kind)?;
-        let job = Job::submit(
-            self.core.deps.ids.new_id(),
-            p.tenant.workspace_id,
-            kind,
-            &p.name,
-            req.payload,
-            req.max_attempts.unwrap_or(3),
-            self.core.deps.clock.now(),
-        )?;
+        let attempts = req.max_attempts.unwrap_or(DEFAULT_MAX_ATTEMPTS);
         let mut uow = self.core.begin(p.tenant).await?;
-        uow.jobs().insert(&job).await?;
-        uow.outbox()
-            .enqueue(&[TupleOp::Write(RelationTuple::owner(
-                &p.name,
-                AuthzKind::Job,
-                job.id,
-            ))])
-            .await?;
+        let job = enqueue(&self.core, uow.as_mut(), p, (kind, req.payload, attempts)).await?;
         self.core.commit(uow, p.tenant).await?;
         Ok(job)
     }
@@ -67,7 +84,7 @@ impl JobService {
     }
 
     pub async fn get(&self, p: &Principal, id: &str) -> AppResult<Job> {
-        let g = self.core.guard("getJob", p)?;
+        let g = self.core.guard("getJob", p).await?;
         let mut uow = self.core.begin(p.tenant).await?;
         let job = Self::load(uow.as_mut(), id).await?;
         g.check("check job CAN_VIEW", AuthzKind::Job, job.id)
@@ -76,12 +93,12 @@ impl JobService {
     }
 
     pub async fn cancel(&self, p: &Principal, id: &str) -> AppResult<Job> {
-        let g = self.core.guard("cancelJob", p)?;
+        let g = self.core.guard("cancelJob", p).await?;
         let mut uow = self.core.begin(p.tenant).await?;
         let mut job = Self::load(uow.as_mut(), id).await?;
         g.check("check job CAN_MANAGE_RUN", AuthzKind::Job, job.id)
             .await?;
-        job.cancel(self.core.deps.clock.now())?;
+        job.cancel(self.core.now())?;
         uow.jobs().update(&job).await?;
         uow.commit().await?;
         Ok(job)
@@ -92,7 +109,7 @@ impl JobService {
         p: &Principal,
         id: &str,
     ) -> AppResult<Vec<PrivilegeAssignment>> {
-        let g = self.core.guard("getJobPermissions", p)?;
+        let g = self.core.guard("getJobPermissions", p).await?;
         let mut uow = self.core.begin(p.tenant).await?;
         let job = Self::load(uow.as_mut(), id).await?;
         g.check("check job CAN_MANAGE", AuthzKind::Job, job.id)
@@ -106,35 +123,20 @@ impl JobService {
         id: &str,
         changes: Vec<RawChange>,
     ) -> AppResult<Vec<PrivilegeAssignment>> {
-        let g = self.core.guard("updateJobPermissions", p)?;
-        let parsed: Vec<PermissionsChange<AclLevel>> = changes
-            .iter()
-            .map(|c| PermissionsChange::parse_acl(&c.principal, &c.add, &c.remove))
-            .collect::<Result<_, _>>()?;
+        let g = self.core.guard("updateJobPermissions", p).await?;
+        let mut parsed = Vec::with_capacity(changes.len());
+        for c in &changes {
+            parsed.push(PermissionsChange::parse_acl(
+                &c.principal,
+                &c.add,
+                &c.remove,
+            )?);
+        }
         let mut uow = self.core.begin(p.tenant).await?;
         let job = Self::load(uow.as_mut(), id).await?;
         g.check("check job CAN_MANAGE", AuthzKind::Job, job.id)
             .await?;
-        let mut ops = Vec::new();
-        let tuple = |who: &str, level: AclLevel| -> AppResult<RelationTuple> {
-            Ok(RelationTuple::new(
-                crate::domain::tuple::user(who),
-                level.grant_relation()?,
-                object(AuthzKind::Job, job.id),
-            ))
-        };
-        for c in &parsed {
-            for level in &c.remove {
-                if uow.jobs().acl_remove(job.id, &c.principal, *level).await? {
-                    ops.push(TupleOp::Delete(tuple(&c.principal, *level)?));
-                }
-            }
-            for level in &c.add {
-                if uow.jobs().acl_add(job.id, &c.principal, *level).await? {
-                    ops.push(TupleOp::Write(tuple(&c.principal, *level)?));
-                }
-            }
-        }
+        let ops = acl_changes(uow.as_mut(), job.id, &parsed).await?;
         uow.outbox().enqueue(&ops).await?;
         let result = acl(uow.as_mut(), &job).await?;
         self.core.commit(uow, p.tenant).await?;
@@ -142,15 +144,39 @@ impl JobService {
     }
 }
 
+/// Record ACL rows and return the tuple operations they derive.
+async fn acl_changes(
+    uow: &mut dyn UnitOfWork,
+    job: Uuid,
+    parsed: &[PermissionsChange<AclLevel>],
+) -> AppResult<Vec<TupleOp>> {
+    let on = object(AuthzKind::Job, job);
+    let mut ops = Vec::new();
+    for c in parsed {
+        let subject = subjects::subject(uow, &c.principal).await?;
+        for level in &c.remove {
+            if uow.jobs().acl_remove(job, &c.principal, *level).await? {
+                let t = RelationTuple::new(subject.clone(), level.grant_relation()?, on.clone());
+                ops.push(TupleOp::Delete(t));
+            }
+        }
+        for level in &c.add {
+            if uow.jobs().acl_add(job, &c.principal, *level).await? {
+                let t = RelationTuple::new(subject.clone(), level.grant_relation()?, on.clone());
+                ops.push(TupleOp::Write(t));
+            }
+        }
+    }
+    Ok(ops)
+}
+
 /// The job's ACL as assignments, the owner shown as IS_OWNER.
 async fn acl(uow: &mut dyn UnitOfWork, job: &Job) -> AppResult<Vec<PrivilegeAssignment>> {
     let mut rows = uow.jobs().acl(job.id).await?;
     rows.push((job.owner.clone(), AclLevel::IsOwner));
-    let grants = rows
-        .into_iter()
-        .map(|(principal, level)| crate::domain::Grant {
-            principal,
-            privilege: level.name().to_string(),
-        });
+    let grants = rows.into_iter().map(|(principal, level)| Grant {
+        principal,
+        privilege: level.name().to_string(),
+    });
     Ok(crate::domain::privilege::assignments(grants))
 }

@@ -40,18 +40,9 @@ impl fmt::Display for Name {
 }
 
 fn split<const N: usize>(raw: &str) -> Result<[Name; N], DomainError> {
-    let parts: Vec<&str> = raw.split('.').collect();
-    if parts.len() != N {
-        return Err(DomainError::InvalidName(
-            raw.to_string(),
-            "wrong number of name parts",
-        ));
-    }
-    let names: Vec<Name> = parts
-        .into_iter()
-        .map(Name::parse)
-        .collect::<Result<_, _>>()?;
-    Ok(names.try_into().expect("length checked"))
+    let wrong_count = || DomainError::InvalidName(raw.to_string(), "wrong number of name parts");
+    let names: Vec<Name> = raw.split('.').map(Name::parse).collect::<Result<_, _>>()?;
+    names.try_into().map_err(|_| wrong_count())
 }
 
 /// `catalog.schema`

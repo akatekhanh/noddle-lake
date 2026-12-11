@@ -6,13 +6,14 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Mutex;
 
-pub(crate) fn target_dir() -> PathBuf {
+/// `<target>/<profile>` of the running test binary.
+pub(crate) fn target_dir() -> Result<PathBuf> {
     // Test binaries run from <target>/<profile>/deps/<bin>.
-    let exe = std::env::current_exe().expect("current exe");
+    let exe = std::env::current_exe().context("current exe")?;
     exe.parent()
         .and_then(|p| p.parent())
         .map(PathBuf::from)
-        .expect("target/<profile>")
+        .context("test binary is not under <target>/<profile>/deps")
 }
 
 /// How to build a binary the tests spawn.
@@ -36,9 +37,10 @@ pub fn binary(package: &str, bin: &str, override_var: &str, profile: Profile) ->
     // Build each binary once per test process.
     static BUILT: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
     let mut built = BUILT.lock().unwrap_or_else(|e| e.into_inner());
-    let root = target_dir().parent().expect("target root").to_path_buf();
+    let profile_dir = target_dir()?;
+    let root = profile_dir.parent().context("target root")?.to_path_buf();
     let (path, extra): (PathBuf, &[&str]) = match profile {
-        Profile::Test => (target_dir().join(bin), &[]),
+        Profile::Test => (profile_dir.join(bin), &[]),
         Profile::Release => (root.join("release").join(bin), &["--release"]),
     };
     if built.contains(&path) {

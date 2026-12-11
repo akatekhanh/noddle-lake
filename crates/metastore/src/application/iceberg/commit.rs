@@ -12,6 +12,7 @@ use super::tables::parse_metadata;
 use super::{IcebergService, TableChange, namespace_name};
 use crate::application::{AppError, AppResult, resolve};
 use crate::domain::{AuthzKind, Principal, Table, TableState};
+use crate::ports::PointerSwap;
 
 #[derive(Clone, Debug)]
 pub struct Committed {
@@ -50,27 +51,19 @@ pub fn apply_change(t: &Table, change: &TableChange) -> AppResult<Committed> {
 }
 
 impl IcebergService {
+    /// Commit one table; `change` names the namespace and table.
     pub async fn commit_table(
         &self,
         p: &Principal,
         catalog: &str,
-        namespace: &str,
-        table: &str,
         change: TableChange,
     ) -> AppResult<Committed> {
-        let mut done = self
-            .commit_many(
-                p,
-                "icebergCommitTable",
-                catalog,
-                vec![TableChange {
-                    namespace: namespace.to_string(),
-                    table: table.to_string(),
-                    ..change
-                }],
-            )
+        let done = self
+            .commit_many(p, "icebergCommitTable", catalog, vec![change])
             .await?;
-        Ok(done.remove(0))
+        done.into_iter()
+            .next()
+            .ok_or_else(|| AppError::internal("a one-table commit returned nothing"))
     }
 
     /// All-or-nothing commit of several tables of one catalog.
@@ -95,16 +88,8 @@ impl IcebergService {
         catalog: &str,
         changes: Vec<TableChange>,
     ) -> AppResult<Vec<Committed>> {
-        let g = self.core.guard(op, p)?;
-        let mut tables = Vec::with_capacity(changes.len());
-        {
-            let mut uow = self.core.begin(p.tenant).await?;
-            for c in &changes {
-                let ns = namespace_name(&c.namespace)?;
-                let (_, _, t) = resolve::table(uow.as_mut(), catalog, &ns, &c.table, true).await?;
-                tables.push(t);
-            }
-        }
+        let g = self.core.guard(op, p).await?;
+        let tables = self.tables_of(p, catalog, &changes).await?;
         for t in &tables {
             g.check("check table MODIFY", AuthzKind::Table, t.id)
                 .await?;
@@ -120,21 +105,51 @@ impl IcebergService {
                 .await?;
             results.push(done);
         }
+        self.swap_pointers(p, &tables, &results).await?;
+        Ok(results)
+    }
+
+    /// Resolve every changed table (staged ones included).
+    async fn tables_of(
+        &self,
+        p: &Principal,
+        catalog: &str,
+        changes: &[TableChange],
+    ) -> AppResult<Vec<Table>> {
         let mut uow = self.core.begin(p.tenant).await?;
-        for (t, done) in tables.iter().zip(&results) {
-            let json = serde_json::to_value(&done.metadata).map_err(anyhow::Error::from)?;
-            if !uow
-                .tables()
-                .compare_and_swap(t.id, t.version, &done.metadata_location, &json, &p.name)
-                .await?
-            {
+        let mut tables = Vec::with_capacity(changes.len());
+        for c in changes {
+            let ns = namespace_name(&c.namespace)?;
+            let (_, _, t) = resolve::table(uow.as_mut(), catalog, &ns, &c.table, true).await?;
+            tables.push(t);
+        }
+        Ok(tables)
+    }
+
+    /// Compare-and-swap every pointer in one transaction; any lost race aborts all.
+    async fn swap_pointers(
+        &self,
+        p: &Principal,
+        tables: &[Table],
+        results: &[Committed],
+    ) -> AppResult<()> {
+        let mut uow = self.core.begin(p.tenant).await?;
+        for (t, done) in tables.iter().zip(results) {
+            let metadata = serde_json::to_value(&done.metadata).map_err(anyhow::Error::from)?;
+            let swap = PointerSwap {
+                table_id: t.id,
+                expected_version: t.version,
+                metadata_location: &done.metadata_location,
+                metadata: &metadata,
+                updated_by: &p.name,
+            };
+            if !uow.tables().compare_and_swap(&swap).await? {
                 return Err(AppError::CommitConflict(format!(
                     "table {} was changed by another commit; reload and retry",
                     t.full_name()
                 )));
             }
         }
-        self.core.commit(uow, p.tenant).await?;
-        Ok(results)
+        self.core.commit(uow, p.tenant).await
     }
 }

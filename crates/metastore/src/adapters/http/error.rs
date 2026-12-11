@@ -11,6 +11,7 @@ use crate::application::{AppError, Missing};
 
 fn status(e: &AppError) -> StatusCode {
     match e {
+        AppError::Unauthenticated(_) => StatusCode::UNAUTHORIZED,
         AppError::PermissionDenied(_) => StatusCode::FORBIDDEN,
         AppError::NotFound(..) => StatusCode::NOT_FOUND,
         AppError::AlreadyExists(_) | AppError::CommitConflict(_) => StatusCode::CONFLICT,
@@ -42,6 +43,7 @@ impl<E: Into<AppError>> From<E> for UcError {
 impl IntoResponse for UcError {
     fn into_response(self) -> Response {
         let code = match &self.0 {
+            AppError::Unauthenticated(_) => "UNAUTHENTICATED",
             AppError::PermissionDenied(_) => "PERMISSION_DENIED",
             AppError::NotFound(..) => "NOT_FOUND",
             AppError::AlreadyExists(_) | AppError::CommitConflict(_) => "ALREADY_EXISTS",
@@ -66,6 +68,7 @@ impl<E: Into<AppError>> From<E> for IcebergError {
 impl IntoResponse for IcebergError {
     fn into_response(self) -> Response {
         let kind = match &self.0 {
+            AppError::Unauthenticated(_) => "NotAuthorizedException",
             AppError::PermissionDenied(_) => "ForbiddenException",
             AppError::NotFound(Missing::Table, _) => "NoSuchTableException",
             AppError::NotFound(Missing::Schema, _) => "NoSuchNamespaceException",
@@ -90,4 +93,43 @@ pub fn unauthenticated(iceberg: bool, msg: &str) -> Response {
         json!({ "error_code": "UNAUTHENTICATED", "message": msg })
     };
     (StatusCode::UNAUTHORIZED, Json(body)).into_response()
+}
+
+/// An unexpected failure while authenticating, per surface.
+pub fn internal_response(iceberg: bool, e: AppError) -> Response {
+    if iceberg {
+        IcebergError(e).into_response()
+    } else {
+        UcError(e).into_response()
+    }
+}
+
+/// SCIM-surface error (RFC 7644 section 3.12): `{schemas, status, detail}`.
+#[derive(Debug)]
+pub struct ScimError(pub AppError);
+
+impl<E: Into<AppError>> From<E> for ScimError {
+    fn from(e: E) -> Self {
+        ScimError(e.into())
+    }
+}
+
+impl IntoResponse for ScimError {
+    fn into_response(self) -> Response {
+        let status = status(&self.0);
+        let scim_type = match &self.0 {
+            AppError::AlreadyExists(_) => Some("uniqueness"),
+            AppError::InvalidParameter(_) => Some("invalidValue"),
+            _ => None,
+        };
+        let mut body = json!({
+            "schemas": ["urn:ietf:params:scim:api:messages:2.0:Error"],
+            "status": status.as_u16().to_string(),
+            "detail": message(&self.0),
+        });
+        if let Some(t) = scim_type {
+            body["scimType"] = json!(t);
+        }
+        (status, Json(body)).into_response()
+    }
 }

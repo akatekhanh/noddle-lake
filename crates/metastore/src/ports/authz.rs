@@ -15,13 +15,21 @@ pub enum Consistency {
     HigherConsistency,
 }
 
+/// `context` holds contextual tuples sent with every check: today exactly one,
+/// `user:<caller> caller workspace:<calling workspace>` (authz/model.fga).
 #[async_trait]
 pub trait Authorizer: Send + Sync {
-    async fn check(&self, tuple: &RelationTuple, consistency: Consistency) -> AppResult<bool>;
+    async fn check(
+        &self,
+        tuple: &RelationTuple,
+        context: &[RelationTuple],
+        consistency: Consistency,
+    ) -> AppResult<bool>;
     /// Results in input order. Lists use this, never a list-objects call (R-09).
     async fn batch_check(
         &self,
         tuples: &[RelationTuple],
+        context: &[RelationTuple],
         consistency: Consistency,
     ) -> AppResult<Vec<bool>>;
     /// Whether the model defines `relation` on `object_type` (grants of a

@@ -6,10 +6,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 pub fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
-        .expect("repo root")
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    root.canonicalize().unwrap_or(root)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -66,5 +64,24 @@ impl Env {
 
     pub fn bucket(&self) -> String {
         self.or("LAKE_S3_BUCKET", "lake")
+    }
+
+    /// ClickHouse HTTP endpoint of the dev stack.
+    pub fn clickhouse_url(&self) -> String {
+        self.opt("LAKE_CLICKHOUSE_URL").unwrap_or_else(|| {
+            format!(
+                "http://127.0.0.1:{}",
+                self.or("CLICKHOUSE_HTTP_PORT", "8123")
+            )
+        })
+    }
+
+    pub fn clickhouse_user(&self) -> String {
+        self.or("LAKE_CLICKHOUSE_USER", "lake_admin")
+    }
+
+    pub fn clickhouse_password(&self) -> Result<String> {
+        self.opt("LAKE_CLICKHOUSE_PASSWORD")
+            .map_or_else(|| self.get("CLICKHOUSE_PASSWORD"), Ok)
     }
 }

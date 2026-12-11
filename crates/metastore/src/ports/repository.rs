@@ -8,7 +8,8 @@ use uuid::Uuid;
 
 use crate::application::AppResult;
 use crate::domain::{
-    AclLevel, Catalog, Grant, Job, Metastore, Schema, SecurableKind, Table, Tenant, TupleOp,
+    AclLevel, AdminLevel, BindingType, Catalog, CatalogBinding, Grant, Group, Job, Mart,
+    MembershipDiff, Metastore, Schema, SecurableKind, Table, Tenant, TupleOp, Workspace,
 };
 
 #[async_trait]
@@ -23,6 +24,9 @@ pub trait UnitOfWork: Send {
     fn tables(&mut self) -> &mut dyn TableRepository;
     fn grants(&mut self) -> &mut dyn GrantRepository;
     fn jobs(&mut self) -> &mut dyn JobRepository;
+    fn workspaces(&mut self) -> &mut dyn WorkspaceRepository;
+    fn groups(&mut self) -> &mut dyn GroupRepository;
+    fn marts(&mut self) -> &mut dyn MartRepository;
     fn outbox(&mut self) -> &mut dyn TupleOutbox;
     async fn commit(self: Box<Self>) -> AppResult<()>;
 }
@@ -51,6 +55,23 @@ pub trait CatalogRepository: Send {
     ) -> AppResult<Vec<Schema>>;
     async fn schema_by_name(&mut self, catalog: Uuid, name: &str) -> AppResult<Option<Schema>>;
     async fn insert_schema(&mut self, s: &Schema) -> AppResult<()>;
+    /// Persist a catalog's mutable fields (comment, properties, owner,
+    /// isolation mode, updated_*).
+    async fn update_catalog(&mut self, c: &Catalog) -> AppResult<()>;
+    /// Workspaces the catalog is bound to, ordered by workspace id.
+    async fn bindings(&mut self, catalog: Uuid) -> AppResult<Vec<CatalogBinding>>;
+    /// Insert or change a binding; returns the type it had before, if any.
+    async fn put_binding(
+        &mut self,
+        catalog: Uuid,
+        binding: &CatalogBinding,
+    ) -> AppResult<Option<BindingType>>;
+    /// Remove a binding; returns the type it had, if any.
+    async fn remove_binding(
+        &mut self,
+        catalog: Uuid,
+        workspace: Uuid,
+    ) -> AppResult<Option<BindingType>>;
 }
 
 #[async_trait]
@@ -72,15 +93,18 @@ pub trait TableRepository: Send {
     async fn insert_table(&mut self, t: &Table) -> AppResult<()>;
     /// Move the metadata pointer from `expected_version` to a new file and
     /// mark the table active. Returns false when another commit won.
-    async fn compare_and_swap(
-        &mut self,
-        id: Uuid,
-        expected_version: i64,
-        metadata_location: &str,
-        metadata: &Value,
-        updated_by: &str,
-    ) -> AppResult<bool>;
+    async fn compare_and_swap(&mut self, swap: &PointerSwap<'_>) -> AppResult<bool>;
     async fn delete_table(&mut self, id: Uuid) -> AppResult<()>;
+}
+
+/// One compare-and-swap of a table's metadata pointer.
+#[derive(Clone, Copy, Debug)]
+pub struct PointerSwap<'a> {
+    pub table_id: Uuid,
+    pub expected_version: i64,
+    pub metadata_location: &'a str,
+    pub metadata: &'a Value,
+    pub updated_by: &'a str,
 }
 
 /// Direct grants on securables; the source of truth for g_* tuples (P-SOT-02).
@@ -108,6 +132,61 @@ pub trait JobRepository: Send {
     async fn acl(&mut self, job: Uuid) -> AppResult<Vec<(String, AclLevel)>>;
     async fn acl_add(&mut self, job: Uuid, principal: &str, level: AclLevel) -> AppResult<bool>;
     async fn acl_remove(&mut self, job: Uuid, principal: &str, level: AclLevel) -> AppResult<bool>;
+}
+
+/// Workspaces of the account and their members (admin_scopes.workspace).
+#[async_trait]
+pub trait WorkspaceRepository: Send {
+    /// Fails with AlreadyExists on a duplicate name.
+    async fn insert(&mut self, workspace: &Workspace) -> AppResult<()>;
+    async fn by_id(&mut self, id: Uuid) -> AppResult<Option<Workspace>>;
+    async fn by_name(&mut self, name: &str) -> AppResult<Option<Workspace>>;
+    /// Workspaces ordered by name, strictly after `after`.
+    async fn list(&mut self, after: Option<&str>, limit: usize) -> AppResult<Vec<Workspace>>;
+    /// (principal, role) rows, ordered by principal.
+    async fn members(&mut self, workspace: Uuid) -> AppResult<Vec<(String, AdminLevel)>>;
+    /// Returns true when the row is new.
+    async fn add_member(
+        &mut self,
+        workspace: Uuid,
+        principal: &str,
+        role: AdminLevel,
+    ) -> AppResult<bool>;
+    /// Returns true when a row was removed.
+    async fn remove_member(
+        &mut self,
+        workspace: Uuid,
+        principal: &str,
+        role: AdminLevel,
+    ) -> AppResult<bool>;
+}
+
+/// Account-level groups, the membership source of truth (identity.membership_ssot).
+#[async_trait]
+pub trait GroupRepository: Send {
+    /// Groups ordered by display name; `name` narrows to an exact display name.
+    async fn list(&mut self, name: Option<&str>) -> AppResult<Vec<Group>>;
+    async fn get(&mut self, id: Uuid) -> AppResult<Option<Group>>;
+    /// The id of the group with this display name, if one exists.
+    async fn id_by_name(&mut self, name: &str) -> AppResult<Option<Uuid>>;
+    /// Fails with AlreadyExists on a duplicate display name.
+    async fn insert(&mut self, group: &Group) -> AppResult<()>;
+    /// Persist the display name and apply a membership difference.
+    async fn save(&mut self, group: &Group, diff: &MembershipDiff) -> AppResult<()>;
+    async fn delete(&mut self, id: Uuid) -> AppResult<()>;
+    /// Whether `principal` is a direct or nested member of group `group`.
+    async fn is_member(&mut self, principal: &str, group: Uuid) -> AppResult<bool>;
+}
+
+/// Serving marts of the calling workspace.
+#[async_trait]
+pub trait MartRepository: Send {
+    /// Fails with AlreadyExists on a duplicate name in the workspace.
+    async fn insert(&mut self, mart: &Mart) -> AppResult<()>;
+    async fn get(&mut self, id: Uuid) -> AppResult<Option<Mart>>;
+    /// Marts ordered by name, strictly after `after`.
+    async fn list(&mut self, after: Option<&str>, limit: usize) -> AppResult<Vec<Mart>>;
+    async fn update(&mut self, mart: &Mart) -> AppResult<()>;
 }
 
 /// Ordered tuple operations recorded inside the unit of work.

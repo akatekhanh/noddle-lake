@@ -61,6 +61,57 @@ const LOCK_CONFIGURATION: &str = "lock_configuration";
 pub const ENABLE_EXTERNAL_ACCESS: &str = "enable_external_access";
 pub const ALLOWED_DIRECTORIES: &str = "allowed_directories";
 
+/// A boolean setting applied before extensions load: (name, required, why).
+type EarlyFlag = (&'static str, bool, &'static str);
+
+/// Every early setting is `false`; a refused optional one is reported.
+const EARLY: &[EarlyFlag] = &[
+    (
+        "allow_persistent_secrets",
+        true,
+        "secrets never touch disk unencrypted (R-08)",
+    ),
+    ("allow_community_extensions", true, "only core extensions"),
+    (
+        "allow_unsigned_extensions",
+        false,
+        "signed extensions only (startup-only in some builds)",
+    ),
+    (
+        "autoinstall_known_extensions",
+        true,
+        "no downloads triggered by job SQL",
+    ),
+    (
+        "autoload_known_extensions",
+        true,
+        "only the extensions the worker loads",
+    ),
+];
+
+impl Setting {
+    fn early(flag: &EarlyFlag) -> Self {
+        let (name, required, why) = *flag;
+        Self {
+            name,
+            value: Value::Bool(false),
+            phase: Phase::Early,
+            required,
+            why,
+        }
+    }
+
+    fn after_attach(name: &'static str, value: Value, why: &'static str) -> Self {
+        Self {
+            name,
+            value,
+            phase: Phase::AfterAttach,
+            required: true,
+            why,
+        }
+    }
+}
+
 impl LockdownPolicy {
     /// The phase-1 policy. Order matters: `lock_configuration` is last.
     ///
@@ -69,75 +120,23 @@ impl LockdownPolicy {
     /// access off, both the Iceberg REST calls and the s3:// data files are
     /// refused unless their prefixes are in allowed_directories.
     pub fn strict(allowed: Vec<String>) -> Self {
-        let s = |name, value, phase, required, why| Setting {
-            name,
-            value,
-            phase,
-            required,
-            why,
-        };
-        use Phase::*;
-        use Value::{Bool, List};
-        Self {
-            settings: vec![
-                s(
-                    "allow_persistent_secrets",
-                    Bool(false),
-                    Early,
-                    true,
-                    "secrets never touch disk unencrypted (R-08)",
-                ),
-                s(
-                    "allow_community_extensions",
-                    Bool(false),
-                    Early,
-                    true,
-                    "only core extensions",
-                ),
-                s(
-                    "allow_unsigned_extensions",
-                    Bool(false),
-                    Early,
-                    false,
-                    "signed extensions only (startup-only in some builds)",
-                ),
-                s(
-                    "autoinstall_known_extensions",
-                    Bool(false),
-                    Early,
-                    true,
-                    "no downloads triggered by job SQL",
-                ),
-                s(
-                    "autoload_known_extensions",
-                    Bool(false),
-                    Early,
-                    true,
-                    "only the extensions the worker loads",
-                ),
-                s(
-                    ALLOWED_DIRECTORIES,
-                    List(allowed),
-                    AfterAttach,
-                    true,
-                    "the catalog endpoint and storage stay reachable (R-08)",
-                ),
-                s(
-                    ENABLE_EXTERNAL_ACCESS,
-                    Bool(false),
-                    AfterAttach,
-                    true,
-                    "no local files, no ad-hoc URLs; the attached catalog keeps working",
-                ),
-                s(
-                    LOCK_CONFIGURATION,
-                    Bool(true),
-                    AfterAttach,
-                    true,
-                    "job SQL cannot undo any of the above",
-                ),
-            ],
-        }
+        let mut settings: Vec<Setting> = EARLY.iter().map(Setting::early).collect();
+        settings.push(Setting::after_attach(
+            ALLOWED_DIRECTORIES,
+            Value::List(allowed),
+            "the catalog endpoint and storage stay reachable (R-08)",
+        ));
+        settings.push(Setting::after_attach(
+            ENABLE_EXTERNAL_ACCESS,
+            Value::Bool(false),
+            "no local files, no ad-hoc URLs; the attached catalog keeps working",
+        ));
+        settings.push(Setting::after_attach(
+            LOCK_CONFIGURATION,
+            Value::Bool(true),
+            "job SQL cannot undo any of the above",
+        ));
+        Self { settings }
     }
 
     /// The same policy without one setting (diagnostics, e.g. measuring R-08).

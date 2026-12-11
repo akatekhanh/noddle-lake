@@ -10,8 +10,11 @@ use crate::application::{AppError, AppResult};
 use crate::domain::{AclLevel, Job, JobKind, JobStatus};
 use crate::ports::JobRepository;
 
+pub(super) const JOB_COLS: &str = "id, workspace_id, kind, status, owner, run_as, payload, attempt, max_attempts, \
+     claimed_by, lease_expires_at, error, result, created_at, finished_at";
+
 #[derive(sqlx::FromRow)]
-struct JobRow {
+pub(super) struct JobRow {
     id: Uuid,
     workspace_id: Uuid,
     kind: String,
@@ -24,6 +27,7 @@ struct JobRow {
     claimed_by: Option<String>,
     lease_expires_at: Option<DateTime<Utc>>,
     error: Option<String>,
+    result: Option<Value>,
     created_at: DateTime<Utc>,
     finished_at: Option<DateTime<Utc>>,
 }
@@ -44,10 +48,31 @@ impl TryFrom<JobRow> for Job {
             claimed_by: r.claimed_by,
             lease_expires_at: r.lease_expires_at,
             error: r.error,
+            result: r.result,
             created_at: r.created_at,
             finished_at: r.finished_at,
         })
     }
+}
+
+/// Write a job's mutable state (shared by the unit of work and the queue).
+pub(super) async fn update_job(conn: &mut sqlx::PgConnection, j: &Job) -> AppResult<()> {
+    sqlx::query(
+        "UPDATE jobs SET status = $2, attempt = $3, claimed_by = $4, lease_expires_at = $5, error = $6, \
+         finished_at = $7, result = $8 WHERE id = $1",
+    )
+    .bind(j.id)
+    .bind(j.status.as_str())
+    .bind(j.attempt)
+    .bind(&j.claimed_by)
+    .bind(j.lease_expires_at)
+    .bind(&j.error)
+    .bind(j.finished_at)
+    .bind(&j.result)
+    .execute(conn)
+    .await
+    .map_err(db_err)?;
+    Ok(())
 }
 
 #[async_trait]
@@ -75,33 +100,17 @@ impl JobRepository for PgUnitOfWork {
     }
 
     async fn get(&mut self, id: Uuid) -> AppResult<Option<Job>> {
-        let row: Option<JobRow> = sqlx::query_as(
-            "SELECT id, workspace_id, kind, status, owner, run_as, payload, attempt, max_attempts, claimed_by, \
-             lease_expires_at, error, created_at, finished_at FROM jobs WHERE id = $1",
-        )
-        .bind(id)
-        .fetch_optional(&mut *self.tx)
-        .await
-        .map_err(db_err)?;
+        let sql = format!("SELECT {JOB_COLS} FROM jobs WHERE id = $1");
+        let row: Option<JobRow> = sqlx::query_as(&sql)
+            .bind(id)
+            .fetch_optional(&mut *self.tx)
+            .await
+            .map_err(db_err)?;
         row.map(Job::try_from).transpose()
     }
 
     async fn update(&mut self, j: &Job) -> AppResult<()> {
-        sqlx::query(
-            "UPDATE jobs SET status = $2, attempt = $3, claimed_by = $4, lease_expires_at = $5, error = $6, \
-             finished_at = $7 WHERE id = $1",
-        )
-        .bind(j.id)
-        .bind(j.status.as_str())
-        .bind(j.attempt)
-        .bind(&j.claimed_by)
-        .bind(j.lease_expires_at)
-        .bind(&j.error)
-        .bind(j.finished_at)
-        .execute(&mut *self.tx)
-        .await
-        .map_err(db_err)?;
-        Ok(())
+        update_job(&mut self.tx, j).await
     }
 
     async fn acl(&mut self, job: Uuid) -> AppResult<Vec<(String, AclLevel)>> {

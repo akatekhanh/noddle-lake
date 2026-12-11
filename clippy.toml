@@ -1,0 +1,7 @@
+# Readable-Rust limits; source of truth is contracts/architecture.yaml#code_structure.style.
+too-many-lines-threshold = 60
+too-many-arguments-threshold = 5
+cognitive-complexity-threshold = 15
+type-complexity-threshold = 250
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true

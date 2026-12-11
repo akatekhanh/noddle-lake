@@ -74,7 +74,7 @@ impl From<Catalog> for CatalogInfo {
             properties: c.properties,
             storage_location: c.storage_root.clone(),
             storage_root: c.storage_root,
-            isolation_mode: "OPEN",
+            isolation_mode: c.isolation_mode.as_str(),
             browse_only: false,
             created_at: ms(c.audit.created_at),
             created_by: c.audit.created_by,

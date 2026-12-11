@@ -4,14 +4,20 @@
 //! contracts/openapi.yaml#paths with the same operationId, and its x-authz
 //! equals the check table the services enforce (application::authz). The
 //! handler half (each service makes exactly those checks) is
-//! application::tests::every_operation_makes_exactly_its_declared_checks.
+//! application::tests::recording::every_operation_makes_exactly_its_declared_checks.
+//! Operations another component serves (`x-served-by`) are not the
+//! metastore's to route.
+
+#![cfg(test)]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use lake_metastore::adapters::http::ROUTES;
 use lake_metastore::application::authz::OPERATION_CHECKS;
-use lake_metastore::domain::{AclLevel, JobStatus, Privilege, SecurableKind};
+use lake_metastore::domain::{
+    AclLevel, AdminLevel, BindingType, IsolationMode, JobKind, JobStatus, Privilege, SecurableKind,
+};
 use serde_yaml::Value;
 
 fn contract(name: &str) -> Value {
@@ -40,7 +46,7 @@ fn registered_routes_are_exactly_the_live_openapi_operations() {
             let (Some(path), Some(method)) = (path.as_str(), method.as_str()) else {
                 continue;
             };
-            if method == "parameters" {
+            if method == "parameters" || op["x-served-by"].as_str().is_some() {
                 continue;
             }
             let id = op["operationId"].as_str().unwrap_or_default().to_string();
@@ -147,4 +153,88 @@ fn job_states_and_acl_levels_match_the_business_spec() {
     let levels = strings(&job["levels"]);
     let ours: Vec<String> = AclLevel::ALL.iter().map(|l| l.name().to_string()).collect();
     assert_eq!(levels, ours, "job ACL ladder");
+}
+
+#[test]
+fn admin_scopes_and_bindings_match_the_business_spec() {
+    let spec = contract("business-spec.yaml");
+    let mut scopes: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for s in spec["admin_scopes"].as_sequence().unwrap() {
+        scopes.insert(s["type"].as_str().unwrap().into(), strings(&s["levels"]));
+    }
+    let mut ours: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for l in AdminLevel::ALL {
+        ours.entry(l.scope().into())
+            .or_default()
+            .push(l.name().into());
+    }
+    assert_eq!(scopes, ours, "admin scopes and their ladders");
+    let wb = &spec["workspace_binding"];
+    let modes: Vec<String> = strings(&wb["isolation_modes"]);
+    for m in &modes {
+        IsolationMode::parse(&m.to_ascii_uppercase())
+            .unwrap_or_else(|_| panic!("isolation mode {m}"));
+    }
+    assert_eq!(modes.len(), 2);
+    for b in strings(&wb["binding_types"]) {
+        BindingType::parse(&b).unwrap_or_else(|_| panic!("binding type {b}"));
+    }
+}
+
+#[test]
+fn job_kinds_match_the_api() {
+    let api = contract("openapi.yaml");
+    let kinds = strings(&api["components"]["schemas"]["Job"]["properties"]["kind"]["enum"]);
+    let ours: Vec<String> = JobKind::ALL
+        .iter()
+        .map(|k| k.as_str().to_string())
+        .collect();
+    assert_eq!(kinds, ours);
+}
+
+/// P-AGENT-01: the control plane never dials an agent. The metastore builds
+/// only the server half of agent.proto and has no outbound gRPC transport.
+#[test]
+fn no_code_path_dials_an_agent() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    let deps = manifest
+        .split("[dependencies]")
+        .nth(1)
+        .and_then(|rest| rest.split("\n[").next())
+        .unwrap();
+    let tonic = deps.lines().find(|l| l.starts_with("tonic =")).unwrap();
+    assert!(
+        !tonic.contains("channel") && !tonic.contains("transport"),
+        "{tonic}"
+    );
+    let build = std::fs::read_to_string(root.join("build.rs")).unwrap();
+    assert!(
+        build.contains(".build_client(!server)"),
+        "the lib's proto build must not emit a client"
+    );
+    let mut stack = vec![root.join("src")];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            for needle in [
+                "Channel",
+                "Endpoint",
+                "agent_control_client",
+                "AgentControlClient",
+                "/client/",
+            ] {
+                assert!(
+                    !text.contains(needle),
+                    "{} mentions {needle}",
+                    path.display()
+                );
+            }
+        }
+    }
 }

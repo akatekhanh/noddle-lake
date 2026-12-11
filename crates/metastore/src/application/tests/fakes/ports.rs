@@ -1,0 +1,304 @@
+//! Fakes of the non-repository ports.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use chrono::{DateTime, Duration, Utc};
+use serde_json::Value;
+use uuid::Uuid;
+
+use super::Mem;
+use crate::application::{AppError, AppResult};
+use crate::domain::{DataTokenClaims, Job, JobKind, JobStatus, JobTokenClaims, RelationTuple};
+use crate::ports::*;
+
+/// One authorization call as the fake saw it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Call {
+    pub filter: bool,
+    pub object_type: String,
+    pub object: String,
+    pub relation: String,
+}
+
+/// Records every call; allows everything unless a relation is denied.
+#[derive(Default)]
+pub struct RecordingAuthorizer {
+    pub calls: Mutex<Vec<Call>>,
+    pub denied: Mutex<Vec<String>>,
+    pub consistency: Mutex<Vec<Consistency>>,
+}
+
+impl RecordingAuthorizer {
+    fn record(
+        &self,
+        t: &RelationTuple,
+        ctx: &[RelationTuple],
+        filter: bool,
+        c: Consistency,
+    ) -> bool {
+        // Every check carries the caller's workspace as a contextual tuple.
+        assert!(
+            matches!(ctx, [c] if c.relation == "caller" && c.object.starts_with("workspace:")),
+            "missing caller context on {t:?}: {ctx:?}"
+        );
+        let object_type = t.object.split(':').next().unwrap_or_default().to_string();
+        self.calls.lock().unwrap().push(Call {
+            filter,
+            object_type,
+            object: t.object.clone(),
+            relation: t.relation.clone(),
+        });
+        self.consistency.lock().unwrap().push(c);
+        !self.denied.lock().unwrap().contains(&t.relation)
+    }
+    pub fn take(&self) -> Vec<Call> {
+        std::mem::take(&mut *self.calls.lock().unwrap())
+    }
+}
+
+#[async_trait]
+impl Authorizer for RecordingAuthorizer {
+    async fn check(
+        &self,
+        t: &RelationTuple,
+        ctx: &[RelationTuple],
+        c: Consistency,
+    ) -> AppResult<bool> {
+        Ok(self.record(t, ctx, false, c))
+    }
+    async fn batch_check(
+        &self,
+        ts: &[RelationTuple],
+        ctx: &[RelationTuple],
+        c: Consistency,
+    ) -> AppResult<Vec<bool>> {
+        Ok(ts.iter().map(|t| self.record(t, ctx, true, c)).collect())
+    }
+    fn has_relation(&self, object_type: &str, relation: &str) -> bool {
+        // The fake reads the same model file the real authorizer serves.
+        let model: Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../authz/model.json"
+        )))
+        .unwrap();
+        model["type_definitions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|td| td["type"] == object_type && td["relations"].get(relation).is_some())
+    }
+}
+
+pub struct NoopRelay;
+
+#[async_trait]
+impl OutboxRelay for NoopRelay {
+    async fn flush(&self, _account: Uuid) -> AppResult<()> {
+        Ok(())
+    }
+}
+
+pub struct FakeVendor;
+
+#[async_trait]
+impl CredentialVendor for FakeVendor {
+    async fn vend(&self, r: &CredentialRequest) -> AppResult<VendedCredential> {
+        Ok(VendedCredential {
+            access_key_id: format!("AK-{:?}", r.access),
+            secret_access_key: "secret".into(),
+            session_token: "token".into(),
+            expires_at: Utc::now() + Duration::minutes(60),
+            endpoint: "http://storage.invalid".into(),
+            region: "us-east-1".into(),
+            path_style: true,
+        })
+    }
+}
+
+#[derive(Default)]
+pub struct MemFiles(pub Mutex<HashMap<String, Vec<u8>>>);
+
+#[async_trait]
+impl MetadataStore for MemFiles {
+    async fn write(&self, location: &str, body: Vec<u8>) -> AppResult<()> {
+        self.0.lock().unwrap().insert(location.to_string(), body);
+        Ok(())
+    }
+    async fn read(&self, location: &str) -> AppResult<Vec<u8>> {
+        self.0
+            .lock()
+            .unwrap()
+            .get(location)
+            .cloned()
+            .ok_or_else(|| AppError::internal("missing"))
+    }
+}
+
+pub struct FixedClock(pub Mutex<DateTime<Utc>>);
+
+impl Clock for FixedClock {
+    fn now(&self) -> DateTime<Utc> {
+        *self.0.lock().unwrap()
+    }
+}
+
+pub struct SeqIds(pub Mutex<u128>);
+
+impl IdGenerator for SeqIds {
+    fn new_id(&self) -> Uuid {
+        let mut n = self.0.lock().unwrap();
+        *n += 1;
+        Uuid::from_u128(*n)
+    }
+}
+
+/// The job queue over the shared in-memory state. Locks are a set of ids;
+/// `LockWait::Wait` on a held row is a test bug, so it fails loudly.
+pub struct MemQueue {
+    mem: Arc<Mutex<Mem>>,
+    locked: Arc<Mutex<HashSet<Uuid>>>,
+}
+
+impl MemQueue {
+    pub fn new(mem: Arc<Mutex<Mem>>) -> Self {
+        MemQueue {
+            mem,
+            locked: Arc::default(),
+        }
+    }
+}
+
+struct MemLock {
+    id: Uuid,
+    mem: Arc<Mutex<Mem>>,
+    locked: Arc<Mutex<HashSet<Uuid>>>,
+}
+
+impl Drop for MemLock {
+    fn drop(&mut self) {
+        self.locked.lock().unwrap().remove(&self.id);
+    }
+}
+
+#[async_trait]
+impl JobLock for MemLock {
+    async fn save(self: Box<Self>, job: &Job, served: Option<ServedSnapshot>) -> AppResult<()> {
+        let mut mem = self.mem.lock().unwrap();
+        if let Some(x) = mem.jobs.iter_mut().find(|x| x.id == job.id) {
+            *x = job.clone();
+        }
+        if let Some(s) = served
+            && let Some(m) = mem.marts.iter_mut().find(|m| m.id == s.mart_id)
+        {
+            m.served_snapshot_id = Some(s.snapshot_id);
+            m.refreshed_at = Some(Utc::now());
+        }
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl JobQueue for MemQueue {
+    async fn pending(&self, kinds: &[JobKind], limit: usize) -> AppResult<Vec<(Uuid, JobKind)>> {
+        let mem = self.mem.lock().unwrap();
+        Ok(mem
+            .jobs
+            .iter()
+            .filter(|j| j.status == JobStatus::Pending && kinds.contains(&j.kind))
+            .take(limit)
+            .map(|j| (j.id, j.kind))
+            .collect())
+    }
+    async fn lock(&self, id: Uuid, wait: LockWait) -> AppResult<Option<(Job, Box<dyn JobLock>)>> {
+        let Some(job) = self
+            .mem
+            .lock()
+            .unwrap()
+            .jobs
+            .iter()
+            .find(|j| j.id == id)
+            .cloned()
+        else {
+            return Ok(None);
+        };
+        if !self.locked.lock().unwrap().insert(id) {
+            assert_eq!(
+                wait,
+                LockWait::Skip,
+                "a waiting lock would deadlock the fake"
+            );
+            return Ok(None);
+        }
+        let lock = MemLock {
+            id,
+            mem: self.mem.clone(),
+            locked: self.locked.clone(),
+        };
+        Ok(Some((job, Box::new(lock))))
+    }
+    async fn renew(&self, agent: &str, ids: &[Uuid], until: DateTime<Utc>) -> AppResult<Vec<Uuid>> {
+        let mut mem = self.mem.lock().unwrap();
+        let mut out = Vec::new();
+        for j in mem.jobs.iter_mut().filter(|j| ids.contains(&j.id)) {
+            if j.status == JobStatus::Running && j.claimed_by.as_deref() == Some(agent) {
+                j.lease_expires_at = Some(until);
+                out.push(j.id);
+            }
+        }
+        Ok(out)
+    }
+    async fn statuses(&self, ids: &[Uuid]) -> AppResult<Vec<(Uuid, JobStatus)>> {
+        let mem = self.mem.lock().unwrap();
+        Ok(mem
+            .jobs
+            .iter()
+            .filter(|j| ids.contains(&j.id))
+            .map(|j| (j.id, j.status))
+            .collect())
+    }
+    async fn expired(&self, now: DateTime<Utc>) -> AppResult<Vec<Uuid>> {
+        let mem = self.mem.lock().unwrap();
+        Ok(mem
+            .jobs
+            .iter()
+            .filter(|j| {
+                j.status == JobStatus::Running && j.lease_expires_at.is_some_and(|t| t < now)
+            })
+            .map(|j| j.id)
+            .collect())
+    }
+}
+
+/// Unsigned tokens: base64url(JSON) with a fixed tag.
+pub struct FakeTokens;
+
+fn encode<C: serde::Serialize>(c: &C) -> String {
+    format!(
+        "{}.fake",
+        URL_SAFE_NO_PAD.encode(serde_json::to_vec(c).unwrap())
+    )
+}
+
+impl TokenSigner for FakeTokens {
+    fn sign_job(&self, claims: &JobTokenClaims) -> AppResult<String> {
+        Ok(encode(claims))
+    }
+    fn verify_job(&self, token: &str, now: DateTime<Utc>) -> AppResult<JobTokenClaims> {
+        let body = token
+            .strip_suffix(".fake")
+            .ok_or_else(|| AppError::Unauthenticated("bad".into()))?;
+        let claims: JobTokenClaims =
+            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(body).unwrap()).unwrap();
+        if claims.exp <= now.timestamp() {
+            return Err(AppError::Unauthenticated("expired".into()));
+        }
+        Ok(claims)
+    }
+    fn sign_data(&self, claims: &DataTokenClaims) -> AppResult<String> {
+        Ok(encode(claims))
+    }
+}

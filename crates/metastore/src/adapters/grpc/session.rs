@@ -1,0 +1,281 @@
+//! One agent's stream: Hello first, then claims, heartbeats and results in,
+//! offers, claim results, lease renewals and cancellations out. Ending the
+//! stream releases nothing: leases expire on their own (agent.proto).
+
+use std::collections::HashSet;
+use std::time::Duration;
+
+use tokio::sync::mpsc;
+use tonic::{Status, Streaming};
+use uuid::Uuid;
+
+use super::proto::agent_message::Body as In;
+use super::proto::control_message::Body as Out;
+use super::proto::{
+    self, AgentMessage, CancelJob, ClaimJob, ClaimResult, CompleteJob, ControlMessage, FailJob,
+    Heartbeat, Hello, JobOffer, LeaseRenewed, Welcome,
+};
+use crate::application::AppResult;
+use crate::application::scheduler::{Claim, JobSpec, SchedulerService, parse_ids};
+use crate::domain::JobKind;
+
+type Outbound = mpsc::Sender<Result<ControlMessage, Status>>;
+
+pub(super) struct Session {
+    agent: String,
+    scheduler: SchedulerService,
+    out: Outbound,
+    tick: Duration,
+    kinds: Vec<JobKind>,
+    free_slots: usize,
+    /// Jobs this stream was granted and has not finished.
+    held: HashSet<Uuid>,
+}
+
+fn message(body: Out) -> ControlMessage {
+    ControlMessage { body: Some(body) }
+}
+
+fn to_proto(spec: JobSpec) -> proto::JobSpec {
+    proto::JobSpec {
+        kind: spec.kind.as_str().to_string(),
+        run_as: spec.run_as,
+        workspace_id: spec.workspace_id.to_string(),
+        catalog: spec.catalog,
+        sql: spec.sql,
+        serve_copy: spec.serve_copy.map(|c| proto::ServeCopy {
+            mart_id: c.mart_id,
+            source_table: c.source_table,
+            snapshot_id: c.snapshot_id,
+            target_table: c.target_table,
+        }),
+        catalog_token: spec.catalog_token,
+    }
+}
+
+/// Kinds an agent with these Hello capabilities can run (agent.proto names
+/// engines, e.g. "duckdb", or job kinds). None listed means every agent kind.
+fn kinds_for(capabilities: &[String]) -> Vec<JobKind> {
+    if capabilities.is_empty() {
+        return JobKind::AGENT_KINDS.to_vec();
+    }
+    let has = |names: &[&str]| capabilities.iter().any(|c| names.contains(&c.as_str()));
+    let mut kinds = Vec::new();
+    if has(&["duckdb", "sql"]) {
+        kinds.push(JobKind::Sql);
+    }
+    if has(&["serve_copy"]) {
+        kinds.push(JobKind::ServeCopy);
+    }
+    kinds
+}
+
+fn claim_result(job_id: String, claim: Claim) -> ClaimResult {
+    ClaimResult {
+        job_id,
+        granted: claim.granted,
+        attempt: u32::try_from(claim.attempt).unwrap_or(0),
+        lease_expires_at_unix_ms: claim.lease_expires_at.map_or(0, |t| t.timestamp_millis()),
+        spec: claim.spec.map(to_proto),
+    }
+}
+
+impl Session {
+    pub(super) fn new(
+        agent: String,
+        scheduler: SchedulerService,
+        out: Outbound,
+        tick: Duration,
+    ) -> Self {
+        Session {
+            agent,
+            scheduler,
+            out,
+            tick,
+            kinds: vec![],
+            free_slots: 0,
+            held: HashSet::new(),
+        }
+    }
+
+    pub(super) async fn run(mut self, mut inbound: Streaming<AgentMessage>) {
+        if let Err(status) = self.handshake(&mut inbound).await {
+            let _ = self.out.send(Err(status)).await;
+            return;
+        }
+        let mut ticker = tokio::time::interval(self.tick);
+        while self.step(&mut inbound, &mut ticker).await {}
+        tracing::info!(agent = %self.agent, held = self.held.len(), "agent stream ended");
+    }
+
+    /// Handle one inbound message or one tick; false once the stream is over.
+    async fn step(
+        &mut self,
+        inbound: &mut Streaming<AgentMessage>,
+        ticker: &mut tokio::time::Interval,
+    ) -> bool {
+        tokio::select! {
+            next = inbound.message() => {
+                let Ok(Some(msg)) = next else { return false };
+                self.on_message(msg).await;
+            }
+            _ = ticker.tick() => self.on_tick().await,
+        }
+        !self.out.is_closed()
+    }
+
+    /// The first message must be Hello; the answer is Welcome.
+    async fn handshake(&mut self, inbound: &mut Streaming<AgentMessage>) -> Result<(), Status> {
+        let first = inbound.message().await?;
+        let Some(AgentMessage {
+            body: Some(In::Hello(hello)),
+        }) = first
+        else {
+            return Err(Status::invalid_argument("the first message must be Hello"));
+        };
+        self.on_hello(hello);
+        let w = self.scheduler.welcome(&self.agent);
+        tracing::info!(agent = %self.agent, kinds = ?self.kinds, "agent connected");
+        self.send(Out::Welcome(Welcome {
+            agent_id: w.agent_id,
+            heartbeat_seconds: w.heartbeat_secs,
+            lease_seconds: w.lease_secs,
+        }))
+        .await;
+        Ok(())
+    }
+
+    fn on_hello(&mut self, hello: Hello) {
+        self.kinds = kinds_for(&hello.capabilities);
+        self.free_slots = usize::try_from(hello.free_slots).unwrap_or(0);
+    }
+
+    async fn send(&self, body: Out) {
+        // A closed channel means the stream is gone; the loop notices.
+        let _ = self.out.send(Ok(message(body))).await;
+    }
+
+    fn log(&self, what: &str, result: AppResult<()>) {
+        if let Err(e) = result {
+            tracing::warn!(agent = %self.agent, error = %e, "{what} failed");
+        }
+    }
+
+    async fn on_message(&mut self, msg: AgentMessage) {
+        let result = match msg.body {
+            Some(In::Heartbeat(h)) => self.on_heartbeat(h).await,
+            Some(In::Claim(c)) => self.on_claim(c).await,
+            Some(In::Complete(c)) => self.on_complete(c).await,
+            Some(In::Fail(f)) => self.on_fail(f).await,
+            Some(In::Progress(p)) => {
+                tracing::debug!(agent = %self.agent, job = %p.job_id, fraction = p.fraction, "progress");
+                Ok(())
+            }
+            Some(In::Hello(h)) => {
+                self.on_hello(h);
+                Ok(())
+            }
+            None => Ok(()),
+        };
+        self.log("agent message", result);
+    }
+
+    async fn on_heartbeat(&mut self, h: Heartbeat) -> AppResult<()> {
+        self.free_slots = usize::try_from(h.free_slots).unwrap_or(0);
+        let running = parse_ids(&h.running_job_ids);
+        let (renewed, until) = self.scheduler.heartbeat(&self.agent, &running).await?;
+        self.send(Out::LeaseRenewed(LeaseRenewed {
+            job_ids: renewed.iter().map(Uuid::to_string).collect(),
+            lease_expires_at_unix_ms: until.timestamp_millis(),
+        }))
+        .await;
+        Ok(())
+    }
+
+    async fn on_claim(&mut self, c: ClaimJob) -> AppResult<()> {
+        let claim = self.scheduler.claim(&self.agent, &c.job_id).await?;
+        if claim.granted
+            && let Ok(id) = Uuid::parse_str(&c.job_id)
+        {
+            self.held.insert(id);
+            self.free_slots = self.free_slots.saturating_sub(1);
+        }
+        self.send(Out::ClaimResult(claim_result(c.job_id, claim)))
+            .await;
+        Ok(())
+    }
+
+    fn release(&mut self, job_id: &str) {
+        if let Ok(id) = Uuid::parse_str(job_id) {
+            self.held.remove(&id);
+        }
+    }
+
+    async fn on_complete(&mut self, c: CompleteJob) -> AppResult<()> {
+        self.release(&c.job_id);
+        let done = self
+            .scheduler
+            .complete(&self.agent, &c.job_id, &c.result_json)
+            .await?;
+        if !done {
+            tracing::info!(agent = %self.agent, job = %c.job_id, "stale completion ignored");
+        }
+        Ok(())
+    }
+
+    async fn on_fail(&mut self, f: FailJob) -> AppResult<()> {
+        self.release(&f.job_id);
+        let done = self
+            .scheduler
+            .fail(&self.agent, &f.job_id, &f.error, f.retryable)
+            .await?;
+        if !done {
+            tracing::info!(agent = %self.agent, job = %f.job_id, "stale failure ignored");
+        }
+        Ok(())
+    }
+
+    /// Push cancellations of held jobs, then offers for free slots.
+    async fn on_tick(&mut self) {
+        let result = self.push_cancellations().await;
+        self.log("cancellation scan", result);
+        let result = self.push_offers().await;
+        self.log("offers", result);
+    }
+
+    async fn push_cancellations(&mut self) -> AppResult<()> {
+        let held: Vec<Uuid> = self.held.iter().copied().collect();
+        for id in self.scheduler.cancelled(&held).await? {
+            self.held.remove(&id);
+            self.send(Out::Cancel(CancelJob {
+                job_id: id.to_string(),
+            }))
+            .await;
+        }
+        Ok(())
+    }
+
+    async fn push_offers(&mut self) -> AppResult<()> {
+        for (id, kind) in self.scheduler.offers(&self.kinds, self.free_slots).await? {
+            let offer = JobOffer {
+                job_id: id.to_string(),
+                kind: kind.as_str().to_string(),
+            };
+            self.send(Out::Offer(offer)).await;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capabilities_map_to_agent_kinds() {
+        assert_eq!(kinds_for(&[]), JobKind::AGENT_KINDS.to_vec());
+        assert_eq!(kinds_for(&["duckdb".into()]), vec![JobKind::Sql]);
+        assert_eq!(kinds_for(&["serve_copy".into()]), vec![JobKind::ServeCopy]);
+        assert!(kinds_for(&["spark".into()]).is_empty());
+    }
+}

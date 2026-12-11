@@ -10,7 +10,7 @@ use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 
-use super::sigv4::{SigningKey, sign, uri_encode};
+use super::sigv4::{SignedRequest, SigningKey, sign, uri_encode};
 use crate::application::AppResult;
 use crate::config::{S3Config, StsConfig};
 use crate::ports::{CredentialRequest, CredentialVendor, VendedCredential};
@@ -29,16 +29,18 @@ impl StsVendor {
         Ok(StsVendor { http, sts, s3 })
     }
 
-    async fn assume_role(&self, session: &str, policy: &str) -> Result<VendedCredential> {
+    /// POST a signed AssumeRole form; returns the response XML.
+    async fn post_assume_role(&self, session: &str, policy: &str) -> Result<String> {
         let url = reqwest::Url::parse(&format!("{}/", self.sts.endpoint.trim_end_matches('/')))
             .context("STS endpoint")?;
+        let duration = self.sts.duration_secs.to_string();
         let form = [
             ("Action", "AssumeRole"),
             ("Version", "2011-06-15"),
             ("RoleArn", self.sts.role_arn.as_str()),
             ("RoleSessionName", session),
             ("Policy", policy),
-            ("DurationSeconds", &self.sts.duration_secs.to_string()),
+            ("DurationSeconds", duration.as_str()),
         ]
         .iter()
         .map(|(k, v)| format!("{k}={}", uri_encode(v, false)))
@@ -52,14 +54,13 @@ impl StsVendor {
             region: &self.s3.region,
             service: "sts",
         };
-        let headers = sign(
-            "POST",
-            &url,
-            &[("content-type", content_type)],
-            form.as_bytes(),
-            &key,
-            Utc::now(),
-        );
+        let signed = SignedRequest {
+            method: "POST",
+            url: &url,
+            extra: &[("content-type", content_type)],
+            payload: form.as_bytes(),
+        };
+        let headers = sign(&signed, &key, Utc::now());
         let mut req = self
             .http
             .post(url)
@@ -77,20 +78,24 @@ impl StsVendor {
                 tag(&body, "Message").unwrap_or(&body)
             );
         }
+        Ok(body)
+    }
+
+    async fn assume_role(&self, session: &str, policy: &str) -> Result<VendedCredential> {
+        let body = self.post_assume_role(session, policy).await?;
         let expires_at: DateTime<Utc> = tag(&body, "Expiration")
             .context("AssumeRole response has no Expiration")?
             .parse()
             .context("Expiration")?;
+        let field = |name: &str| {
+            tag(&body, name)
+                .with_context(|| name.to_string())
+                .map(String::from)
+        };
         Ok(VendedCredential {
-            access_key_id: tag(&body, "AccessKeyId")
-                .context("AccessKeyId")?
-                .to_string(),
-            secret_access_key: tag(&body, "SecretAccessKey")
-                .context("SecretAccessKey")?
-                .to_string(),
-            session_token: tag(&body, "SessionToken")
-                .context("SessionToken")?
-                .to_string(),
+            access_key_id: field("AccessKeyId")?,
+            secret_access_key: field("SecretAccessKey")?,
+            session_token: field("SessionToken")?,
             expires_at,
             endpoint: self.s3.endpoint.clone(),
             region: self.s3.region.clone(),

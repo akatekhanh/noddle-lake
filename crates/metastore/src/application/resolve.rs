@@ -1,6 +1,6 @@
 //! Name resolution shared by the services (404 when a level is missing).
 
-use crate::domain::{Catalog, Metastore, Name, Schema, Table};
+use crate::domain::{Catalog, Metastore, Name, Schema, Table, TableFullName};
 use crate::ports::UnitOfWork;
 
 use super::{AppError, AppResult, Missing};
@@ -56,4 +56,20 @@ pub async fn table(
             )
         })?;
     Ok((c, s, t))
+}
+
+/// A table by its parsed three-level name.
+pub async fn table_by_name(
+    uow: &mut dyn UnitOfWork,
+    name: &TableFullName,
+    include_staged: bool,
+) -> AppResult<(Catalog, Schema, Table)> {
+    table(
+        uow,
+        name.catalog.as_str(),
+        name.schema.as_str(),
+        name.table.as_str(),
+        include_staged,
+    )
+    .await
 }

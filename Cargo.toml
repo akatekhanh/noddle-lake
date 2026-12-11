@@ -21,6 +21,17 @@ uuid = { version = "1", features = ["v4", "v5", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+too_many_lines = "warn"
+cognitive_complexity = "warn"
+dbg_macro = "warn"
+todo = "warn"
+
 [profile.dev.package."*"]
 opt-level = 1
 

@@ -10,14 +10,16 @@ points at it and never restates it.
 
 ## Status
 
-Phase 1 shipped (2026-12-11): Rust metastore (UC subset + Iceberg REST +
-OpenFGA + STS credential vending), DuckDB worker, end-to-end exit tests.
-Phase 2 is `architecture.yaml#rollout.phase_2`. Open ADRs keep their
-`default_if_unresolved`.
+Phases 1 and 2 shipped (2026-12-11): Rust metastore (UC subset + Iceberg
+REST + OpenFGA + STS vending, workspaces, bindings, SCIM groups, scheduler and
+agent stream), DuckDB worker, data-plane agent, ClickHouse serve-copy, query
+gateway, end-to-end tests. Phase 3 is `architecture.yaml#rollout.phase_3`.
+Open ADRs keep their `default_if_unresolved`.
 
 - **Run locally:** `cp .env.example .env`, then
   `docker compose -f dev/compose.yaml --env-file .env up -d`, then
-  `dev/bootstrap.sh --write` (bucket, STS identities, LAKE_* lines into .env).
+  `dev/bootstrap.sh --write` (bucket, STS identities, LAKE_* lines into .env)
+  and `dev/pki.sh` (dev CA for the agent stream; per-process TLS lines).
   Metastore: `set -a; . ./.env; set +a; cargo run -p lake-metastore`.
 - **Gate before commit:**
   - `uv run --with pytest --with pyyaml --with jsonschema pytest tests/test_spec.py -q`
@@ -134,4 +136,5 @@ This repository is **public**.
 
 All bound to 127.0.0.1 (values in `.env.example`): Postgres 5442, OpenFGA
 8090 (HTTP) / 8091 (gRPC), RustFS 9100 (S3 + STS) / 9101 (console),
-ClickHouse 8123, metastore 8480 (tests start their own on a free port).
+ClickHouse 8123, metastore 8480, agent stream 8490 (gRPC + mTLS), query
+gateway 8485. The e2e harness starts its own copies on 8481, 8491 and 8486.

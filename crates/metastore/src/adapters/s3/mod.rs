@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use chrono::Utc;
 
-use super::sigv4::{SigningKey, sign, uri_encode};
+use super::sigv4::{SignedRequest, SigningKey, sign, uri_encode};
 use crate::application::{AppError, AppResult};
 use crate::domain::securable::split_s3_url;
 use crate::ports::MetadataStore;
@@ -62,7 +62,13 @@ impl S3Client {
             region: &self.region,
             service: "s3",
         };
-        let headers = sign(method.as_str(), &url, &[], &body, &signing, Utc::now());
+        let signed = SignedRequest {
+            method: method.as_str(),
+            url: &url,
+            extra: &[],
+            payload: &body,
+        };
+        let headers = sign(&signed, &signing, Utc::now());
         let mut req = self.http.request(method, url).body(body);
         for (k, v) in headers {
             req = req.header(k, v);

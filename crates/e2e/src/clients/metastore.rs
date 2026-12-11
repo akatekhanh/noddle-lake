@@ -47,7 +47,7 @@ impl Api {
         ))
     }
 
-    async fn expect_ok(&self, method: &str, path: &str, body: Value) -> Result<Value> {
+    pub async fn expect_ok(&self, method: &str, path: &str, body: Value) -> Result<Value> {
         let (s, v) = self.call(method, path, Some(body), &[]).await?;
         if !(200..300).contains(&s) {
             bail!("{method} {path}: HTTP {s} {v}");
@@ -129,5 +129,79 @@ impl Api {
             &[("X-Iceberg-Access-Delegation", "vended-credentials")],
         )
         .await
+    }
+
+    /// submitJob for a `sql` job: the agent runs `sql` in `catalog` as the caller.
+    pub async fn submit_sql_job(
+        &self,
+        catalog: &str,
+        sql: &str,
+        max_attempts: u32,
+    ) -> Result<Value> {
+        let body = json!({
+            "kind": "sql",
+            "max_attempts": max_attempts,
+            "payload": { "catalog": catalog, "sql": sql },
+        });
+        self.expect_ok("POST", "/1.0/lake/jobs", body).await
+    }
+
+    pub async fn get_job(&self, id: &str) -> Result<Value> {
+        let (s, v) = self
+            .call("GET", &format!("/1.0/lake/jobs/{id}"), None, &[])
+            .await?;
+        if s != 200 {
+            bail!("getJob {id}: HTTP {s} {v}");
+        }
+        Ok(v)
+    }
+
+    /// Polls getJob until `done` holds for it or `timeout` passes.
+    pub async fn wait_job(
+        &self,
+        id: &str,
+        timeout: std::time::Duration,
+        done: impl Fn(&Value) -> bool,
+    ) -> Result<Value> {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            let job = self.get_job(id).await?;
+            if done(&job) {
+                return Ok(job);
+            }
+            if std::time::Instant::now() > deadline {
+                bail!("job {id} did not get there in {timeout:?}: {job}");
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+    }
+
+    /// Waits for a terminal status.
+    pub async fn wait_job_done(&self, id: &str, timeout: std::time::Duration) -> Result<Value> {
+        self.wait_job(id, timeout, |j| {
+            matches!(
+                j["status"].as_str(),
+                Some("succeeded" | "failed" | "cancelled")
+            )
+        })
+        .await
+    }
+
+    /// createMart (202): records the mart and queues its first serve copy.
+    pub async fn create_mart(&self, name: &str, source_table: &str) -> Result<Value> {
+        let body = json!({ "name": name, "source_table": source_table });
+        self.expect_ok("POST", "/1.0/lake/serving/marts", body)
+            .await
+    }
+
+    pub async fn refresh_mart(&self, id: &str) -> Result<Value> {
+        let path = format!("/1.0/lake/serving/marts/{id}/refresh");
+        self.expect_ok("POST", &path, json!({})).await
+    }
+
+    /// createDataToken: {token, expires_at, gateway_url}.
+    pub async fn data_token(&self) -> Result<Value> {
+        self.expect_ok("POST", "/1.0/lake/data-tokens", json!({}))
+            .await
     }
 }

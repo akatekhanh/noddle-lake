@@ -118,8 +118,9 @@ principles:
   - id: P-LAYER-01
     rule: >-
       Every Rust service crate is ports and adapters, laid out as
-      code_structure says. Domain and application code never import an
-      adapter or a framework crate.
+      code_structure says, and written to code_structure.style (readable
+      Rust). Domain and application code never import an adapter or a
+      framework crate.
     status: accepted
     enforced_by: tests/test_spec.py::test_crates_follow_the_layer_rule
   - id: P-UI-01
@@ -343,6 +344,24 @@ code_structure:
   forbidden_in_pure_layers: ["crate::adapters", "sqlx", "axum", "openfga", "aws_sdk", "aws_config", "reqwest", "duckdb"]
   patterns: [Repository, Unit of Work, Adapter, Strategy, Builder]
   testing: Application services are unit-tested with in-memory port fakes; integration tests run against the dev stack.
+  style:
+    # Readable Rust (P-LAYER-01). `limits` are enforced by clippy through
+    # clippy.toml and [workspace.lints] in Cargo.toml; the guard keeps them in sync.
+    limits:
+      too-many-lines-threshold: 60
+      too-many-arguments-threshold: 5
+      cognitive-complexity-threshold: 15
+      type-complexity-threshold: 250
+    lints:
+      rust: { unsafe_code: forbid }
+      clippy: { unwrap_used: warn, expect_used: warn, too_many_lines: warn, cognitive_complexity: warn, dbg_macro: warn, todo: warn }
+    rules:
+      - Plain over clever - concrete types and functions first; traits and generics only at ports; no macros beyond derive.
+      - One function does one thing; return early with ? or let-else instead of nesting.
+      - Names spell out the domain (table_location, not tl); no abbreviations beyond id, url, sql.
+      - Each layer has its own error enum (thiserror) with a message a reader understands; no unwrap or expect outside tests and startup.
+      - Comments say why, not what; every pub item in ports and application has a one-line doc comment.
+      - Prefer a for loop over an iterator chain longer than three steps.
 
 ui:
   # P-UI-01. Light theme from the Noddle brand (noddle_artifact/branding/noddle);
@@ -516,7 +535,15 @@ risks:
     detail: >-
       ClickHouse lake features are Beta or behind flags; JWT auth is
       Cloud-only; row policies fail open by default.
-    fix: Pin 26.8 LTS, never write to the lake from ClickHouse, enforce in the query gateway, throw_on_unmatched_row_policies=1.
+    fix: >-
+      Pin 26.8 LTS, never write to the lake from ClickHouse, enforce in the
+      query gateway. The setting throw_on_unmatched_row_policies named here
+      earlier does not exist in 26.8 (checked against system.settings on
+      2026-12-11). So row filters never rely on ClickHouse row policies: each
+      workspace's read-only user can SELECT only its own database, the
+      gateway checks table SELECT, and row filters and masks (phase 3) are
+      query rewrites in the gateway (P-AUTHZ-01). Before phase 3, verify the
+      server config access_control_improvements.users_without_row_policies_can_read_rows.
 
 decisions:
   - id: ADR-001
@@ -940,7 +967,7 @@ rollout:
       - The agent connects only outward (agent.proto over mTLS with a dev CA); a test proves the control plane has no route or client that dials an agent.
       - A submitted SQL job goes pending -> running -> succeeded through the agent, runs as its run-as principal, and its status is visible through getJob.
       - Killing an agent mid-job returns the job to pending after the lease; a second agent finishes it (AC-JOB-03).
-      - A mart copy is pinned to a snapshot id; the query gateway runs as a per-workspace read-only ClickHouse user with throw_on_unmatched_row_policies=1, and the browser never receives a ClickHouse credential.
+      - A mart copy is pinned to a snapshot id; the query gateway runs as a per-workspace read-only ClickHouse user limited to that workspace's database, and the browser never receives a ClickHouse credential (R-10).
       - The x-planned-operations phase-2 block is implemented and moved into paths; operations with x-served-by are checked against that component's routes.
       - Only the catalog owner can grant EXTERNAL USE SCHEMA (business-spec granted_by).
     defaults_used:

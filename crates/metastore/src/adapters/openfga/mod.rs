@@ -40,6 +40,12 @@ fn key(t: &RelationTuple) -> TupleKey<'_> {
     }
 }
 
+/// `{"tuple_keys": [...]}` of the contextual tuples sent with a check.
+fn contextual(context: &[RelationTuple]) -> Value {
+    let keys: Vec<_> = context.iter().map(key).collect();
+    json!({ "tuple_keys": keys })
+}
+
 fn consistency(c: Consistency) -> &'static str {
     match c {
         Consistency::MinimizeLatency => "MINIMIZE_LATENCY",
@@ -83,6 +89,16 @@ impl OpenFga {
     }
 
     async fn bootstrap(http: &reqwest::Client, base: &str) -> Result<(String, String)> {
+        let store_id = match Self::find_store(http, base).await? {
+            Some(id) => id,
+            None => Self::create_store(http, base).await?,
+        };
+        let model_id = Self::ensure_model(http, base, &store_id).await?;
+        Ok((store_id, model_id))
+    }
+
+    /// The oldest store named STORE_NAME, if any.
+    async fn find_store(http: &reqwest::Client, base: &str) -> Result<Option<String>> {
         let stores: Value = http
             .get(format!("{base}/stores"))
             .query(&[("name", STORE_NAME), ("page_size", "100")])
@@ -105,20 +121,23 @@ impl OpenFga {
             })
             .collect();
         found.sort();
-        let store_id = match found.first() {
-            Some((_, id)) => id.clone(),
-            None => {
-                let created: Value = http
-                    .post(format!("{base}/stores"))
-                    .json(&json!({ "name": STORE_NAME }))
-                    .send()
-                    .await?
-                    .error_for_status()?
-                    .json()
-                    .await?;
-                created["id"].as_str().context("store id")?.to_string()
-            }
-        };
+        Ok(found.into_iter().next().map(|(_, id)| id))
+    }
+
+    async fn create_store(http: &reqwest::Client, base: &str) -> Result<String> {
+        let created: Value = http
+            .post(format!("{base}/stores"))
+            .json(&json!({ "name": STORE_NAME }))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        Ok(created["id"].as_str().context("store id")?.to_string())
+    }
+
+    /// Reuse the latest model when it equals authz/model.json, else write ours.
+    async fn ensure_model(http: &reqwest::Client, base: &str, store_id: &str) -> Result<String> {
         let ours: Value = serde_json::from_str(MODEL_JSON).context("authz/model.json")?;
         let latest: Value = http
             .get(format!("{base}/stores/{store_id}/authorization-models"))
@@ -132,10 +151,7 @@ impl OpenFga {
             && normalise(&model["type_definitions"]) == normalise(&ours["type_definitions"])
             && model["schema_version"] == ours["schema_version"]
         {
-            return Ok((
-                store_id,
-                model["id"].as_str().context("model id")?.to_string(),
-            ));
+            return Ok(model["id"].as_str().context("model id")?.to_string());
         }
         let written: Value = http
             .post(format!("{base}/stores/{store_id}/authorization-models"))
@@ -145,11 +161,10 @@ impl OpenFga {
             .error_for_status()?
             .json()
             .await?;
-        let model_id = written["authorization_model_id"]
+        Ok(written["authorization_model_id"]
             .as_str()
             .context("model id")?
-            .to_string();
-        Ok((store_id, model_id))
+            .to_string())
     }
 
     pub fn store_id(&self) -> &str {
@@ -160,9 +175,15 @@ impl OpenFga {
         &self.model_id
     }
 
-    async fn check_one(&self, t: &RelationTuple, c: Consistency) -> Result<bool> {
+    async fn check_one(
+        &self,
+        t: &RelationTuple,
+        context: &[RelationTuple],
+        c: Consistency,
+    ) -> Result<bool> {
         let body = json!({
             "tuple_key": key(t),
+            "contextual_tuples": contextual(context),
             "authorization_model_id": self.model_id,
             "consistency": consistency(c),
         });
@@ -180,13 +201,24 @@ impl OpenFga {
         Ok(v["allowed"].as_bool().unwrap_or(false))
     }
 
-    async fn check_many(&self, keys: &[RelationTuple], c: Consistency) -> Result<Vec<bool>> {
+    async fn check_many(
+        &self,
+        keys: &[RelationTuple],
+        context: &[RelationTuple],
+        c: Consistency,
+    ) -> Result<Vec<bool>> {
         let mut out = Vec::with_capacity(keys.len());
         for chunk in keys.chunks(BATCH_LIMIT) {
             let checks: Vec<Value> = chunk
                 .iter()
                 .enumerate()
-                .map(|(i, k)| json!({ "tuple_key": key(k), "correlation_id": i.to_string() }))
+                .map(|(i, k)| {
+                    json!({
+                        "tuple_key": key(k),
+                        "contextual_tuples": contextual(context),
+                        "correlation_id": i.to_string(),
+                    })
+                })
                 .collect();
             let body = json!({
                 "checks": checks,
@@ -262,16 +294,22 @@ impl OpenFga {
 
 #[async_trait]
 impl Authorizer for OpenFga {
-    async fn check(&self, tuple: &RelationTuple, consistency: Consistency) -> AppResult<bool> {
-        Ok(self.check_one(tuple, consistency).await?)
+    async fn check(
+        &self,
+        tuple: &RelationTuple,
+        context: &[RelationTuple],
+        consistency: Consistency,
+    ) -> AppResult<bool> {
+        Ok(self.check_one(tuple, context, consistency).await?)
     }
 
     async fn batch_check(
         &self,
         tuples: &[RelationTuple],
+        context: &[RelationTuple],
         consistency: Consistency,
     ) -> AppResult<Vec<bool>> {
-        Ok(self.check_many(tuples, consistency).await?)
+        Ok(self.check_many(tuples, context, consistency).await?)
     }
 
     fn has_relation(&self, object_type: &str, relation: &str) -> bool {

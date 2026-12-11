@@ -284,3 +284,23 @@ def test_docs_reference_pages_are_generated(architecture):
     tracked = subprocess.run(["git", "ls-files", site["generated_dir"]], cwd=REPO,
                              capture_output=True, text=True, check=True).stdout.strip()
     assert not tracked, f"generated reference pages are committed: {tracked.splitlines()[:3]}"
+
+
+def test_rust_style_limits_match_the_contract(architecture):
+    """P-LAYER-01 (style): clippy.toml and [workspace.lints] carry exactly the contract's limits,
+    and every crate opts into the workspace lints, so `clippy -D warnings` enforces them."""
+    style = architecture["code_structure"]["style"]
+    if not (REPO / "Cargo.toml").exists():
+        return
+    clippy = (REPO / "clippy.toml").read_text(encoding="utf-8")
+    for key, value in style["limits"].items():
+        assert re.search(rf"^{re.escape(key)}\s*=\s*{value}\s*$", clippy, re.M), f"clippy.toml: {key} != {value}"
+    cargo = (REPO / "Cargo.toml").read_text(encoding="utf-8")
+    for table, lints in style["lints"].items():
+        section = re.search(rf"^\[workspace\.lints\.{table}\]\n(.*?)(?=^\[|\Z)", cargo, re.M | re.S)
+        assert section, f"Cargo.toml: no [workspace.lints.{table}]"
+        for lint, level in lints.items():
+            assert re.search(rf'^{lint}\s*=\s*"{level}"', section.group(1), re.M), f"Cargo.toml: {table}::{lint} != {level}"
+    for manifest in sorted((REPO / "crates").glob("*/Cargo.toml")):
+        assert re.search(r"^\[lints\]\nworkspace = true", manifest.read_text(encoding="utf-8"), re.M), \
+            f"{manifest.relative_to(REPO)} does not opt into [workspace.lints]"

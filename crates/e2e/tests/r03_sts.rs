@@ -3,8 +3,59 @@
 //! denied on a sibling prefix; credentials live at most one hour.
 //! Needs the dev stack and `dev/bootstrap.sh --write`.
 
+use anyhow::Result;
 use lake_e2e::clients::s3::{Client, prefix_policy};
 use lake_e2e::harness::{Storage, unique};
+
+/// Own prefix: write, read back, list.
+async fn own_prefix_works(scoped: &Client, bucket: &str, prefix: &str) -> Result<()> {
+    let key = format!("{prefix}/x.parquet");
+    let put = scoped.put_object(bucket, &key, b"hello").await?;
+    assert!(put.ok(), "put in own prefix: {} {}", put.status, put.text());
+    let get = scoped.get_object(bucket, &key).await?;
+    assert!(get.ok(), "get in own prefix: {} {}", get.status, get.text());
+    assert_eq!(get.body, b"hello");
+    let list = scoped.list_objects(bucket, &format!("{prefix}/")).await?;
+    assert!(
+        list.ok(),
+        "list own prefix: {} {}",
+        list.status,
+        list.text()
+    );
+    assert_eq!(Client::keys(&list), vec![key]);
+    Ok(())
+}
+
+/// Sibling prefix: every operation is AccessDenied.
+async fn sibling_prefix_is_denied(scoped: &Client, bucket: &str, sibling: &str) -> Result<()> {
+    let seed = format!("{sibling}/seed");
+    let attempts = [
+        ("get sibling", scoped.get_object(bucket, &seed).await?),
+        (
+            "put sibling",
+            scoped
+                .put_object(bucket, &format!("{sibling}/evil"), b"x")
+                .await?,
+        ),
+        ("delete sibling", scoped.delete_object(bucket, &seed).await?),
+        (
+            "list sibling",
+            scoped.list_objects(bucket, &format!("{sibling}/")).await?,
+        ),
+        ("list bucket root", scoped.list_objects(bucket, "").await?),
+    ];
+    for (what, r) in attempts {
+        assert_eq!(
+            r.status,
+            403,
+            "{what}: expected 403, got {} {}",
+            r.status,
+            r.text()
+        );
+        assert!(r.text().contains("AccessDenied"), "{what}: {}", r.text());
+    }
+    Ok(())
+}
 
 #[tokio::test]
 async fn r03_sts_prefix_session_policy_denies_sibling_prefix() {
@@ -12,9 +63,10 @@ async fn r03_sts_prefix_session_policy_denies_sibling_prefix() {
     let bucket = &st.bucket;
     let run = unique("r03");
     let (a, b) = (format!("e2e/{run}/a"), format!("e2e/{run}/b"));
+    let seed = format!("{b}/seed");
     assert!(
         st.root
-            .put_object(bucket, &format!("{b}/seed"), b"sibling")
+            .put_object(bucket, &seed, b"sibling")
             .await
             .unwrap()
             .ok()
@@ -26,79 +78,12 @@ async fn r03_sts_prefix_session_policy_denies_sibling_prefix() {
         .await
         .unwrap();
     let scoped = st.as_creds(tmp.creds);
+    own_prefix_works(&scoped, bucket, &a).await.unwrap();
+    sibling_prefix_is_denied(&scoped, bucket, &b).await.unwrap();
+    let kept = st.root.get_object(bucket, &seed).await.unwrap();
+    assert_eq!(kept.body, b"sibling");
 
-    // Own prefix: write, read back, list.
-    let put = scoped
-        .put_object(bucket, &format!("{a}/x.parquet"), b"hello")
-        .await
-        .unwrap();
-    assert!(put.ok(), "put in own prefix: {} {}", put.status, put.text());
-    let get = scoped
-        .get_object(bucket, &format!("{a}/x.parquet"))
-        .await
-        .unwrap();
-    assert!(get.ok(), "get in own prefix: {} {}", get.status, get.text());
-    assert_eq!(get.body, b"hello");
-    let list = scoped.list_objects(bucket, &format!("{a}/")).await.unwrap();
-    assert!(
-        list.ok(),
-        "list own prefix: {} {}",
-        list.status,
-        list.text()
-    );
-    assert_eq!(Client::keys(&list), vec![format!("{a}/x.parquet")]);
-
-    // Sibling prefix: every operation is AccessDenied.
-    for (what, r) in [
-        (
-            "get sibling",
-            scoped
-                .get_object(bucket, &format!("{b}/seed"))
-                .await
-                .unwrap(),
-        ),
-        (
-            "put sibling",
-            scoped
-                .put_object(bucket, &format!("{b}/evil"), b"x")
-                .await
-                .unwrap(),
-        ),
-        (
-            "delete sibling",
-            scoped
-                .delete_object(bucket, &format!("{b}/seed"))
-                .await
-                .unwrap(),
-        ),
-        (
-            "list sibling",
-            scoped.list_objects(bucket, &format!("{b}/")).await.unwrap(),
-        ),
-        (
-            "list bucket root",
-            scoped.list_objects(bucket, "").await.unwrap(),
-        ),
-    ] {
-        assert_eq!(
-            r.status,
-            403,
-            "{what}: expected 403, got {} {}",
-            r.status,
-            r.text()
-        );
-        assert!(r.text().contains("AccessDenied"), "{what}: {}", r.text());
-    }
-    assert_eq!(
-        st.root
-            .get_object(bucket, &format!("{b}/seed"))
-            .await
-            .unwrap()
-            .body,
-        b"sibling"
-    );
-
-    for k in [format!("{a}/x.parquet"), format!("{b}/seed")] {
+    for k in [format!("{a}/x.parquet"), seed] {
         st.root.delete_object(bucket, &k).await.unwrap();
     }
 }

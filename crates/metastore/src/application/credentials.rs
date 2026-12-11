@@ -48,7 +48,10 @@ impl CredentialService {
         table_id: &str,
         operation: TableOperation,
     ) -> AppResult<TableCredential> {
-        let g = self.core.guard("generateTemporaryTableCredentials", p)?;
+        let g = self
+            .core
+            .guard("generateTemporaryTableCredentials", p)
+            .await?;
         let id = Uuid::parse_str(table_id)
             .map_err(|_| AppError::invalid("INVALID_PARAMETER_VALUE: table_id must be a UUID"))?;
         let mut uow = self.core.begin(p.tenant).await?;

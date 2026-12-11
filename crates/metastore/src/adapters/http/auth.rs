@@ -1,21 +1,41 @@
-//! Authentication at the edge (ADR-016 default: static development tokens).
+//! Authentication at the edge. Tokens identify a principal and its calling
+//! workspace; they never carry authorization (P-AUTHZ-03).
 //!
-//! `Authorization: Bearer dev:<name>`    an external caller (identity.rules)
-//! `Authorization: Bearer devjob:<name>` a platform job worker acting for <name> (internal)
+//! ADR-016 default, static development tokens (loopback listener only):
+//!   `dev:<name>`                    an external engine, default workspace
+//!   `dev:<name>@<workspace-name>`   an external engine in that workspace
+//!   `devjob:<name>[@<workspace>]`   a platform worker acting for <name> (internal)
+//! Signed tokens:
+//!   `job:<token>`                   a worker running a claimed job, acting for
+//!                                   its run-as principal in the job's workspace
+//!                                   (internal; HMAC, see adapters::tokens)
 //!
 //! The tenant is resolved here, once, from the token - never from forwarded
-//! headers (P-TENANT-01).
+//! headers (P-TENANT-01). A token without a workspace acts in the account's
+//! default workspace, which every principal is a member of.
 
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 use axum::response::Response;
 
 use super::AppState;
-use super::error::unauthenticated;
+use super::error::{internal_response, unauthenticated};
+use crate::application::AppError;
 use crate::domain::{Name, Principal, Tenant};
 
-/// Parse a bearer token into a principal (dev tokens only).
-pub fn principal_from_token(header: Option<&str>) -> Result<Principal, &'static str> {
+/// A bearer token, parsed but not yet resolved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Token {
+    Dev {
+        name: String,
+        workspace: Option<String>,
+        external: bool,
+    },
+    Job(String),
+}
+
+/// Parse an Authorization header value.
+pub fn parse_token(header: Option<&str>) -> Result<Token, &'static str> {
     let token = header
         .and_then(|h| {
             h.strip_prefix("Bearer ")
@@ -23,29 +43,86 @@ pub fn principal_from_token(header: Option<&str>) -> Result<Principal, &'static 
         })
         .ok_or("missing bearer token")?
         .trim();
-    let (external, name) = if let Some(n) = token.strip_prefix("dev:") {
-        (true, n)
-    } else if let Some(n) = token.strip_prefix("devjob:") {
-        (false, n)
+    if let Some(signed) = token.strip_prefix("job:") {
+        return Ok(Token::Job(signed.to_string()));
+    }
+    let (external, rest) = if let Some(r) = token.strip_prefix("dev:") {
+        (true, r)
+    } else if let Some(r) = token.strip_prefix("devjob:") {
+        (false, r)
     } else {
         return Err("unrecognised token");
     };
+    let (name, workspace) = match rest.split_once('@') {
+        Some((n, w)) => (n, Some(w)),
+        None => (rest, None),
+    };
     let name = Name::parse(name).map_err(|_| "invalid principal name in token")?;
-    Ok(Principal::new(name.as_str(), Tenant::dev(), external))
+    let workspace = workspace
+        .map(|w| Name::parse(w).map(|w| w.to_string()))
+        .transpose()
+        .map_err(|_| "invalid workspace name in token")?;
+    Ok(Token::Dev {
+        name: name.to_string(),
+        workspace,
+        external,
+    })
 }
 
-fn extract(parts: &Parts, state: &AppState) -> Result<Principal, &'static str> {
-    if !state.dev_auth {
-        return Err("no authentication method is configured");
+/// Resolve a token to a principal and its tenant.
+async fn resolve(state: &AppState, token: Token) -> Result<Principal, AppError> {
+    let account = Tenant::dev().account_id;
+    match token {
+        Token::Job(signed) => {
+            let now = chrono::Utc::now();
+            let c = state.tokens.verify_job(&signed, now)?;
+            let tenant = Tenant {
+                account_id: c.acc,
+                workspace_id: c.ws,
+            };
+            Ok(Principal::new(c.sub, tenant, false))
+        }
+        Token::Dev { .. } if !state.dev_auth => Err(AppError::Unauthenticated(
+            "development tokens are disabled".into(),
+        )),
+        Token::Dev {
+            name,
+            workspace,
+            external,
+        } => {
+            let workspace_id = match workspace {
+                None => Tenant::dev().workspace_id,
+                Some(w) => state
+                    .services
+                    .workspaces
+                    .id_by_name(account, &w)
+                    .await?
+                    .ok_or_else(|| {
+                        AppError::Unauthenticated(format!("unknown workspace {w:?} in token"))
+                    })?,
+            };
+            let tenant = Tenant {
+                account_id: account,
+                workspace_id,
+            };
+            Ok(Principal::new(name, tenant, external))
+        }
     }
+}
+
+async fn extract(parts: &Parts, state: &AppState, iceberg: bool) -> Result<Principal, Response> {
     let header = parts
         .headers
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok());
-    principal_from_token(header)
+    let token = parse_token(header).map_err(|m| unauthenticated(iceberg, m))?;
+    resolve(state, token).await.map_err(|e| match e {
+        AppError::Unauthenticated(m) => unauthenticated(iceberg, &m),
+        other => internal_response(iceberg, other),
+    })
 }
 
-/// The caller on the UC and lake surfaces.
+/// The caller on the UC, lake and SCIM surfaces.
 pub struct Caller(pub Principal);
 
 impl FromRequestParts<AppState> for Caller {
@@ -55,9 +132,7 @@ impl FromRequestParts<AppState> for Caller {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
-        extract(parts, state)
-            .map(Caller)
-            .map_err(|m| unauthenticated(false, m))
+        extract(parts, state, false).await.map(Caller)
     }
 }
 
@@ -71,9 +146,7 @@ impl FromRequestParts<AppState> for IcebergCaller {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
-        extract(parts, state)
-            .map(IcebergCaller)
-            .map_err(|m| unauthenticated(true, m))
+        extract(parts, state, true).await.map(IcebergCaller)
     }
 }
 
@@ -83,13 +156,26 @@ mod tests {
 
     #[test]
     fn dev_tokens() {
-        let p = principal_from_token(Some("Bearer dev:alice")).unwrap();
-        assert!(p.external);
-        assert_eq!(p.name, "alice");
-        let p = principal_from_token(Some("Bearer devjob:alice")).unwrap();
-        assert!(!p.external);
-        assert!(principal_from_token(Some("Bearer alice")).is_err());
-        assert!(principal_from_token(None).is_err());
-        assert!(principal_from_token(Some("Bearer dev:")).is_err());
+        let dev = |name: &str, workspace: Option<&str>, external| Token::Dev {
+            name: name.into(),
+            workspace: workspace.map(String::from),
+            external,
+        };
+        assert_eq!(
+            parse_token(Some("Bearer dev:alice")),
+            Ok(dev("alice", None, true))
+        );
+        assert_eq!(
+            parse_token(Some("Bearer devjob:alice@sales")),
+            Ok(dev("alice", Some("sales"), false))
+        );
+        assert_eq!(
+            parse_token(Some("Bearer job:abc.def")),
+            Ok(Token::Job("abc.def".into()))
+        );
+        assert!(parse_token(Some("Bearer alice")).is_err());
+        assert!(parse_token(None).is_err());
+        assert!(parse_token(Some("Bearer dev:")).is_err());
+        assert!(parse_token(Some("Bearer dev:alice@")).is_err());
     }
 }

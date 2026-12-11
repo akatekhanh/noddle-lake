@@ -7,8 +7,8 @@ use super::paging::PageCursor;
 use super::{AppError, AppResult, Core, Missing, resolve};
 use crate::domain::securable::Audit;
 use crate::domain::{
-    AuthzKind, Catalog, Metastore, Name, Principal, RelationTuple, Schema, Table, TableFullName,
-    TupleOp,
+    AuthzKind, Catalog, IsolationMode, Metastore, Name, Principal, RelationTuple, Schema, Table,
+    TableFullName, TupleOp,
 };
 
 pub const MAX_CATALOGS: usize = 1000;
@@ -37,6 +37,16 @@ pub struct PageRequest {
     pub page_token: Option<String>,
 }
 
+/// One page of tables of a schema, as listTables and icebergListTables ask for it.
+#[derive(Clone, Debug)]
+pub(super) struct TablesPage<'a> {
+    pub op: &'static str,
+    pub catalog: &'a str,
+    pub schema: &'a str,
+    pub page: PageRequest,
+    pub server_max: usize,
+}
+
 #[derive(Clone)]
 pub struct CatalogService {
     core: Arc<Core>,
@@ -48,7 +58,10 @@ impl CatalogService {
     }
 
     pub async fn metastore_summary(&self, p: &Principal) -> AppResult<Metastore> {
-        self.core.guard("getMetastoreSummary", p)?.authenticated()?;
+        self.core
+            .guard("getMetastoreSummary", p)
+            .await?
+            .authenticated()?;
         let mut uow = self.core.begin(p.tenant).await?;
         resolve::metastore(uow.as_mut()).await
     }
@@ -58,7 +71,7 @@ impl CatalogService {
         p: &Principal,
         page: PageRequest,
     ) -> AppResult<(Vec<Catalog>, Option<String>)> {
-        let g = self.core.guard("listCatalogs", p)?;
+        let g = self.core.guard("listCatalogs", p).await?;
         let mut uow = self.core.begin(p.tenant).await?;
         let ms = resolve::metastore(uow.as_mut()).await?;
         let mut cur = PageCursor::new(
@@ -79,7 +92,7 @@ impl CatalogService {
     }
 
     pub async fn create_catalog(&self, p: &Principal, req: CreateCatalog) -> AppResult<Catalog> {
-        let g = self.core.guard("createCatalog", p)?;
+        let g = self.core.guard("createCatalog", p).await?;
         let name = Name::parse(&req.name)?;
         if req.storage_root.is_some() {
             return Err(AppError::invalid(
@@ -102,6 +115,7 @@ impl CatalogService {
             comment: req.comment,
             properties: req.properties,
             storage_root: self.core.layout.catalog_root(id),
+            isolation_mode: IsolationMode::Open,
             audit: Audit::new(&p.name, self.core.deps.clock.now()),
         };
         uow.catalogs().insert_catalog(&catalog).await?;
@@ -122,7 +136,7 @@ impl CatalogService {
 
     /// business-spec errors: a catalog the caller may not even browse is NOT_FOUND.
     pub async fn get_catalog(&self, p: &Principal, name: &str) -> AppResult<Catalog> {
-        let g = self.core.guard("getCatalog", p)?;
+        let g = self.core.guard("getCatalog", p).await?;
         let mut uow = self.core.begin(p.tenant).await?;
         let c = resolve::catalog(uow.as_mut(), name).await?;
         if !g
@@ -152,7 +166,7 @@ impl CatalogService {
         catalog_name: &str,
         page: PageRequest,
     ) -> AppResult<(Vec<Schema>, Option<String>)> {
-        let g = self.core.guard(op, p)?;
+        let g = self.core.guard(op, p).await?;
         let mut uow = self.core.begin(p.tenant).await?;
         let c = resolve::catalog(uow.as_mut(), catalog_name).await?;
         g.check("check catalog USE CATALOG", AuthzKind::Catalog, c.id)
@@ -185,7 +199,7 @@ impl CatalogService {
         op: &'static str,
         req: CreateSchema,
     ) -> AppResult<Schema> {
-        let g = self.core.guard(op, p)?;
+        let g = self.core.guard(op, p).await?;
         let name = Name::parse(&req.name)?;
         let mut uow = self.core.begin(p.tenant).await?;
         let c = resolve::catalog(uow.as_mut(), &req.catalog_name).await?;
@@ -224,23 +238,32 @@ impl CatalogService {
         schema_name: &str,
         page: PageRequest,
     ) -> AppResult<(Vec<Table>, Option<String>)> {
-        self.tables_page(p, "listTables", catalog_name, schema_name, page, MAX_TABLES)
-            .await
+        let req = TablesPage {
+            op: "listTables",
+            catalog: catalog_name,
+            schema: schema_name,
+            page,
+            server_max: MAX_TABLES,
+        };
+        self.tables_page(p, req).await
     }
 
     /// Shared by listTables and icebergListTables (same declared checks).
     pub(super) async fn tables_page(
         &self,
         p: &Principal,
-        op: &'static str,
-        catalog_name: &str,
-        schema_name: &str,
-        page: PageRequest,
-        server_max: usize,
+        req: TablesPage<'_>,
     ) -> AppResult<(Vec<Table>, Option<String>)> {
-        let g = self.core.guard(op, p)?;
+        let TablesPage {
+            op,
+            catalog,
+            schema,
+            page,
+            server_max,
+        } = req;
+        let g = self.core.guard(op, p).await?;
         let mut uow = self.core.begin(p.tenant).await?;
-        let (_, s) = resolve::schema(uow.as_mut(), catalog_name, schema_name).await?;
+        let (_, s) = resolve::schema(uow.as_mut(), catalog, schema).await?;
         g.check("check schema USE SCHEMA", AuthzKind::Schema, s.id)
             .await?;
         let mut cur = PageCursor::new(
@@ -261,7 +284,7 @@ impl CatalogService {
     }
 
     pub async fn get_table(&self, p: &Principal, full_name: &str) -> AppResult<Table> {
-        let g = self.core.guard("getTable", p)?;
+        let g = self.core.guard("getTable", p).await?;
         let n = TableFullName::parse(full_name)?;
         let mut uow = self.core.begin(p.tenant).await?;
         let (_, _, t) = resolve::table(

@@ -11,6 +11,7 @@ use super::dto::{
     GenerateTemporaryTableCredential, PermissionsList, PermissionsQuery, UpdatePermissions,
 };
 use crate::application::credentials::TableOperation;
+use crate::application::permissions::SecurableRef;
 
 pub async fn get_permissions(
     State(s): State<AppState>,
@@ -21,7 +22,14 @@ pub async fn get_permissions(
     let list = s
         .services
         .permissions
-        .get(&p, &securable_type, &full_name, q.principal.as_deref())
+        .get(
+            &p,
+            SecurableRef {
+                securable_type: &securable_type,
+                full_name: &full_name,
+            },
+            q.principal.as_deref(),
+        )
         .await?;
     Ok(Json(list.into()))
 }
@@ -35,7 +43,14 @@ pub async fn update_permissions(
     let list = s
         .services
         .permissions
-        .update(&p, &securable_type, &full_name, b.into_changes())
+        .update(
+            &p,
+            SecurableRef {
+                securable_type: &securable_type,
+                full_name: &full_name,
+            },
+            b.into_changes(),
+        )
         .await?;
     Ok(Json(list.into()))
 }
