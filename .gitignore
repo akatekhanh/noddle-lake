@@ -1,0 +1,28 @@
+# OS / editors
+.DS_Store
+.idea/
+.vscode/
+
+# Secrets and private local notes
+.env
+.env.*
+!.env.example
+.local/
+
+# Rust
+target/
+
+# Web
+node_modules/
+dist/
+.next/
+out/
+coverage/
+
+# Python tooling scripts
+.venv/
+__pycache__/
+
+# Claude Code local state
+.claude/settings.local.json
+.claude/worktrees/

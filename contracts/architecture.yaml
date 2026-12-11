@@ -1,0 +1,86 @@
+# Architecture contract — machine-checked once code exists.
+#
+# Read this before any cross-layer change. There is no code yet, so nothing
+# enforces it today; P-META-01 requires the first code PR to add the guard test.
+#
+# Status values: proposed | accepted | superseded | rejected
+
+version: 1
+updated: 2026-12-11
+
+# component -> what it owns. Filled in as components are created.
+ownership: {}
+
+principles:
+  - id: P-META-01
+    rule: >-
+      Every accepted principle is enforced by an automated test once the code
+      it governs exists. A principle with no guard says `enforced_by: none`
+      and is listed under `blockers` until one is added.
+    status: accepted
+    enforced_by: none
+
+  - id: P-SECRET-01
+    rule: >-
+      No credentials, real hostnames or customer data in the repository.
+      Configuration comes from the environment; `.env.example` holds
+      placeholders only.
+    status: accepted
+    enforced_by: none
+
+  - id: P-PLANE-01
+    rule: >-
+      The control plane (API) never runs long work inline. It records a job,
+      returns 202 Accepted, and the data plane (worker) claims and executes
+      the job, writing progress the UI can follow live.
+    status: proposed
+    enforced_by: none
+
+  - id: P-TENANT-01
+    rule: >-
+      Every data-plane read and write is scoped by workspace, and isolation is
+      enforced in the metadata store itself, not only in request handlers.
+    status: proposed
+    enforced_by: none
+
+  - id: P-SOT-01
+    rule: >-
+      One source of truth per concept (jobs, schedules, catalog assets). No
+      feature keeps a private copy or a second arming path.
+    status: proposed
+    enforced_by: none
+
+# Known current breaches of the principles above, with the plan to fix each.
+violations: []
+
+# Things that stop a principle from being enforced or a decision from closing.
+blockers:
+  - id: B-001
+    text: No code yet, so no principle has a guard test (P-META-01).
+
+adrs:
+  - id: ADR-001
+    title: Backend language is Rust
+    status: accepted
+    date: 2026-12-11
+    decided_by: user
+
+# Choices to settle, each as an ADR, before the code that depends on them.
+open_decisions:
+  - id: OD-01
+    topic: Web UI framework
+    options: [Next.js, React SPA (Vite)]
+  - id: OD-02
+    topic: Lakehouse storage and table format
+  - id: OD-03
+    topic: Query / compute engine
+  - id: OD-04
+    topic: Metadata store and job queue
+  - id: OD-05
+    topic: API style and schema contract (e.g. REST + OpenAPI)
+  - id: OD-06
+    topic: Authentication and authorization model
+  - id: OD-07
+    topic: Deployment target and packaging
+  - id: OD-08
+    topic: License
