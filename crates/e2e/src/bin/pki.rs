@@ -6,10 +6,15 @@
 //!                                (SAN localhost, 127.0.0.1)
 //!   agent-N.pem / agent-N-key.pem  one client certificate per agent;
 //!                                the CN is the agent id
+//!   grant-signing-key.pem        hybrid: the control plane's Ed25519 key
+//!                                for storage grants (PKCS#8)
+//!   grant-public-key.pem         hybrid: its public half (SPKI), which the
+//!                                agents verify grants with
 //!
 //! Idempotent: a complete set that is valid for more than two more days is
 //! kept as is; anything else regenerates the whole set (the CA key is never
-//! reused across sets). Prints the LAKE_AGENT_TLS_* lines per process.
+//! reused across sets). Prints the LAKE_AGENT_TLS_* lines per process and the
+//! LAKE_GRANT_SIGNING_KEY (metastore) / LAKE_GRANT_PUBLIC_KEY (agent) lines.
 //!
 //!   dev/pki.sh                 # agents agent-1, agent-2
 //!   dev/pki.sh --agents 3      # agent-1 .. agent-3
@@ -19,7 +24,7 @@ use anyhow::{Context, Result, bail};
 use lake_e2e::harness::env::repo_root;
 use rcgen::{
     BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
-    KeyUsagePurpose, SanType,
+    KeyUsagePurpose, PKCS_ED25519, SanType,
 };
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
@@ -30,6 +35,8 @@ const LEAF_DAYS: i64 = 30;
 const CA_DAYS: i64 = 90;
 const RENEW_BEFORE_DAYS: i64 = 2;
 const ISSUED_FILE: &str = "issued-until";
+const GRANT_SIGNING_KEY: &str = "grant-signing-key.pem";
+const GRANT_PUBLIC_KEY: &str = "grant-public-key.pem";
 
 struct Options {
     agents: u32,
@@ -73,9 +80,16 @@ fn parse_options() -> Result<Options> {
 }
 
 fn file_names(agents: u32) -> Vec<String> {
-    let mut names: Vec<String> = ["ca.pem", "ca-key.pem", "server.pem", "server-key.pem"]
-        .map(String::from)
-        .to_vec();
+    let mut names: Vec<String> = [
+        "ca.pem",
+        "ca-key.pem",
+        "server.pem",
+        "server-key.pem",
+        GRANT_SIGNING_KEY,
+        GRANT_PUBLIC_KEY,
+    ]
+    .map(String::from)
+    .to_vec();
     for n in 1..=agents {
         names.push(format!("agent-{n}.pem"));
         names.push(format!("agent-{n}-key.pem"));
@@ -116,8 +130,18 @@ fn issue_all(dir: &Path, agents: u32) -> Result<()> {
         let params = leaf_params(&id, now, ExtendedKeyUsagePurpose::ClientAuth)?;
         issue_leaf(dir, &id, params, &issuer)?;
     }
+    issue_grant_keys(dir)?;
     let until = now + Duration::days(LEAF_DAYS);
     std::fs::write(dir.join(ISSUED_FILE), until.unix_timestamp().to_string())?;
+    Ok(())
+}
+
+/// Hybrid (R-07): the control plane signs storage grants with the private
+/// key; agents verify them with the public key from their own configuration.
+fn issue_grant_keys(dir: &Path) -> Result<()> {
+    let key = KeyPair::generate_for(&PKCS_ED25519)?;
+    write_private(&dir.join(GRANT_SIGNING_KEY), &key.serialize_pem())?;
+    std::fs::write(dir.join(GRANT_PUBLIC_KEY), key.public_key_pem())?;
     Ok(())
 }
 
@@ -209,6 +233,10 @@ fn print_env(dir: &Path, agents: u32) {
     println!("LAKE_AGENT_SERVER_TLS_CA={}", path("ca.pem"));
     println!("LAKE_AGENT_SERVER_TLS_CERT={}", path("server.pem"));
     println!("LAKE_AGENT_SERVER_TLS_KEY={}", path("server-key.pem"));
+    println!("# lake-metastore, LAKE_DEPLOYMENT_MODE=hybrid only (signs storage grants)");
+    println!("LAKE_GRANT_SIGNING_KEY={}", path(GRANT_SIGNING_KEY));
+    println!("# lake-agent, LAKE_DEPLOYMENT_MODE=hybrid only (verifies storage grants)");
+    println!("LAKE_GRANT_PUBLIC_KEY={}", path(GRANT_PUBLIC_KEY));
     for n in 1..=agents {
         println!("# lake-agent agent-{n} (client certificate; CN = agent id)");
         println!("LAKE_AGENT_TLS_CA={}", path("ca.pem"));

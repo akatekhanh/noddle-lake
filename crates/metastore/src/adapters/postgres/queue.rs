@@ -12,7 +12,7 @@ use super::db_err;
 use super::jobs::{JOB_COLS, JobRow, update_job};
 use crate::application::AppResult;
 use crate::domain::{Job, JobKind, JobStatus};
-use crate::ports::{JobLock, JobQueue, LockWait, ServedSnapshot};
+use crate::ports::{Completion, JobLock, JobQueue, LockWait};
 
 pub struct PgJobQueue {
     pool: PgPool,
@@ -113,19 +113,47 @@ impl JobQueue for PgJobQueue {
 
 #[async_trait]
 impl JobLock for PgJobLock {
-    async fn save(mut self: Box<Self>, job: &Job, served: Option<ServedSnapshot>) -> AppResult<()> {
+    async fn save(mut self: Box<Self>, job: &Job, effect: Option<Completion>) -> AppResult<()> {
         update_job(&mut self.tx, job).await?;
-        if let Some(s) = served {
-            sqlx::query(
-                "UPDATE marts SET served_snapshot_id = $2, refreshed_at = now() \
-                 WHERE id = $1 AND (served_snapshot_id IS DISTINCT FROM $2)",
-            )
-            .bind(s.mart_id)
-            .bind(s.snapshot_id)
-            .execute(&mut *self.tx)
-            .await
-            .map_err(db_err)?;
+        if let Some(effect) = effect {
+            apply(&mut self.tx, effect).await?;
         }
         self.tx.commit().await.map_err(db_err)
     }
+}
+
+/// The row a completed job changes; the guards keep a late, older result
+/// from overwriting a newer one.
+async fn apply(tx: &mut Transaction<'static, Postgres>, effect: Completion) -> AppResult<()> {
+    let query = match effect {
+        Completion::Served(s) => sqlx::query(
+            "UPDATE marts SET served_snapshot_id = $2, refreshed_at = now() \
+             WHERE id = $1 AND (served_snapshot_id IS DISTINCT FROM $2)",
+        )
+        .bind(s.mart_id)
+        .bind(s.snapshot_id),
+        Completion::Synced {
+            synced_table_id,
+            snapshot_id,
+        } => sqlx::query(
+            "UPDATE synced_tables SET synced_snapshot_id = $2, synced_at = now() WHERE id = $1",
+        )
+        .bind(synced_table_id)
+        .bind(snapshot_id),
+        Completion::Provisioned { instance_id } => {
+            sqlx::query("UPDATE database_instances SET state = 'AVAILABLE' WHERE id = $1")
+                .bind(instance_id)
+        }
+        Completion::FeedApplied {
+            change_feed_id,
+            lsn,
+        } => sqlx::query(
+            "UPDATE change_feeds SET applied_lsn = $2 WHERE id = $1 \
+             AND (applied_lsn IS NULL OR applied_lsn::pg_lsn <= $2::pg_lsn)",
+        )
+        .bind(change_feed_id)
+        .bind(lsn),
+    };
+    query.execute(&mut **tx).await.map_err(db_err)?;
+    Ok(())
 }

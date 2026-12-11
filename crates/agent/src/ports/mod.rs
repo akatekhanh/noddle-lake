@@ -12,13 +12,16 @@ pub type CancelSignal = tokio::sync::watch::Receiver<bool>;
 #[derive(Clone, Debug)]
 pub struct SqlRun {
     pub catalog: String,
-    pub sql: String,
+    pub statements: Vec<String>,
+    /// One transaction around every statement: one Iceberg commit.
+    pub transaction: bool,
     pub token: CatalogToken,
     /// Spill and scratch space for this job only.
     pub work_dir: PathBuf,
 }
 
-/// A snapshot-pinned export of one lake table to a local Parquet file.
+/// A snapshot-pinned export of one lake table to a local file: Parquet, or
+/// CSV (no header, NULL as `\N`) when `path` ends in `.csv`.
 #[derive(Clone, Debug)]
 pub struct ExportRun {
     pub catalog: String,
@@ -27,7 +30,24 @@ pub struct ExportRun {
     pub snapshot_id: i64,
     pub token: CatalogToken,
     pub work_dir: PathBuf,
-    pub parquet_path: PathBuf,
+    pub path: PathBuf,
+}
+
+/// Read a lake table's columns and `noddle.*` table properties.
+#[derive(Clone, Debug)]
+pub struct DescribeRun {
+    pub catalog: String,
+    /// Statements from `domain::feed::describe_statements`.
+    pub statements: Vec<String>,
+    pub token: CatalogToken,
+    pub work_dir: PathBuf,
+}
+
+/// Schema and properties of a lake table: metadata only, never rows.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TargetState {
+    pub columns: Vec<SourceColumn>,
+    pub properties: std::collections::BTreeMap<String, String>,
 }
 
 /// Counts only: never row values.
@@ -72,12 +92,18 @@ pub enum WorkerErrorKind {
 pub trait Worker: Send + Sync {
     /// Runs `run.sql` and reports how many rows each statement returned.
     async fn run_sql(&self, run: &SqlRun, cancel: CancelSignal) -> Result<SqlReport, WorkerError>;
-    /// Writes the table at `run.snapshot_id` to `run.parquet_path`.
+    /// Writes the table at `run.snapshot_id` to `run.path`.
     async fn export(
         &self,
         run: &ExportRun,
         cancel: CancelSignal,
     ) -> Result<ExportReport, WorkerError>;
+    /// Reads a table's columns and `noddle.*` properties.
+    async fn describe(
+        &self,
+        run: &DescribeRun,
+        cancel: CancelSignal,
+    ) -> Result<TargetState, WorkerError>;
     /// Removes a job's scratch space (spill files, the exported Parquet).
     async fn discard(&self, work_dir: &std::path::Path);
 }
@@ -124,8 +150,67 @@ pub trait TableDirectory: Send + Sync {
     ) -> Result<String, DirectoryError>;
 }
 
+/// Test hooks at the points a crash matters (e2e only; production wires none).
+pub trait FaultHook: Send + Sync {
+    /// A change feed's lake commit succeeded and its slot has not advanced yet.
+    fn after_lake_commit(&self);
+}
+
+/// The production hook: does nothing.
+pub struct NoFaults;
+
+impl FaultHook for NoFaults {
+    fn after_lake_commit(&self) {}
+}
+
 /// Where progress of a running job goes (JobProgress on the stream).
 pub trait ProgressSink: Send + Sync {
     /// `fraction` is 0..1, or negative when unknown.
     fn report(&self, job_id: &str, message: &str, fraction: f64);
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("storage: {0}")]
+pub struct StorageError(pub String);
+
+/// Short-lived storage credentials minted in the data plane (hybrid).
+#[derive(Clone, PartialEq, Eq)]
+pub struct MintedCredential {
+    pub access_key_id: String,
+    pub secret_access_key: String,
+    pub session_token: String,
+    pub expires_at_unix_ms: i64,
+    pub endpoint: String,
+    pub region: String,
+}
+
+impl std::fmt::Debug for MintedCredential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MintedCredential")
+            .field("access_key_id", &self.access_key_id)
+            .field("expires_at_unix_ms", &self.expires_at_unix_ms)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Mints prefix-scoped credentials for a verified grant (R-07: in hybrid
+/// only the data plane holds an identity that can mint them).
+#[async_trait::async_trait]
+pub trait CredentialMinter: Send + Sync {
+    /// Credentials for exactly the grant's prefix, access and lifetime.
+    async fn mint(
+        &self,
+        grant: &crate::domain::grant::VerifiedGrant,
+    ) -> Result<MintedCredential, StorageError>;
+}
+
+/// Iceberg metadata files the metastore relays over the stream (hybrid).
+#[async_trait::async_trait]
+pub trait MetadataFiles: Send + Sync {
+    /// The bucket relayed locations must be in.
+    fn bucket(&self) -> &str;
+    /// Writes one metadata file (`s3://bucket/key`).
+    async fn write(&self, location: &str, content: Vec<u8>) -> Result<(), StorageError>;
+    /// Reads one metadata file.
+    async fn read(&self, location: &str) -> Result<Vec<u8>, StorageError>;
 }

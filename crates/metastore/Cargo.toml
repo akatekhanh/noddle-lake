@@ -39,6 +39,10 @@ tonic-prost = "0.14"
 prost = "0.14"
 tokio-stream = { version = "0.1", features = ["net"] }
 x509-parser = "0.18"
+# Policy expressions are parsed into a tree when set (policy_layer).
+sqlparser = "0.59"
+# Hybrid: Ed25519 signatures on storage grants (already linked through rustls).
+ring = "0.17"
 
 [build-dependencies]
 tonic-prost-build = "0.14"

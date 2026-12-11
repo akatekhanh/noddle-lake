@@ -25,6 +25,9 @@ fn spec(kind: JobKind) -> JobSpec {
             target_table: "orders_daily".into(),
         }),
         catalog_token: CatalogToken::new("job:t"),
+        sync_table: None,
+        change_feed: None,
+        oltp_provision: None,
     }
 }
 
@@ -73,6 +76,22 @@ fn claims_only_within_free_slots() {
     );
     assert!(matches!(done, Some(Outbound::Complete { .. })));
     assert_eq!(d.free_slots(), 1);
+}
+
+#[test]
+fn oltp_kinds_are_announced_and_claimed_only_when_configured() {
+    let mut d = Dispatcher::new(1, "t").with_kinds(vec![JobKind::Sql]);
+    let Outbound::Hello { capabilities, .. } = d.hello() else {
+        panic!("hello")
+    };
+    assert_eq!(capabilities, vec![JobKind::Sql]);
+    let sync = Inbound::Offer {
+        job_id: "s".into(),
+        kind: "sync_table".into(),
+    };
+    assert!(d.on_message(sync).is_empty());
+    let ex = executor(FakeWorker::default(), Arc::default());
+    assert!(!ex.kinds().contains(&JobKind::ChangeFeed));
 }
 
 #[test]
@@ -140,6 +159,9 @@ impl Worker for FakeWorker {
             }],
             row_count: 3,
         })
+    }
+    async fn describe(&self, _: &DescribeRun, _: CancelSignal) -> Result<TargetState, WorkerError> {
+        Ok(TargetState::default())
     }
     async fn discard(&self, _: &Path) {}
 }

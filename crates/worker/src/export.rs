@@ -1,11 +1,14 @@
-//! Serve-copy export (ADR-007, sync_worker): one lake table read at exactly
-//! one Iceberg snapshot and written to a local Parquet file the data-plane
-//! agent loads into the serving engine. Pure: renders the job's statements.
+//! Snapshot export (ADR-007, sync_worker): one lake table read at exactly
+//! one Iceberg snapshot and written to a local file the data-plane agent
+//! loads into the serving engine (Parquet) or into an OLTP Postgres table
+//! (CSV, when the path ends in `.csv`: no header, NULL written as `\N`, the
+//! form Postgres `COPY ... (FORMAT csv, NULL '\N')` reads). Pure: renders the
+//! job's statements.
 //!
 //! Statement order is part of the output contract the agent reads:
 //!   0  DESCRIBE    one row per column (column_name, column_type, null)
 //!   1  row count   one row {row_count}
-//!   2  COPY        writes the Parquet file
+//!   2  COPY        writes the file
 
 use crate::sql::{ident, literal};
 use std::path::PathBuf;
@@ -60,13 +63,29 @@ impl ExportSpec {
         )
     }
 
+    /// COPY options for the file named by `path`.
+    fn format(&self) -> &'static str {
+        let csv = self
+            .path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("csv"));
+        if csv {
+            "FORMAT csv, HEADER false, NULLSTR '\\N'"
+        } else {
+            "FORMAT parquet"
+        }
+    }
+
     pub fn statements(&self, alias: &str) -> Vec<String> {
         let source = self.source(alias);
         let path = literal(&self.path.display().to_string());
         vec![
             format!("DESCRIBE SELECT * FROM {source}"),
             format!("SELECT count(*) AS row_count FROM {source}"),
-            format!("COPY (SELECT * FROM {source}) TO {path} (FORMAT parquet)"),
+            format!(
+                "COPY (SELECT * FROM {source}) TO {path} ({})",
+                self.format()
+            ),
         ]
     }
 }
@@ -93,6 +112,20 @@ mod tests {
             sql[2],
             "COPY (SELECT * FROM \"lake\".\"s1\".\"orders\" AT (VERSION => 42)) \
              TO '/tmp/job/mart.parquet' (FORMAT parquet)"
+        );
+    }
+
+    #[test]
+    fn a_csv_path_exports_csv_for_postgres_copy() {
+        let spec = ExportSpec {
+            schema: "s1".into(),
+            table: "orders".into(),
+            snapshot_id: 42,
+            path: PathBuf::from("/tmp/job/synced.csv"),
+        };
+        assert!(
+            spec.statements("lake")[2]
+                .ends_with("TO '/tmp/job/synced.csv' (FORMAT csv, HEADER false, NULLSTR '\\N')")
         );
     }
 

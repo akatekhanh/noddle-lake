@@ -93,6 +93,19 @@ impl TokenSigner for HmacTokens {
     fn sign_data(&self, claims: &DataTokenClaims) -> AppResult<String> {
         sign(required(&self.data_key, "LAKE_DATA_TOKEN_KEY")?, claims)
     }
+
+    fn verify_data(&self, token: &str, now: DateTime<Utc>) -> AppResult<DataTokenClaims> {
+        let Some(key) = self.data_key.as_deref() else {
+            return Err(AppError::Unauthenticated(
+                "data tokens are not enabled".into(),
+            ));
+        };
+        let claims: DataTokenClaims = verify(key, token)?;
+        if claims.exp <= now.timestamp() {
+            return Err(AppError::Unauthenticated("token expired".into()));
+        }
+        Ok(claims)
+    }
 }
 
 #[cfg(test)]
@@ -145,5 +158,14 @@ mod tests {
         let v: serde_json::Value = verify(b"d", &token).unwrap();
         assert_eq!(v["exp"], 7);
         assert_eq!(v.as_object().unwrap().len(), 3, "exactly sub, ws, exp");
+        let now = chrono::DateTime::from_timestamp(5, 0).unwrap();
+        assert_eq!(t.verify_data(&token, now).unwrap().exp, 7);
+        let later = chrono::DateTime::from_timestamp(7, 0).unwrap();
+        assert!(t.verify_data(&token, later).is_err(), "expired");
+        assert!(
+            HmacTokens::new(None, Some("e"))
+                .verify_data(&token, now)
+                .is_err()
+        );
     }
 }

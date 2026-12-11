@@ -1,17 +1,76 @@
 //! lake-agent: composition root. Reads config, builds the adapters (worker
-//! processes, ClickHouse, metastore, mTLS client), wires the executor and
-//! dispatcher, and runs the outbound stream. It never listens on a port.
+//! processes, ClickHouse, metastore, OLTP Postgres, mTLS client), wires the
+//! executor and dispatcher, and runs the outbound stream. In hybrid it also
+//! holds the storage identities: it starts the loopback-only catalog proxy
+//! its workers attach, and serves the metastore's metadata relay. It never
+//! listens on a non-loopback address.
 
 use lake_agent::adapters::clickhouse::ClickHouse;
 use lake_agent::adapters::control::runtime::AgentRuntime;
 use lake_agent::adapters::control::tls::TlsMaterial;
+use lake_agent::adapters::faults::ExitAfterLakeCommit;
 use lake_agent::adapters::metastore::Metastore;
+use lake_agent::adapters::proxy::grant::GrantVerifier;
+use lake_agent::adapters::proxy::{CatalogProxy, listen};
 use lake_agent::adapters::secrets::ReaderPasswords;
+use lake_agent::adapters::storage::s3::S3Files;
+use lake_agent::adapters::storage::sts::StsMinter;
 use lake_agent::adapters::worker::ProcessWorker;
 use lake_agent::application::dispatcher::Dispatcher;
 use lake_agent::application::executor::JobExecutor;
-use lake_agent::config::AgentConfig;
+use lake_agent::config::{AgentConfig, HybridConfig};
+use lake_agent::ports::MetadataFiles;
+use lake_oltp::adapters::StaticServer;
 use std::sync::Arc;
+
+/// Hybrid: what the agent adds when the control plane holds no storage credential.
+struct Hybrid {
+    /// The workers' Iceberg REST base: the loopback catalog proxy.
+    catalog_base: String,
+    metadata: Arc<dyn MetadataFiles>,
+}
+
+async fn start_hybrid(config: &AgentConfig, hybrid: &HybridConfig) -> anyhow::Result<Hybrid> {
+    let verifier = GrantVerifier::from_file(&hybrid.grant_public_key)?;
+    let minter = Arc::new(StsMinter::new(hybrid.storage.clone()));
+    let proxy = Arc::new(CatalogProxy::new(&config.metastore_url, verifier, minter));
+    let bound = listen::serve(proxy, hybrid.proxy_listen.port()).await?;
+    tracing::info!(proxy = %bound, "hybrid: loopback catalog proxy ready");
+    Ok(Hybrid {
+        catalog_base: format!("http://{bound}"),
+        metadata: Arc::new(S3Files::new(hybrid.storage.clone())),
+    })
+}
+
+fn executor(config: &AgentConfig, catalog_base: &str) -> anyhow::Result<JobExecutor> {
+    let http = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(300))
+        .build()?;
+    let worker = ProcessWorker::new(
+        config.worker_bin.clone(),
+        Metastore::iceberg_endpoint(catalog_base),
+        config.worker_extension_dir.clone(),
+    );
+    let serving = ClickHouse::new(
+        http.clone(),
+        config.clickhouse.clone(),
+        ReaderPasswords::new(config.serving_secret_dir.clone()),
+    );
+    let tables = Metastore::new(http, &config.metastore_url);
+    let mut executor = JobExecutor::new(
+        Arc::new(worker),
+        Arc::new(serving),
+        Arc::new(tables),
+        config.work_root.clone(),
+    );
+    if let Some(oltp) = config.oltp.clone() {
+        executor = executor.with_oltp(Arc::new(StaticServer::new(oltp)));
+    }
+    if config.test_fault.as_deref() == Some("exit_after_lake_commit") {
+        executor = executor.with_faults(Arc::new(ExitAfterLakeCommit));
+    }
+    Ok(executor)
+}
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -21,31 +80,22 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
     let config = AgentConfig::from_env(&|k| std::env::var(k).ok())?;
-    let http = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(300))
-        .build()?;
-    let worker = ProcessWorker::new(
-        config.worker_bin.clone(),
-        Metastore::iceberg_endpoint(&config.metastore_url),
-        config.worker_extension_dir.clone(),
-    );
-    let serving = ClickHouse::new(
-        http.clone(),
-        config.clickhouse.clone(),
-        ReaderPasswords::new(config.serving_secret_dir.clone()),
-    );
-    let tables = Metastore::new(http, &config.metastore_url);
-    let executor = JobExecutor::new(
-        Arc::new(worker),
-        Arc::new(serving),
-        Arc::new(tables),
-        config.work_root.clone(),
-    );
+    let hybrid = match &config.hybrid {
+        Some(settings) => Some(start_hybrid(&config, settings).await?),
+        None => None,
+    };
+    let catalog_base = hybrid
+        .as_ref()
+        .map_or(config.metastore_url.as_str(), |h| h.catalog_base.as_str());
+    let executor = executor(&config, catalog_base)?;
     let tls = TlsMaterial::load(&config.tls)?;
-    let dispatcher = Dispatcher::new(config.slots, env!("CARGO_PKG_VERSION"));
-    tracing::info!(control = %config.control_url, slots = config.slots, "lake-agent dialing out");
-    AgentRuntime::new(config.control_url, tls, Arc::new(executor), dispatcher)
-        .run()
-        .await;
+    let dispatcher =
+        Dispatcher::new(config.slots, env!("CARGO_PKG_VERSION")).with_kinds(executor.kinds());
+    tracing::info!(control = %config.control_url, slots = config.slots, hybrid = hybrid.is_some(), "lake-agent dialing out");
+    let mut runtime = AgentRuntime::new(config.control_url, tls, Arc::new(executor), dispatcher);
+    if let Some(h) = hybrid {
+        runtime = runtime.with_metadata_relay(h.metadata);
+    }
+    runtime.run().await;
     Ok(())
 }

@@ -24,18 +24,31 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true
 reqwest.workspace = true
+lake-oltp = { path = "../oltp" }
 async-trait = "0.1"
 tokio-stream = "0.1"
 prost = "0.14"
 tonic-prost = "0.14"
 # Client only: no "server" or "router" feature, so the agent cannot listen (P-BOUNDARY-01).
 tonic = { version = "0.14", default-features = false, features = ["channel", "codegen", "tls-ring"] }
+# Hybrid: the loopback-only catalog proxy (HTTP/1 on 127.0.0.1, tests/outbound_only.rs).
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+# Hybrid: grant signatures (Ed25519) and the storage identity's SigV4.
+ring = "0.17"
+base64 = "0.22"
+chrono.workspace = true
+hmac = "0.12"
+sha2 = "0.10"
+hex = "0.4"
 
 [build-dependencies]
 tonic-prost-build = "0.14"
 
 [dev-dependencies]
 toml = "0.8"
+lake-oltp = { path = "../oltp", features = ["test-support"] }
 
 [lints]
 workspace = true

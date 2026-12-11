@@ -1,0 +1,98 @@
+---
+title: Deployment modes
+description: SaaS, hybrid and BYOC - what each mode promises, where the planes run, and what is available today.
+---
+
+import ModeSwitcher from '../../../../components/ModeSwitcher.astro';
+
+Noddle Lake has three deployment modes (ADR-002). The mode decides where each plane runs; the artifacts and the code are the same in every mode (P-DEPLOY-01). The full placement matrix, generated from the contracts, is in the [Deployment modes reference](/reference/generated/deployment-modes/).
+
+![Deployment modes: where the control, governance and data planes run in SaaS, hybrid and BYOC](/diagrams/deployment-modes.svg)
+
+## Choose a mode
+
+- **SaaS** - we run every plane in our cloud. Nothing to install.
+- **Hybrid** - we run the control plane; you run the data plane in your cloud account. Table data, query results, storage credentials and M2 metadata stay in your account. The data plane connects out to us; we never connect in.
+- **BYOC** - everything runs in your cloud account and we operate it. Only health and billing usage leave your account.
+
+Pick the mode for the whole platform below to see where the main components run:
+
+<ModeSwitcher
+	components={['web_ui', 'api_gateway', 'fleet_controller', 'metastore', 'openfga', 'data_plane_agent', 'duckdb_worker', 'query_gateway', 'clickhouse', 'object_storage']}
+	notes={{
+		hybrid: 'The governance plane runs with our control plane by default, holding M1 metadata only; running it in your account is an option for sovereign deployments (ADR-019, open).',
+		byoc: 'Releases are pulled by an operator in your cluster; our engineers get just-in-time, audited, time-bound access to system tables only.',
+	}}
+/>
+
+## What is available today
+
+None of the modes is deployable yet:
+
+- Every service runs locally against the Docker Compose dev stack (ADR-017's default; packaging for real deployments is still open).
+- Authentication is development tokens on loopback only (ADR-016 open).
+- The agent already connects outward only, over mutual TLS with a dev CA, which is the mechanism hybrid and BYOC depend on.
+- Operational Postgres, synced tables and change feeds already run in the data plane through the agent, as hybrid requires.
+- Hybrid runs locally: the metastore holds no storage credential and the agent mints them (see below). It runs as separate local processes, not separate networks or images.
+
+## Hybrid
+
+Hybrid rests on one rule: the control plane holds no storage credential and no key that can mint one (AC-HYB-01). The metastore runs with no S3 or STS configuration, returns an Ed25519-signed storage grant where it would otherwise vend credentials, and relays Iceberg metadata writes and reads to an agent over the agent's own stream. The agent runs a loopback-only catalog proxy for its workers, verifies each grant, mints prefix-scoped STS credentials itself and writes the metadata files. DuckDB jobs and marts work unchanged through that proxy. The details are in [Data boundary](/guides/security/data-boundary/#hybrid-no-storage-credential-in-the-control-plane).
+
+What changes for you in hybrid:
+
+- **External engines get no storage credentials.** Your own DuckDB, Spark or PyIceberg can browse the catalog, but asking for storage access returns `PERMISSION_DENIED`; only the data plane mints credentials. A customer-side catalog endpoint for them comes later.
+- **The governance plane stays with us**, holding M1 only (ADR-019 open, default).
+- **The metastore keeps the bucket name**, because it is part of every table location; it holds no key.
+- **Agent-minted credentials last at least 900 seconds**, the STS minimum, even when the grant has less time left.
+- **Metadata is relayed through the most recently connected agent**; routing per workspace comes later.
+
+Where credentials and metadata I/O happen, per mode:
+
+<ModeSwitcher
+	components={['metastore', 'policy_layer', 'data_plane_agent', 'duckdb_worker', 'sync_worker', 'oltp_postgres', 'object_storage']}
+	notes={{
+		saas: 'The metastore mints storage credentials and writes Iceberg metadata files itself.',
+		hybrid: 'The metastore signs grants and relays metadata; the agent in your account mints credentials and does all storage I/O.',
+		byoc: 'As in SaaS, but every component runs in your account.',
+	}}
+/>
+
+## Run in hybrid mode
+
+Start from the [local stack quickstart](/get-started/quickstart-local-stack/) with the dev stack up, `dev/bootstrap.sh --write` run and the services built. The variables are listed in `.env.example`.
+
+1. Create the dev CA and the grant key pair. Besides the certificates, `dev/pki.sh` writes `dev/pki/grant-signing-key.pem` (Ed25519, PKCS#8 PEM) and `dev/pki/grant-public-key.pem`, and prints the `LAKE_GRANT_SIGNING_KEY` and `LAKE_GRANT_PUBLIC_KEY` lines with the TLS lines:
+
+   ```sh
+   mkdir -p .local
+   dev/pki.sh --agents 1 > .local/pki.env
+   ```
+
+2. Start the metastore in hybrid mode with every storage setting removed. It refuses to start if any S3, STS or AWS setting other than `LAKE_S3_BUCKET` is set, without `LAKE_GRANT_SIGNING_KEY`, or without the agent stream server (`LAKE_AGENT_SERVER_TLS_*`):
+
+   ```sh
+   set -a; . ./.env; . ./.local/pki.env; set +a
+   unset LAKE_S3_ENDPOINT LAKE_S3_REGION LAKE_S3_ACCESS_KEY LAKE_S3_SECRET_KEY \
+     LAKE_STS_ENDPOINT LAKE_STS_ACCESS_KEY LAKE_STS_SECRET_KEY LAKE_STS_ROLE_ARN \
+     AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+   LAKE_DEPLOYMENT_MODE=hybrid target/release/lake-metastore
+   ```
+
+3. In another terminal, start the agent in hybrid mode. It keeps the storage settings from `.env` (`LAKE_S3_ENDPOINT`, `LAKE_S3_ACCESS_KEY`, `LAKE_S3_SECRET_KEY`, and the optional `LAKE_S3_REGION`, `LAKE_S3_BUCKET` and `LAKE_STS_*`) and needs the public key:
+
+   ```sh
+   set -a; . ./.env; . ./.local/pki.env; set +a
+   LAKE_DEPLOYMENT_MODE=hybrid LAKE_AGENT_CATALOG_PROXY=8492 target/release/lake-agent
+   ```
+
+   The catalog proxy binds to `127.0.0.1:8492`; `LAKE_AGENT_CATALOG_PROXY` takes a port or `127.0.0.1:port` and refuses any non-loopback address.
+
+Jobs, marts and gateway queries then work as in the quickstart, while the metastore holds no storage credential. `crates/e2e/tests/phase3_hybrid.rs` runs this layout end to end.
+
+## Next steps
+
+- [Data boundary](/guides/security/data-boundary/) - exactly what may leave your account in each mode.
+- [Network and the data-plane agent](/guides/security/network-and-the-data-plane-agent/) - the outbound connection.
+- [Deployment modes reference](/reference/generated/deployment-modes/) - every component in every mode.
+- [Phase 3 release notes](/release-notes/phase-3/) - what shipped in hybrid mode and its scope cuts.

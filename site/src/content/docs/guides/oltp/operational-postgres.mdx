@@ -1,0 +1,87 @@
+---
+title: Operational Postgres
+description: Postgres databases for applications - database instances, who can use and manage them, and how they are provisioned in the data plane.
+---
+
+import ModeSwitcher from '../../../../components/ModeSwitcher.astro';
+
+Applications get ordinary Postgres databases (`CAP-OLTP`), the role Lakebase plays on Databricks. In Noddle Lake such a database is a **database instance**: a workspace object with its own ACL, provisioned in the data plane, and kept in step with lake tables by [synced tables and change feeds](/guides/oltp/synced-tables/).
+
+The design is ADR-014: every Postgres sits behind an `OltpProvider` interface whose code uses only the Postgres wire protocol, so the provider can change without touching anything above it. The v1 provider is vanilla Postgres run by the CloudNativePG operator. In phase 3 a single development Postgres server stands in for it (the `oltp` service of the dev stack, port 5443); the CloudNativePG provider waits for the packaging decision (ADR-017).
+
+ADR-014 replaced an earlier plan to use open-source Neon (ADR-009), whose public repository had stalled and whose Lakebase integrations are proprietary. The consequence: no copy-on-write branching or scale-to-zero in the first version.
+
+## Database instances
+
+An instance is created in the calling workspace; its name is unique there and is a lowercase Postgres identifier (`^[a-z_][a-z0-9_]{0,62}$`). Creating one records it as `PROVISIONING` and queues an `oltp_provision` job; an agent creates the Postgres database, `db_<instance id without dashes>`, and the instance becomes `AVAILABLE`.
+
+```sh
+LAKE=http://127.0.0.1:8480/api
+
+curl -s -X POST "$LAKE/1.0/lake/database-instances" \
+  -H 'Authorization: Bearer dev:alice' -H 'Content-Type: application/json' \
+  -d '{"name": "shop"}' | jq '{name, state, database, last_job_id}'
+
+# after the oltp_provision job has succeeded
+curl -s "$LAKE/1.0/lake/database-instances/shop" \
+  -H 'Authorization: Bearer dev:alice' | jq '{state, database}'
+```
+
+The create call returns `202`. Follow `last_job_id` with `getJob` as for any other job; the agent must have the OLTP server settings (below), or no agent offers to run OLTP jobs.
+
+Every operation - list, get, delete, and the synced-table and change-feed calls - is in the [REST API reference](/reference/generated/rest-api/#oltp).
+
+## Who can do what
+
+Instances use a workspace-object ACL ladder, not catalog privileges; each level includes the ones before it (see the [Privileges reference](/reference/generated/privileges/#database_instance)):
+
+| Level | Can |
+| --- | --- |
+| `CAN_USE` | See the instance, its synced tables and its change feeds. |
+| `CAN_MANAGE` | Create, refresh and delete synced tables and change feeds. |
+| `IS_OWNER` | Delete the instance. |
+
+Any workspace member may create an instance and becomes its `IS_OWNER`. Listing shows only instances of the calling workspace that the caller can use. There is no endpoint to grant `CAN_USE` or `CAN_MANAGE` to someone else yet, so in phase 3 the owner is the only holder.
+
+Deleting an instance needs `IS_OWNER` and is refused with `INVALID_PARAMETER_VALUE` while it still has synced tables or change feeds. It forgets the instance and queues the drop of its database, replication slots first.
+
+## Connecting to the database
+
+Postgres connection secrets never leave the data plane (P-BOUNDARY-01): the instance carries only its database name, and the API hands out no Postgres credentials. Per-principal Postgres roles derived from grants (P-SOT-01) come later.
+
+On the local stack you can reach a database directly as the dev server's admin, `oltp_admin`, the way the end-to-end tests do. Take the database name from the instance's `database` field:
+
+```sh
+docker compose -f dev/compose.yaml --env-file .env exec oltp \
+  psql -U oltp_admin -d "$(curl -s "$LAKE/1.0/lake/database-instances/shop" \
+    -H 'Authorization: Bearer dev:alice' | jq -r .database)"
+```
+
+That login is the server's superuser; it exists for development only.
+
+## Agent configuration
+
+The agent reaches the OLTP server through its `OltpProvider`, configured from the environment; without these settings it runs no OLTP job kinds:
+
+| Variable | Default |
+| --- | --- |
+| `LAKE_OLTP_PASSWORD` | required (`.env.example` holds a placeholder) |
+| `LAKE_OLTP_HOST` | `127.0.0.1` |
+| `LAKE_OLTP_PORT` | `5443` |
+| `LAKE_OLTP_USER` | `oltp_admin` |
+| `LAKE_OLTP_ADMIN_DATABASE` | `postgres` |
+| `LAKE_OLTP_URL` | a full `postgres://` URL instead of the variables above |
+
+The dev server runs with `wal_level=logical`, which change feeds need. If your `.env` predates phase 3, copy the `LAKE_OLTP_*` lines from `.env.example` and recreate the stack.
+
+## Where it runs
+
+Operational Postgres holds table data, so it stays in the data plane, and only the agent connects to it:
+
+<ModeSwitcher components={['oltp_postgres', 'sync_worker', 'data_plane_agent']} />
+
+## Next steps
+
+- [Synced tables](/guides/oltp/synced-tables/) - copy lake tables into an instance, and feed changes back.
+- [REST API: oltp](/reference/generated/rest-api/#oltp) - every instance, synced-table and change-feed operation.
+- [Jobs and schedules](/guides/data-engineering/jobs-and-schedules/) - follow the jobs an instance queues.

@@ -56,6 +56,9 @@ const fn route(
 const ICE_TABLE: &str =
     "/2.1/unity-catalog/iceberg/v1/catalogs/{catalog}/namespaces/{schema}/tables/{table}";
 const ICE_NAMESPACE: &str = "/2.1/unity-catalog/iceberg/v1/catalogs/{catalog}/namespaces/{schema}";
+const TABLE_POLICIES: &str = "/1.0/lake/tables/{full_name}/policies";
+const ROW_FILTER: &str = "/1.0/lake/tables/{full_name}/row-filter";
+const COLUMN_MASK: &str = "/1.0/lake/tables/{full_name}/column-masks/{column}";
 
 pub const ROUTES: &[Route] = &[
     route(
@@ -262,12 +265,89 @@ pub const ROUTES: &[Route] = &[
         "/1.0/lake/serving/marts/{id}/refresh",
         |f| on(f, lake::serving::refresh_mart),
     ),
+    route("getTablePolicies", "get", TABLE_POLICIES, |f| {
+        on(f, lake::policies::get_table_policies)
+    }),
+    route("setRowFilter", "put", ROW_FILTER, |f| {
+        on(f, lake::policies::set_row_filter)
+    }),
+    route("removeRowFilter", "delete", ROW_FILTER, |f| {
+        on(f, lake::policies::remove_row_filter)
+    }),
+    route("setColumnMask", "put", COLUMN_MASK, |f| {
+        on(f, lake::policies::set_column_mask)
+    }),
+    route("removeColumnMask", "delete", COLUMN_MASK, |f| {
+        on(f, lake::policies::remove_column_mask)
+    }),
+    route(
+        "resolvePolicies",
+        "post",
+        "/1.0/lake/policies/resolve",
+        |f| on(f, lake::policies::resolve_policies),
+    ),
+    route("listDatabaseInstances", "get", INSTANCES, |f| {
+        on(f, lake::oltp::list_instances)
+    }),
+    route("createDatabaseInstance", "post", INSTANCES, |f| {
+        on(f, lake::oltp::create_instance)
+    }),
+    route("getDatabaseInstance", "get", INSTANCE, |f| {
+        on(f, lake::oltp::get_instance)
+    }),
+    route("deleteDatabaseInstance", "delete", INSTANCE, |f| {
+        on(f, lake::oltp::delete_instance)
+    }),
+    route("listSyncedTables", "get", SYNCED_TABLES, |f| {
+        on(f, lake::oltp::list_synced)
+    }),
+    route("createSyncedTable", "post", SYNCED_TABLES, |f| {
+        on(f, lake::oltp::create_synced)
+    }),
+    route("getSyncedTable", "get", SYNCED_TABLE, |f| {
+        on(f, lake::oltp::get_synced)
+    }),
+    route("deleteSyncedTable", "delete", SYNCED_TABLE, |f| {
+        on(f, lake::oltp::delete_synced)
+    }),
+    route(
+        "refreshSyncedTable",
+        "post",
+        "/1.0/lake/synced-tables/{id}/refresh",
+        |f| on(f, lake::oltp::refresh_synced),
+    ),
+    route("listChangeFeeds", "get", CHANGE_FEEDS, |f| {
+        on(f, lake::oltp::list_feeds)
+    }),
+    route("createChangeFeed", "post", CHANGE_FEEDS, |f| {
+        on(f, lake::oltp::create_feed)
+    }),
+    route("getChangeFeed", "get", CHANGE_FEED, |f| {
+        on(f, lake::oltp::get_feed)
+    }),
+    route("deleteChangeFeed", "delete", CHANGE_FEED, |f| {
+        on(f, lake::oltp::delete_feed)
+    }),
+    route(
+        "refreshChangeFeed",
+        "post",
+        "/1.0/lake/change-feeds/{id}/refresh",
+        |f| on(f, lake::oltp::refresh_feed),
+    ),
 ];
+
+const INSTANCES: &str = "/1.0/lake/database-instances";
+const INSTANCE: &str = "/1.0/lake/database-instances/{name}";
+const SYNCED_TABLES: &str = "/1.0/lake/synced-tables";
+const SYNCED_TABLE: &str = "/1.0/lake/synced-tables/{id}";
+const CHANGE_FEEDS: &str = "/1.0/lake/change-feeds";
+const CHANGE_FEED: &str = "/1.0/lake/change-feeds/{id}";
 
 fn filter(method: &str) -> Option<MethodFilter> {
     match method {
         "get" => Some(MethodFilter::GET),
         "post" => Some(MethodFilter::POST),
+        "put" => Some(MethodFilter::PUT),
         "patch" => Some(MethodFilter::PATCH),
         "delete" => Some(MethodFilter::DELETE),
         "head" => Some(MethodFilter::HEAD),

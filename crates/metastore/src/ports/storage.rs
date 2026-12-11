@@ -2,6 +2,7 @@
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use uuid::Uuid;
 
 use crate::application::AppResult;
 
@@ -19,10 +20,15 @@ pub struct CredentialRequest {
     pub access: Access,
     /// Principal the credentials are issued for (audit / session name).
     pub principal: String,
+    /// The table the location belongs to (named in a signed grant).
+    pub table_id: Uuid,
+    /// True when the caller is an engine the platform does not run.
+    pub external: bool,
 }
 
+/// Short-lived storage keys minted by the metastore itself (saas).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct VendedCredential {
+pub struct StorageKeys {
     pub access_key_id: String,
     pub secret_access_key: String,
     pub session_token: String,
@@ -32,16 +38,46 @@ pub struct VendedCredential {
     pub path_style: bool,
 }
 
-/// Strategy: today the metastore mints STS credentials itself; in hybrid the
-/// data-plane agent will mint them from a signed grant (R-07).
+/// Hybrid: a grant the control plane signed; the data-plane agent swaps it
+/// for credentials it mints (R-07). Carries no key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignedGrant {
+    /// base64url(StorageGrant bytes) "." base64url(Ed25519 signature).
+    pub token: String,
+    pub expires_at: DateTime<Utc>,
+}
+
+/// What a vendor hands out for one table location.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VendedCredential {
+    Keys(StorageKeys),
+    Grant(SignedGrant),
+}
+
+impl VendedCredential {
+    /// When the credential (or the grant) stops being honoured.
+    pub fn expires_at(&self) -> DateTime<Utc> {
+        match self {
+            VendedCredential::Keys(k) => k.expires_at,
+            VendedCredential::Grant(g) => g.expires_at,
+        }
+    }
+}
+
+/// Strategy: in saas the metastore mints STS credentials itself; in hybrid
+/// it signs a grant and the data-plane agent mints them (R-07).
 #[async_trait]
 pub trait CredentialVendor: Send + Sync {
+    /// Credentials (or a signed grant) for exactly the requested location.
     async fn vend(&self, request: &CredentialRequest) -> AppResult<VendedCredential>;
 }
 
-/// Iceberg metadata files, written by the service identity.
+/// Iceberg metadata files: written by the service identity (saas) or relayed
+/// to a data-plane agent over its stream (hybrid).
 #[async_trait]
 pub trait MetadataStore: Send + Sync {
+    /// Writes one metadata file at `location` (`s3://bucket/key`).
     async fn write(&self, location: &str, body: Vec<u8>) -> AppResult<()>;
+    /// Reads one metadata file.
     async fn read(&self, location: &str) -> AppResult<Vec<u8>>;
 }

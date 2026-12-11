@@ -215,6 +215,12 @@ workspace_objects:
       - Any workspace member may create a job and becomes its IS_OWNER.
       - Only IS_OWNER may transfer ownership or change the run-as principal.
       - A job runs as its run-as principal; table access during the run is checked as that principal, not as the caller.
+  - type: database_instance
+    levels: [CAN_USE, CAN_MANAGE, IS_OWNER]
+    notes:
+      - Any workspace member may create a database instance and becomes its IS_OWNER.
+      - CAN_USE sees the instance, its synced tables and change feeds; CAN_MANAGE creates, refreshes and drops them.
+      - Postgres connection secrets never leave the data plane (P-BOUNDARY-01).
 
 admin_scopes:
   # Roles that are not grants on a securable. Same ladder rule as workspace_objects.
@@ -235,6 +241,35 @@ workspace_binding:
     - A catalog in open mode is reachable from every workspace attached to its metastore.
     - An isolated catalog is reachable only from bound workspaces, even for principals with explicit grants.
     - A read_only binding blocks every write from that workspace.
+
+policies:
+  # Row filters and column masks (CAP-GOVERN). Stored in the metastore,
+  # compiled per principal by the policy layer, applied as a query rewrite
+  # (architecture.yaml P-AUTHZ-01, R-04).
+  kinds: [row_filter, column_mask]
+  managed_by: MANAGE on the table
+  expression_language:
+    - A row filter is a boolean SQL expression over the table's own columns; a column mask is an expression of the column's type over the same columns.
+    - Allowed - column names, literals, comparisons, AND / OR / NOT, IN, IS [NOT] NULL, LIKE, CASE, arithmetic, and the functions current_user() and is_account_group_member('<group>').
+    - Anything else (subqueries, other tables, other functions) is refused with INVALID_PARAMETER_VALUE when the policy is set.
+  rules:
+    - At most one row filter per table and one mask per column.
+    - Nobody is exempt by role, owners and admins included; an exemption is written into the expression with is_account_group_member().
+    - current_user() and group membership are resolved from the directory at query time, never from a token (identity.rules).
+    - A policy is inert for a principal when it compiles to TRUE (row filter) or to the bare column (mask).
+    - Storage credentials for a table with a policy go to an internal job only when every policy on the table is inert for its run-as principal; external engines never get them.
+    - A mart of a table with a policy is readable only through the query gateway's rewrite; a synced table of it is refused.
+
+oltp:
+  # Operational Postgres kept in sync with the lake in both directions
+  # (CAP-OLTP, architecture.yaml ADR-014).
+  synced_table_modes: [snapshot, triggered]
+  rules:
+    - A synced table copies a lake table into a Postgres table of a database instance at a pinned snapshot; triggered mode moves it to the current snapshot on each refresh.
+    - A synced table makes its rows readable by every CAN_USE holder of the instance, so creating one needs MANAGE on the source table and CAN_MANAGE on the instance.
+    - A synced table is refused for a source table with a row filter or column mask.
+    - A change feed applies the inserts, updates and deletes of a Postgres table with a primary key to a lake table; creating one needs CAN_MANAGE on the instance and MODIFY on the target table, and its runs act as the creator.
+    - A change feed applies each committed source transaction to the lake table exactly once in effect; a replay after a crash leaves the same table.
 
 state_machine:
   # Lifecycle of a job: any long-running work (ingest, transform, quality
@@ -333,6 +368,7 @@ copy:
   permission_denied_select: "PERMISSION_DENIED: you do not have SELECT on this table."
   privileges_updated: "Privileges updated."
   job_queued: "Job queued."
+  permission_denied_hybrid_external: "PERMISSION_DENIED: in hybrid deployments storage credentials are minted only inside the customer's data plane; external engines get none."
 
 acceptance_criteria:
   # status: planned until the code exists; the guard then requires a covers() marker.
@@ -366,12 +402,10 @@ acceptance_criteria:
     ref: flows.read_table
   - id: AC-CRED-02
     text: A table with a row filter or column mask is never readable through credentials issued to an external engine.
-    ref: flows.read_table
-    status: planned
+    ref: policies
   - id: AC-BOUND-01
     text: In hybrid and byoc, no table data, query result or storage credential leaves the customer's account.
     ref: offerings
-    status: planned
   - id: AC-PERM-08
     text: An external engine gets no credentials for a table without EXTERNAL USE SCHEMA on its schema, even when the caller owns the table or holds ALL PRIVILEGES.
     ref: privileges
@@ -396,6 +430,30 @@ acceptance_criteria:
   - id: AC-JOB-01
     text: Two agents claiming the same pending job never both succeed.
     ref: state_machine.invariants
+  - id: AC-POL-01
+    text: A row filter limits every serving query on the table, including joins, subqueries and CTEs, to the rows its expression admits for the calling principal.
+    ref: policies
+  - id: AC-POL-02
+    text: A column mask replaces the column's value before the caller's query sees it, so filtering, grouping or sorting on the column uses the masked value.
+    ref: policies
+  - id: AC-POL-03
+    text: An internal job gets storage credentials for a table with a policy only when every policy on it is inert for the job's run-as principal; otherwise PERMISSION_DENIED.
+    ref: policies
+  - id: AC-POL-04
+    text: Only a MANAGE holder on the table can set or remove a policy, and the caller's next query reflects the change.
+    ref: policies
+  - id: AC-OLTP-01
+    text: A synced table equals the lake table at the snapshot it copied; a later lake commit reaches it only on the next triggered refresh.
+    ref: oltp
+  - id: AC-OLTP-02
+    text: Inserts, updates and deletes committed in a change-fed Postgres table reach the lake table exactly once in effect, also when the feed is replayed after a crash.
+    ref: oltp
+  - id: AC-OLTP-03
+    text: Creating a synced table needs MANAGE on the source table and CAN_MANAGE on the instance, and is refused for a source with a row filter or column mask.
+    ref: oltp
+  - id: AC-HYB-01
+    text: In hybrid, the control plane holds no storage credential and no key that can mint one; every storage credential is minted in the data plane from a grant the control plane signed.
+    ref: offerings
 
 out_of_scope:
   - Delta Sharing (shares, recipients, providers) in v1.

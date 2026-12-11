@@ -1,0 +1,58 @@
+---
+title: Serving marts
+description: Copy a lake table into ClickHouse at a pinned snapshot, refresh it, and see what it holds.
+---
+
+import ModeSwitcher from '../../../../components/ModeSwitcher.astro';
+
+A mart is a copy of one Iceberg table in ClickHouse, pinned to a snapshot. Dashboards query marts through the [query gateway](/guides/data-warehousing/dashboards-and-the-query-gateway/); the lake stays the source of truth, and ClickHouse never writes to it (ADR-007).
+
+## Create a mart
+
+You need `MANAGE` on the source table (its owner has it). The table must have at least one snapshot.
+
+```sh
+curl -s -X POST http://127.0.0.1:8480/api/1.0/lake/serving/marts \
+  -H 'Authorization: Bearer dev:alice' -H 'Content-Type: application/json' \
+  -d '{"name": "orders_mart", "source_table": "demo.sales.orders"}' \
+  | jq '{id, target_database, target_table, snapshot_id, served_snapshot_id, last_job_id}'
+```
+
+The call returns `202`: the mart is recorded and a `serve_copy` job pinned to the table's current `snapshot_id` is queued as `last_job_id`. A data-plane agent claims the job, exports the table at that snapshot with a DuckDB worker, and loads it into `target_database.target_table` in ClickHouse. When the copy succeeds, `served_snapshot_id` is set. The mart name is unique in the workspace and becomes the ClickHouse table name.
+
+## Refresh a mart
+
+A later commit to the lake table does not change the mart. Refresh it to copy the table's new current snapshot:
+
+```sh
+curl -s -X POST "http://127.0.0.1:8480/api/1.0/lake/serving/marts/$MART_ID/refresh" \
+  -H 'Authorization: Bearer dev:alice' | jq '{snapshot_id, last_job_id}'
+```
+
+Until the new copy succeeds, queries see the previous snapshot. A served mart always equals the lake table at the snapshot it was copied from (AC-SERVE-02); the ClickHouse table's comment records the source table id and snapshot id.
+
+## List marts
+
+```sh
+curl -s http://127.0.0.1:8480/api/1.0/lake/serving/marts -H 'Authorization: Bearer dev:alice' | jq '.marts[].name'
+```
+
+You see the marts of the calling workspace whose source table you may `SELECT`.
+
+## Where the copy runs
+
+<ModeSwitcher components={['sync_worker', 'duckdb_worker', 'clickhouse', 'data_plane_agent']} />
+
+The copy never leaves the data plane: the agent's worker reads the lake with vended credentials and writes to ClickHouse with the data plane's own admin credential. In phase 2 the copy runs as a `serve_copy` job in the agent; the separate sync worker of the architecture is not split out yet.
+
+## Not built yet
+
+- Scheduled refresh; refresh is on request.
+- Refreshable materialized views for small marts and ad-hoc `DataLakeCatalog` reads (ADR-007).
+- Registration of marts as foreign catalogs in the metastore (ADR-004).
+
+## Next steps
+
+- [Dashboards and the query gateway](/guides/data-warehousing/dashboards-and-the-query-gateway/) - query a mart from a client.
+- [Jobs and schedules](/guides/data-engineering/jobs-and-schedules/) - follow the copy job.
+- [REST API: serving](/reference/generated/rest-api/#serving) - every serving operation.

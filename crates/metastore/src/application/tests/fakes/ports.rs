@@ -107,7 +107,7 @@ pub struct FakeVendor;
 #[async_trait]
 impl CredentialVendor for FakeVendor {
     async fn vend(&self, r: &CredentialRequest) -> AppResult<VendedCredential> {
-        Ok(VendedCredential {
+        Ok(VendedCredential::Keys(StorageKeys {
             access_key_id: format!("AK-{:?}", r.access),
             secret_access_key: "secret".into(),
             session_token: "token".into(),
@@ -115,7 +115,7 @@ impl CredentialVendor for FakeVendor {
             endpoint: "http://storage.invalid".into(),
             region: "us-east-1".into(),
             path_style: true,
-        })
+        }))
     }
 }
 
@@ -186,12 +186,20 @@ impl Drop for MemLock {
 
 #[async_trait]
 impl JobLock for MemLock {
-    async fn save(self: Box<Self>, job: &Job, served: Option<ServedSnapshot>) -> AppResult<()> {
+    async fn save(self: Box<Self>, job: &Job, effect: Option<Completion>) -> AppResult<()> {
         let mut mem = self.mem.lock().unwrap();
         if let Some(x) = mem.jobs.iter_mut().find(|x| x.id == job.id) {
             *x = job.clone();
         }
-        if let Some(s) = served
+        let effect = match effect {
+            Some(Completion::Served(s)) => Some(s),
+            Some(other) => {
+                apply_oltp(&mut mem, other);
+                None
+            }
+            None => None,
+        };
+        if let Some(s) = effect
             && let Some(m) = mem.marts.iter_mut().find(|m| m.id == s.mart_id)
         {
             m.served_snapshot_id = Some(s.snapshot_id);
@@ -300,5 +308,45 @@ impl TokenSigner for FakeTokens {
     }
     fn sign_data(&self, claims: &DataTokenClaims) -> AppResult<String> {
         Ok(encode(claims))
+    }
+    fn verify_data(&self, token: &str, now: DateTime<Utc>) -> AppResult<DataTokenClaims> {
+        let body = token
+            .strip_suffix(".fake")
+            .ok_or_else(|| AppError::Unauthenticated("bad".into()))?;
+        let claims: DataTokenClaims =
+            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(body).unwrap()).unwrap();
+        if claims.exp <= now.timestamp() {
+            return Err(AppError::Unauthenticated("expired".into()));
+        }
+        Ok(claims)
+    }
+}
+
+/// OLTP completion effects on the in-memory records.
+fn apply_oltp(mem: &mut Mem, effect: Completion) {
+    match effect {
+        Completion::Synced {
+            synced_table_id,
+            snapshot_id,
+        } => {
+            if let Some(t) = mem.synced.iter_mut().find(|t| t.id == synced_table_id) {
+                t.synced_snapshot_id = Some(snapshot_id);
+                t.synced_at = Some(Utc::now());
+            }
+        }
+        Completion::Provisioned { instance_id } => {
+            if let Some(i) = mem.instances.iter_mut().find(|i| i.id == instance_id) {
+                i.state = crate::domain::InstanceState::Available;
+            }
+        }
+        Completion::FeedApplied {
+            change_feed_id,
+            lsn,
+        } => {
+            if let Some(f) = mem.feeds.iter_mut().find(|f| f.id == change_feed_id) {
+                f.applied_lsn = Some(lsn);
+            }
+        }
+        Completion::Served(_) => {}
     }
 }

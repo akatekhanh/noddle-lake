@@ -11,8 +11,10 @@ pub mod error;
 pub mod groups;
 pub mod iceberg;
 pub mod jobs;
+pub mod oltp;
 pub mod paging;
 pub mod permissions;
+pub mod policies;
 mod resolve;
 pub mod scheduler;
 pub mod serving;
@@ -136,6 +138,8 @@ pub struct Services {
     pub workspaces: workspaces::WorkspaceService,
     pub groups: groups::GroupService,
     pub serving: serving::ServingService,
+    pub policies: policies::PolicyService,
+    pub oltp: oltp::OltpService,
     pub scheduler: scheduler::SchedulerService,
     pub bootstrap: bootstrap::BootstrapService,
 }
@@ -153,6 +157,8 @@ impl Services {
             workspaces: workspaces::WorkspaceService::new(core.clone()),
             groups: groups::GroupService::new(core.clone()),
             serving: serving::ServingService::new(core.clone()),
+            policies: policies::PolicyService::new(core.clone()),
+            oltp: oltp::OltpService::new(core.clone()),
             scheduler: scheduler::SchedulerService::new(core.clone()),
             bootstrap: bootstrap::BootstrapService::new(core),
         }

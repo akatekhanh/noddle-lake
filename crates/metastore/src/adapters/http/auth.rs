@@ -6,6 +6,8 @@
 //!   `dev:<name>@<workspace-name>`   an external engine in that workspace
 //!   `devjob:<name>[@<workspace>]`   a platform worker acting for <name> (internal)
 //! Signed tokens:
+//!   `<data token>`                  resolvePolicies only (DataCaller): the
+//!                                   query gateway forwarding a browser's token
 //!   `job:<token>`                   a worker running a claimed job, acting for
 //!                                   its run-as principal in the job's workspace
 //!                                   (internal; HMAC, see adapters::tokens)
@@ -147,6 +149,49 @@ impl FromRequestParts<AppState> for IcebergCaller {
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
         extract(parts, state, true).await.map(IcebergCaller)
+    }
+}
+
+/// The caller of resolvePolicies: the query gateway, presenting the data
+/// token a browser got from createDataToken. Accepted on that operation only;
+/// every other route takes a platform token (`Caller`), which a data token
+/// never parses as.
+pub struct DataCaller {
+    pub tenant: Tenant,
+    /// The token's subject, a principal id; its name comes from the directory.
+    pub principal_id: uuid::Uuid,
+}
+
+impl FromRequestParts<AppState> for DataCaller {
+    type Rejection = Response;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let token = parts
+            .headers
+            .get(axum::http::header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|h| h.strip_prefix("Bearer "))
+            .map(str::trim)
+            .ok_or_else(|| unauthenticated(false, "a data token is required"))?;
+        let claims = state
+            .tokens
+            .verify_data(token, chrono::Utc::now())
+            .map_err(|e| match e {
+                AppError::Unauthenticated(m) => unauthenticated(false, &m),
+                other => internal_response(false, other),
+            })?;
+        // One account until ADR-016 (as for development tokens above).
+        let tenant = Tenant {
+            account_id: Tenant::dev().account_id,
+            workspace_id: claims.ws,
+        };
+        Ok(DataCaller {
+            tenant,
+            principal_id: claims.sub,
+        })
     }
 }
 

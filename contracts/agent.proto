@@ -21,6 +21,8 @@ message AgentMessage {
     JobProgress progress = 4;
     CompleteJob complete = 5;
     FailJob fail = 6;
+    MetadataWritten metadata_written = 7;
+    MetadataRead metadata_read = 8;
   }
 }
 
@@ -31,6 +33,8 @@ message ControlMessage {
     ClaimResult claim_result = 3;
     CancelJob cancel = 4;
     LeaseRenewed lease_renewed = 5;
+    WriteMetadata write_metadata = 6;
+    ReadMetadata read_metadata = 7;
   }
 }
 
@@ -61,7 +65,7 @@ message LeaseRenewed {
 // A pending job the agent may claim. Offers are hints; only ClaimResult.granted counts.
 message JobOffer {
   string job_id = 1;
-  string kind = 2; // "sql" or "serve_copy"
+  string kind = 2; // "sql", "serve_copy", "sync_table", "change_feed" or "oltp_provision"
 }
 
 // pending -> running (business-spec action claim_job). At most one agent wins (AC-JOB-01).
@@ -87,6 +91,9 @@ message JobSpec {
   // Short-lived token the worker presents to the catalog as the run-as principal
   // (internal caller, business-spec identity.rules). Never logged.
   string catalog_token = 7;
+  SyncTable sync_table = 8;          // kind "sync_table"
+  ChangeFeed change_feed = 9;        // kind "change_feed"
+  OltpProvision oltp_provision = 10; // kind "oltp_provision"
 }
 
 // Copy one lake table into the serving engine at a pinned Iceberg snapshot (ADR-007).
@@ -95,6 +102,77 @@ message ServeCopy {
   string source_table = 2;    // catalog.schema.table
   int64 snapshot_id = 3;
   string target_table = 4;    // serving-engine table name
+}
+
+// Copy one lake table into a Postgres table at a pinned snapshot (business-spec oltp).
+// The data plane resolves `database` to a connection through its OltpProvider; no
+// Postgres secret crosses this stream.
+message SyncTable {
+  string synced_table_id = 1;
+  string source_table = 2;    // catalog.schema.table
+  int64 snapshot_id = 3;
+  string database = 4;        // physical Postgres database (db_<instance id>)
+  string target_table = 5;    // postgres schema.table
+}
+
+// Apply changes committed in a Postgres table since the last applied LSN to a lake
+// table. The last applied LSN is read from, and committed with, the lake table's
+// property "noddle.change-feed.lsn" (set in the same Iceberg commit as the data;
+// DuckDB cannot write snapshot-summary properties), so a replay is a no-op.
+message ChangeFeed {
+  string change_feed_id = 1;
+  string database = 2;        // physical Postgres database (db_<instance id>)
+  string source_table = 3;    // postgres schema.table, with a primary key
+  string target_table = 4;    // catalog.schema.table
+  string slot_name = 5;       // logical replication slot owned by this feed
+}
+
+// Create (or drop, when drop is set) the Postgres database behind an instance.
+message OltpProvision {
+  string database = 1;
+  bool drop = 2;
+}
+
+// Hybrid only (architecture.yaml#components.data_plane_agent). The metastore holds no
+// storage credential, so it relays Iceberg metadata file writes and reads to an agent
+// over the stream the agent opened. Content is M1 (schemas, snapshot ids, file paths).
+// Only agents whose Hello lists the "metadata_relay" capability are used. Both sides
+// refuse anything but *.metadata.json under a table's /metadata/ prefix in the agent's
+// own bucket, and never relay manifests or column statistics (M2).
+message WriteMetadata {
+  string request_id = 1;
+  string location = 2;        // s3://bucket/key of the metadata file
+  bytes content = 3;
+}
+
+message MetadataWritten {
+  string request_id = 1;
+  string error = 2;           // empty on success
+}
+
+message ReadMetadata {
+  string request_id = 1;
+  string location = 2;
+}
+
+message MetadataRead {
+  string request_id = 1;
+  bytes content = 2;
+  string error = 3;           // empty on success
+}
+
+// Hybrid only. What the metastore grants instead of credentials: it is placed in the
+// Iceberg loadTable config as "noddle.storage-grant" =
+// base64url(StorageGrant bytes) + "." + base64url(Ed25519 signature over those bytes).
+// The agent's catalog proxy verifies it with the control plane's public key (agent
+// configuration, never from the stream) and replaces it with STS credentials it mints
+// for exactly this prefix, access and expiry.
+message StorageGrant {
+  string principal = 1;
+  string table_id = 2;
+  string location_prefix = 3; // s3://bucket/prefix/
+  bool write = 4;
+  int64 expires_at_unix_s = 5;
 }
 
 message JobProgress {

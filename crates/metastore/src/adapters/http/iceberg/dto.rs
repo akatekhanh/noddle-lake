@@ -117,9 +117,18 @@ pub struct LoadTableResult {
     pub storage_credentials: Vec<StorageCredential>,
 }
 
+/// Iceberg config key of a hybrid signed grant (contracts/agent.proto StorageGrant).
+pub const STORAGE_GRANT_KEY: &str = "noddle.storage-grant";
+
 /// Client configuration for vended credentials: endpoint, path-style and
-/// region travel with the keys (R-02).
-fn credential_config(c: &VendedCredential) -> BTreeMap<String, String> {
+/// region travel with the keys (R-02). A hybrid grant carries no key at all.
+fn credential_config(credential: &VendedCredential) -> BTreeMap<String, String> {
+    let c = match credential {
+        VendedCredential::Keys(c) => c,
+        VendedCredential::Grant(g) => {
+            return BTreeMap::from([(STORAGE_GRANT_KEY.to_string(), g.token.clone())]);
+        }
+    };
     BTreeMap::from([
         ("s3.endpoint".to_string(), c.endpoint.clone()),
         ("s3.path-style-access".to_string(), c.path_style.to_string()),

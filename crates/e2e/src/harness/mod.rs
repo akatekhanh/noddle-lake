@@ -8,6 +8,7 @@ pub mod gateway;
 pub mod keys;
 pub mod metastore;
 pub mod process;
+pub mod sockets;
 pub mod worker;
 
 use crate::clients::clickhouse::ClickHouseAdmin;

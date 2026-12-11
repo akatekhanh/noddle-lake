@@ -3,7 +3,10 @@
 
 pub mod dispatcher;
 pub mod executor;
+mod oltp;
 pub mod protocol;
 
+#[cfg(test)]
+mod oltp_tests;
 #[cfg(test)]
 mod tests;

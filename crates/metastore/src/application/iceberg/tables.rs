@@ -6,7 +6,7 @@ use iceberg::TableCreation;
 use iceberg::spec::{FormatVersion, TableMetadata, TableMetadataBuilder};
 
 use super::{CreateTable, IcebergService, LoadedTable, NamespacePath, TablePath, namespace_name};
-use crate::application::{AppError, AppResult, resolve, subjects};
+use crate::application::{AppError, AppResult, policies, resolve, subjects};
 use crate::domain::securable::Audit;
 use crate::domain::{
     AuthzKind, Catalog, Name, Principal, RelationTuple, Schema, SecurableKind, Table, TableState,
@@ -79,13 +79,15 @@ impl IcebergService {
     async fn vend(
         &self,
         p: &Principal,
-        location: &str,
+        table: &Table,
         access: Access,
     ) -> AppResult<VendedCredential> {
         let req = CredentialRequest {
-            location: location.to_string(),
+            location: table.storage_location.clone(),
             access,
             principal: p.name.clone(),
+            table_id: table.id,
+            external: p.external,
         };
         self.core.deps.vendor.vend(&req).await
     }
@@ -196,10 +198,7 @@ impl IcebergService {
         self.core.commit(uow, p.tenant).await?;
         // The creator owns the table, so it may write it.
         let credential = match vend {
-            true => Some(
-                self.vend(p, &table.storage_location, Access::ReadWrite)
-                    .await?,
-            ),
+            true => Some(self.vend(p, &table, Access::ReadWrite).await?),
             false => None,
         };
         Ok(LoadedTable {
@@ -233,6 +232,10 @@ impl IcebergService {
         let writable = g
             .filter_one("filter table MODIFY", AuthzKind::Table, t.id)
             .await?;
+        // Metadata and credentials alike stay with callers no policy restricts.
+        let mut uow = self.core.begin(p.tenant).await?;
+        policies::storage_gate(uow.as_mut(), p, t.id).await?;
+        drop(uow);
         let metadata = parse_metadata(&t)?;
         let access = if writable {
             Access::ReadWrite
@@ -240,7 +243,7 @@ impl IcebergService {
             Access::Read
         };
         let credential = match vend {
-            true => Some(self.vend(p, &t.storage_location, access).await?),
+            true => Some(self.vend(p, &t, access).await?),
             false => None,
         };
         Ok(LoadedTable {

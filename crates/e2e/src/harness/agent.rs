@@ -1,12 +1,43 @@
 //! `lake-agent` processes. Each dials the metastore's agent stream with its
 //! own client certificate (CN = agent id) and runs release-built workers.
+//! In a hybrid test binary the agent also gets the storage identities, the
+//! grant public key and a loopback catalog proxy on a free port.
 
 use super::build::{Profile, binary, target_dir};
 use super::env::Env;
 use super::keys::{pki, serving_secret_dir};
-use super::metastore::{self, agent_listen};
+use super::metastore::{self, Mode, agent_listen};
 use super::process::Watched;
 use anyhow::Result;
+
+/// The data plane's storage identities plus the grant key and proxy port.
+fn hybrid_vars(env: &Env, public_key: &std::path::Path) -> Vec<(String, String)> {
+    let mut vars = vec![
+        ("LAKE_DEPLOYMENT_MODE".to_string(), "hybrid".to_string()),
+        (
+            "LAKE_GRANT_PUBLIC_KEY".to_string(),
+            public_key.display().to_string(),
+        ),
+        // Any free loopback port: two agents may run side by side.
+        ("LAKE_AGENT_CATALOG_PROXY".to_string(), "0".to_string()),
+    ];
+    for key in [
+        "LAKE_S3_REGION",
+        "LAKE_S3_BUCKET",
+        "LAKE_S3_ACCESS_KEY",
+        "LAKE_S3_SECRET_KEY",
+        "LAKE_STS_ENDPOINT",
+        "LAKE_STS_ACCESS_KEY",
+        "LAKE_STS_SECRET_KEY",
+        "LAKE_STS_ROLE_ARN",
+    ] {
+        if let Some(value) = env.opt(key) {
+            vars.push((key.to_string(), value));
+        }
+    }
+    vars.push(("LAKE_S3_ENDPOINT".to_string(), env.s3_endpoint()));
+    vars
+}
 
 pub struct AgentProcess {
     pub id: String,
@@ -16,6 +47,11 @@ pub struct AgentProcess {
 impl AgentProcess {
     /// Starts agent `id` (`agent-1`, `agent-2`: certificates in dev/pki).
     pub fn start(id: &str) -> Result<Self> {
+        Self::start_with(id, &[])
+    }
+
+    /// Like `start`, with extra environment (e.g. LAKE_AGENT_TEST_FAULT).
+    pub fn start_with(id: &str, extra: &[(&str, &str)]) -> Result<Self> {
         let env = Env::load();
         let pki = pki()?;
         let bin = binary("lake-agent", "lake-agent", "LAKE_AGENT_BIN", Profile::Test)?;
@@ -52,8 +88,17 @@ impl AgentProcess {
             ("LAKE_SERVING_SECRET_DIR", path(serving_secret_dir()?)),
             ("RUST_LOG", env.or("RUST_LOG", "info")),
         ];
-        let vars: Vec<(String, String)> =
+        let mut vars: Vec<(String, String)> =
             vars.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+        for key in ["LAKE_OLTP_PORT", "LAKE_OLTP_PASSWORD"] {
+            if let Some(value) = env.opt(key) {
+                vars.push((key.to_string(), value));
+            }
+        }
+        if metastore::mode() == Mode::Hybrid {
+            vars.extend(hybrid_vars(&env, &pki.file("grant-public-key.pem")));
+        }
+        vars.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
         let log = target.join(format!("lake-agent-{id}-e2e.log"));
         Ok(Self {
             id: id.to_string(),

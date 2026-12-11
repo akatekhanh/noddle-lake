@@ -16,7 +16,9 @@ use uuid::Uuid;
 
 use super::{AppError, AppResult};
 use crate::domain::tuple::{object, user};
-use crate::domain::{AclLevel, AdminLevel, AuthzKind, Principal, Privilege, RelationTuple};
+use crate::domain::{
+    AclLevel, AdminLevel, AuthzKind, InstanceLevel, Principal, Privilege, RelationTuple,
+};
 use crate::ports::{Authorizer, Clock, Consistency};
 
 /// operationId -> x-authz, one string per check (grammar in openapi.yaml).
@@ -101,6 +103,44 @@ pub const OPERATION_CHECKS: &[(&str, &[&str])] = &[
     ("listMarts", &["filter table SELECT"]),
     ("createMart", &["check table MANAGE"]),
     ("refreshMart", &["check table MANAGE"]),
+    ("getTablePolicies", &["check table MANAGE"]),
+    ("setRowFilter", &["check table MANAGE"]),
+    ("removeRowFilter", &["check table MANAGE"]),
+    ("setColumnMask", &["check table MANAGE"]),
+    ("removeColumnMask", &["check table MANAGE"]),
+    (
+        "resolvePolicies",
+        &["check workspace MEMBER", "filter table SELECT"],
+    ),
+    (
+        "listDatabaseInstances",
+        &["filter database_instance CAN_USE"],
+    ),
+    ("createDatabaseInstance", &["check workspace MEMBER"]),
+    ("getDatabaseInstance", &["check database_instance CAN_USE"]),
+    (
+        "deleteDatabaseInstance",
+        &["check database_instance IS_OWNER"],
+    ),
+    ("listSyncedTables", &["check database_instance CAN_USE"]),
+    (
+        "createSyncedTable",
+        &["check table MANAGE", "check database_instance CAN_MANAGE"],
+    ),
+    ("getSyncedTable", &["check database_instance CAN_USE"]),
+    ("deleteSyncedTable", &["check database_instance CAN_MANAGE"]),
+    (
+        "refreshSyncedTable",
+        &["check database_instance CAN_MANAGE"],
+    ),
+    ("listChangeFeeds", &["check database_instance CAN_USE"]),
+    (
+        "createChangeFeed",
+        &["check database_instance CAN_MANAGE", "check table MODIFY"],
+    ),
+    ("getChangeFeed", &["check database_instance CAN_USE"]),
+    ("deleteChangeFeed", &["check database_instance CAN_MANAGE"]),
+    ("refreshChangeFeed", &["check database_instance CAN_MANAGE"]),
 ];
 
 /// The gate every guarded call passes first (AC-WS-01).
@@ -165,6 +205,9 @@ impl CheckSpec {
 fn relation_for(object_type: Option<AuthzKind>, permission: &str) -> Option<String> {
     match object_type {
         Some(AuthzKind::Job) => Some(AclLevel::parse(permission).ok()?.check_relation()),
+        Some(AuthzKind::DatabaseInstance) => {
+            Some(InstanceLevel::parse(permission).ok()?.check_relation())
+        }
         Some(kind) if kind.is_admin_scope() => {
             let level = AdminLevel::parse(permission).ok()?;
             (level.scope() == kind.as_str()).then(|| level.check_relation())

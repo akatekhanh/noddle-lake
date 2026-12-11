@@ -10,7 +10,9 @@ mod grants;
 mod groups;
 mod jobs;
 mod marts;
+mod oltp;
 mod outbox;
+mod policies;
 mod queue;
 mod tables;
 mod workspaces;
@@ -29,7 +31,8 @@ use crate::application::{AppError, AppResult};
 use crate::domain::Tenant;
 use crate::ports::{
     CatalogRepository, GrantRepository, GroupRepository, JobRepository, MartRepository,
-    TableRepository, TupleOutbox, UnitOfWork, UnitOfWorkFactory, WorkspaceRepository,
+    OltpRepository, PolicyRepository, PrincipalRepository, TableRepository, TupleOutbox,
+    UnitOfWork, UnitOfWorkFactory, WorkspaceRepository,
 };
 
 static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
@@ -148,6 +151,15 @@ impl UnitOfWork for PgUnitOfWork {
         self
     }
     fn marts(&mut self) -> &mut dyn MartRepository {
+        self
+    }
+    fn policies(&mut self) -> &mut dyn PolicyRepository {
+        self
+    }
+    fn principals(&mut self) -> &mut dyn PrincipalRepository {
+        self
+    }
+    fn oltp(&mut self) -> &mut dyn OltpRepository {
         self
     }
     fn outbox(&mut self) -> &mut dyn TupleOutbox {

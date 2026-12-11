@@ -10,27 +10,40 @@ AI-assisted analysis — with workspace-level isolation throughout.
 
 ## Status
 
-Early. The repository holds the design as a contract bundle; there is nothing
-to build or run yet.
+Phases 1 and 2 are built; phase 3 (row filters and masks, operational
+Postgres sync, hybrid mode) is in progress. What exists today: a Rust
+metastore (Unity Catalog subset, Iceberg REST, OpenFGA checks, STS
+credential vending, workspaces, bindings, groups, scheduler), a DuckDB worker,
+an outbound-only data-plane agent, ClickHouse serving through a query gateway,
+and end-to-end tests. There is no web UI yet.
 
 The design lives in [`contracts/`](contracts/), not in this README:
 [`business-spec.yaml`](contracts/business-spec.yaml) (domain and privileges),
-[`openapi.yaml`](contracts/openapi.yaml) (API) and
+[`openapi.yaml`](contracts/openapi.yaml) (API),
 [`architecture.yaml`](contracts/architecture.yaml) (components, deployment
-modes, decisions). Diagrams generated from them are in
+modes, decisions, rollout) and [`agent.proto`](contracts/agent.proto)
+(data-plane agent stream). Diagrams generated from them are in
 [`assets/diagrams/`](assets/diagrams/).
+
+To run it locally, see the Quickstart in the docs site
+(`cd site && npm install && npm run dev`, then open
+`http://localhost:4321/get-started/quickstart-local-stack/`) or the run
+section of [`CLAUDE.md`](CLAUDE.md).
 
 ## Layout
 
 | Path | What it holds |
 |------|---------------|
-| `CLAUDE.md` | Index for AI coding agents: working agreement and pointers |
-| `AGENTS.md` | The same rules for non-Claude agents |
-| `contracts/` | The design as data: domain spec, API, architecture (single source of truth) |
-| `tests/test_spec.py` | Guards that keep the contracts consistent |
+| `contracts/` | The design as data: domain spec, API, architecture, agent protocol (single source of truth) |
+| `crates/` | Rust: `metastore`, `worker`, `agent`, `query-gateway`, `oltp`, `e2e` |
+| `authz/` | OpenFGA model and its tests |
+| `dev/` | Local development stack (compose), bootstrap and dev CA scripts |
+| `site/` | Documentation site (Astro Starlight); reference pages are generated from `contracts/` |
+| `tests/test_spec.py` | Guards that keep the contracts and the code consistent |
 | `assets/diagrams/` | Diagrams generated from the contracts (`.svg` + editable `.excalidraw`) |
+| `CLAUDE.md`, `AGENTS.md` | Index and rules for AI coding agents |
 | `docs/claude/` | Conventions and incident journal |
 
 ## License
 
-No license has been chosen yet, so all rights are reserved for now.
+[Apache-2.0](LICENSE).

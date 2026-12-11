@@ -1,6 +1,7 @@
 //! The only statements the gateway runs: one SELECT over marts of the
 //! caller's workspace. Parsed with sqlparser (ClickHouse dialect); the
-//! re-rendered AST is what runs, so what was checked is what executes.
+//! re-rendered AST (after the policy rewrite) is what runs, so what was
+//! checked is what executes.
 
 use sqlparser::ast::{ObjectName, Query, Statement, TableFactor, Visit, Visitor};
 use sqlparser::dialect::ClickHouseDialect;
@@ -22,16 +23,49 @@ pub enum SqlError {
     TableFunction,
     #[error("{0} is not a mart of this workspace")]
     OutsideWorkspace(String),
+    #[error("backslashes are not allowed in a serving query")]
+    Backslash,
+    /// The policy rewrite could not be built (a server-side fault).
+    #[error("the policy rewrite failed: {0}")]
+    Policy(String),
 }
 
 /// A checked serving query.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ServingQuery {
-    /// The statement as it will run.
+    /// The parsed statement; the policy rewrite changes it before it runs.
+    pub statement: Statement,
+    /// The statement as parsed, rendered.
     pub sql: String,
     /// Every table name it references (unqualified). CTE names may be here
-    /// too: a name that is not a mart is not served.
+    /// too: a name that is neither a mart nor a CTE is not served.
     pub tables: BTreeSet<String>,
+    /// Names the statement defines with WITH.
+    pub ctes: BTreeSet<String>,
+}
+
+/// The mart a relation names: a bare name, or one qualified with `database`.
+pub fn mart_name(relation: &ObjectName, database: &str) -> Option<String> {
+    let mut parts = Vec::new();
+    for part in &relation.0 {
+        parts.push(part.as_ident()?.value.clone());
+    }
+    match parts.as_slice() {
+        [table] => Some(table.clone()),
+        [db, table] if db == database => Some(table.clone()),
+        _ => None,
+    }
+}
+
+/// The statement as it will run. ClickHouse reads backslash escapes in
+/// quoted strings and names that the renderer does not write, so a rendered
+/// backslash could change what the engine parses: refuse it.
+pub fn render(statement: &Statement) -> Result<String, SqlError> {
+    let sql = statement.to_string();
+    if sql.contains('\\') {
+        return Err(SqlError::Backslash);
+    }
+    Ok(sql)
 }
 
 /// Parses `sql`; table names may be bare or qualified with `database`.
@@ -47,19 +81,23 @@ pub fn parse(sql: &str, database: &str) -> Result<ServingQuery, SqlError> {
     let mut refs = References {
         database,
         tables: BTreeSet::new(),
+        ctes: BTreeSet::new(),
     };
     if let ControlFlow::Break(e) = statement.visit(&mut refs) {
         return Err(e);
     }
     Ok(ServingQuery {
-        sql: statement.to_string(),
+        sql: render(statement)?,
+        statement: statement.clone(),
         tables: refs.tables,
+        ctes: refs.ctes,
     })
 }
 
 struct References<'a> {
     database: &'a str,
     tables: BTreeSet<String>,
+    ctes: BTreeSet<String>,
 }
 
 impl Visitor for References<'_> {
@@ -71,6 +109,9 @@ impl Visitor for References<'_> {
         }
         if query.format_clause.is_some() {
             return ControlFlow::Break(SqlError::Clause("FORMAT"));
+        }
+        for cte in query.with.iter().flat_map(|w| &w.cte_tables) {
+            self.ctes.insert(cte.alias.name.value.clone());
         }
         ControlFlow::Continue(())
     }
@@ -85,19 +126,16 @@ impl Visitor for References<'_> {
     }
 
     fn pre_visit_relation(&mut self, relation: &ObjectName) -> ControlFlow<SqlError> {
-        let mut parts = Vec::new();
-        for part in &relation.0 {
-            let Some(ident) = part.as_ident() else {
-                return ControlFlow::Break(SqlError::TableFunction);
-            };
-            parts.push(ident.value.clone());
+        if relation.0.iter().any(|p| p.as_ident().is_none()) {
+            return ControlFlow::Break(SqlError::TableFunction);
         }
-        match parts.as_slice() {
-            [table] => self.tables.insert(table.clone()),
-            [db, table] if db == self.database => self.tables.insert(table.clone()),
-            _ => return ControlFlow::Break(SqlError::OutsideWorkspace(relation.to_string())),
-        };
-        ControlFlow::Continue(())
+        match mart_name(relation, self.database) {
+            Some(table) => {
+                self.tables.insert(table);
+                ControlFlow::Continue(())
+            }
+            None => ControlFlow::Break(SqlError::OutsideWorkspace(relation.to_string())),
+        }
     }
 }
 
@@ -154,5 +192,15 @@ mod tests {
             assert_eq!(parse(sql, DB), Err(expected), "{sql}");
         }
         assert!(matches!(parse("SELEC 1", DB), Err(SqlError::Parse(_))));
+        assert_eq!(
+            parse(r"SELECT * FROM m WHERE v = 'a\\'", DB),
+            Err(SqlError::Backslash)
+        );
+    }
+
+    #[test]
+    fn knows_cte_names() {
+        let q = parse("WITH t AS (SELECT * FROM m) SELECT * FROM t", DB).unwrap();
+        assert_eq!(q.ctes.into_iter().collect::<Vec<_>>(), vec!["t"]);
     }
 }

@@ -59,10 +59,16 @@ pub enum JobKind {
     Sql,
     /// Copy a lake table into the serving engine at a pinned snapshot.
     ServeCopy,
+    /// Copy a lake table into an OLTP Postgres table at a pinned snapshot.
+    SyncTable,
+    /// Apply committed Postgres changes to a lake table (business-spec oltp).
+    ChangeFeed,
+    /// Create or drop the Postgres database behind a database instance.
+    OltpProvision,
 }
 
 impl JobKind {
-    pub const ALL: [JobKind; 7] = [
+    pub const ALL: [JobKind; 10] = [
         JobKind::Ingest,
         JobKind::Transform,
         JobKind::QualityScan,
@@ -70,10 +76,19 @@ impl JobKind {
         JobKind::Export,
         JobKind::Sql,
         JobKind::ServeCopy,
+        JobKind::SyncTable,
+        JobKind::ChangeFeed,
+        JobKind::OltpProvision,
     ];
 
     /// Kinds a data-plane agent can run today; other kinds wait for their runner.
-    pub const AGENT_KINDS: [JobKind; 2] = [JobKind::Sql, JobKind::ServeCopy];
+    pub const AGENT_KINDS: [JobKind; 5] = [
+        JobKind::Sql,
+        JobKind::ServeCopy,
+        JobKind::SyncTable,
+        JobKind::ChangeFeed,
+        JobKind::OltpProvision,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -84,6 +99,9 @@ impl JobKind {
             JobKind::Export => "export",
             JobKind::Sql => "sql",
             JobKind::ServeCopy => "serve_copy",
+            JobKind::SyncTable => "sync_table",
+            JobKind::ChangeFeed => "change_feed",
+            JobKind::OltpProvision => "oltp_provision",
         }
     }
 
@@ -243,37 +261,62 @@ impl Job {
     }
 }
 
-/// A `sql` job names its catalog and statement; a `serve_copy` job is pinned
-/// to a snapshot. Other kinds carry free-form payloads.
+/// The payload fields an agent kind needs: (text fields, integer fields).
+fn required_fields(kind: JobKind) -> (&'static [&'static str], &'static [&'static str]) {
+    match kind {
+        JobKind::Sql => (&["catalog", "sql"], &[]),
+        JobKind::ServeCopy => (
+            &["mart_id", "source_table", "target_table"],
+            &["snapshot_id"],
+        ),
+        JobKind::SyncTable => (
+            &[
+                "synced_table_id",
+                "catalog",
+                "source_table",
+                "source_table_id",
+                "database",
+                "target_table",
+            ],
+            &["snapshot_id"],
+        ),
+        JobKind::ChangeFeed => (
+            &[
+                "change_feed_id",
+                "catalog",
+                "database",
+                "source_table",
+                "target_table",
+                "slot_name",
+            ],
+            &[],
+        ),
+        JobKind::OltpProvision => (&["instance_id", "database"], &[]),
+        _ => (&[], &[]),
+    }
+}
+
+/// Agent kinds carry the fields their runner needs (a `sql` job its catalog
+/// and statement, a copy its pinned snapshot); other kinds are free-form.
 fn validate_payload(kind: JobKind, payload: &Value) -> Result<(), DomainError> {
-    let text = |key: &str| {
+    let (texts, ints) = required_fields(kind);
+    let text_ok = |key: &&str| {
         payload
-            .get(key)
+            .get(*key)
             .and_then(Value::as_str)
             .is_some_and(|v| !v.is_empty())
     };
-    let ok = match kind {
-        JobKind::Sql => text("catalog") && text("sql"),
-        JobKind::ServeCopy => {
-            text("mart_id")
-                && text("source_table")
-                && text("target_table")
-                && payload.get("snapshot_id").and_then(Value::as_i64).is_some()
-        }
-        _ => true,
-    };
-    if ok {
-        Ok(())
-    } else {
-        Err(DomainError::Invalid(format!(
-            "a {} job needs {}",
-            kind.as_str(),
-            match kind {
-                JobKind::Sql => "payload.catalog and payload.sql",
-                _ => "payload.mart_id, source_table, target_table and snapshot_id",
-            }
-        )))
+    let int_ok = |key: &&str| payload.get(*key).and_then(Value::as_i64).is_some();
+    if texts.iter().all(text_ok) && ints.iter().all(int_ok) {
+        return Ok(());
     }
+    let mut names: Vec<&str> = texts.to_vec();
+    names.extend_from_slice(ints);
+    Err(DomainError::Invalid(format!(
+        "a {} job needs payload.{}",
+        kind.as_str(),
+        names.join(", payload.")
+    )))
 }
 
 #[cfg(test)]

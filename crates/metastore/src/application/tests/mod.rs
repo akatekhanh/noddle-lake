@@ -4,7 +4,9 @@
 
 mod behaviour;
 mod fakes;
+mod oltp;
 mod phase2;
+mod policies;
 mod recording;
 mod scheduler;
 
@@ -80,6 +82,51 @@ pub struct Seeded {
     pub group: String,
     pub spare_group: String,
     pub mart: String,
+    pub oltp: SeededOltp,
+}
+
+/// Instance db1 with a triggered synced table and a feed each to use, plus
+/// spares to delete (instance db2, one synced table, one feed).
+pub struct SeededOltp {
+    pub synced: String,
+    pub spare_synced: String,
+    pub feed: String,
+    pub spare_feed: String,
+}
+
+async fn seed_oltp(h: &Harness) -> SeededOltp {
+    use super::oltp::{CreateChangeFeed, CreateInstance, CreateSyncedTable};
+    let admin = int("admin");
+    let s = &h.services.oltp;
+    for name in ["db1", "db2"] {
+        let req = CreateInstance { name: name.into() };
+        s.create_instance(&admin, req).await.unwrap();
+    }
+    let mut synced = Vec::new();
+    for target in ["public.s1", "public.s2"] {
+        let req = CreateSyncedTable {
+            instance: "db1".into(),
+            source_table: "c.s.t3".into(),
+            target_table: target.into(),
+            mode: Some("TRIGGERED".into()),
+        };
+        synced.push(s.create_synced(&admin, req).await.unwrap().id.to_string());
+    }
+    let mut feeds = Vec::new();
+    for (source, target) in [("f1", "c.s.t"), ("f2", "c.s.t2")] {
+        let req = CreateChangeFeed {
+            instance: "db1".into(),
+            source_table: source.into(),
+            target_table: target.into(),
+        };
+        feeds.push(s.create_feed(&admin, req).await.unwrap().id.to_string());
+    }
+    SeededOltp {
+        synced: synced[0].clone(),
+        spare_synced: synced[1].clone(),
+        feed: feeds[0].clone(),
+        spare_feed: feeds[1].clone(),
+    }
 }
 
 /// Metastore, catalog c, schema s, tables t, t2 and t3 (t3 has a snapshot), one job.
@@ -175,11 +222,13 @@ async fn seed(h: &Harness) -> Seeded {
         .unwrap()
         .id
         .to_string();
+    let oltp = seed_oltp(h).await;
     Seeded {
         job,
         workspace,
         group,
         spare_group,
         mart,
+        oltp,
     }
 }

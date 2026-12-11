@@ -1,0 +1,54 @@
+---
+title: Concepts
+description: Planes, the catalog and its securables, workspaces, jobs, vended credentials and marts.
+---
+
+import ModeSwitcher from '../../../components/ModeSwitcher.astro';
+
+## Planes
+
+Noddle Lake is split into three planes. The split is what lets the data stay in a customer's account while we run the rest.
+
+- **Control plane** - the API gateway, the scheduler, the fleet controller and (later) the web UI. It records work; it never runs long work inline (P-PLANE-01).
+- **Governance plane** - the metastore, OpenFGA and the policy layer, always deployed together. It decides who may do what and signs storage grants.
+- **Data plane** - the data-plane agent, DuckDB job workers, sync workers, the query gateway, ClickHouse, operational Postgres and object storage. Everything that touches table data or query results.
+
+![Architecture: control, governance and data planes and their components](/diagrams/architecture.svg)
+
+Where each plane runs depends on the deployment mode:
+
+<ModeSwitcher components={['api_gateway', 'scheduler', 'metastore', 'openfga', 'data_plane_agent', 'duckdb_worker', 'query_gateway', 'object_storage']} />
+
+## The catalog
+
+One metastore per account holds every securable in a three-level namespace, `catalog.schema.table`, as Unity Catalog does. Tables, views, volumes, functions and models live in schemas; storage credentials, external locations and connections hang off the metastore. Lake tables are Iceberg; serving tables and operational databases are meant to join the same catalog through connections (ADR-004).
+
+The metastore speaks two wire protocols over the same objects: the Unity Catalog REST API under `/api/2.1/unity-catalog` and the Iceberg REST catalog under `/api/2.1/unity-catalog/iceberg`. Engines use whichever they support.
+
+## Privileges, ownership and workspaces
+
+Access is granted with Unity Catalog privileges such as `USE CATALOG`, `SELECT` and `MODIFY`. A privilege takes effect only together with usage on every ancestor: reading a table needs `SELECT` on it (or a parent) plus `USE SCHEMA` and `USE CATALOG`. Every securable has one owner; owning a container lets you manage its children but not read their data.
+
+Every call is made **in a workspace**, which travels in the token. A principal acts only in workspaces it is a member of, and a catalog can be isolated so it is reachable only from the workspaces bound to it. The exact rules are in the [Privileges reference](/reference/generated/privileges/).
+
+Each check is an OpenFGA query on a `can_*` relation; grants and memberships reach OpenFGA through the metastore's outbox in the same transaction that records them, so a revoke applies to the very next request.
+
+## Jobs and the agent
+
+Long work is a **job**: a row in the metastore database with a state machine (`pending`, `running`, `succeeded`, `failed`, `cancelled`). Submitting one returns `202` at once. A **data-plane agent** keeps an outbound gRPC stream open to the control plane over mutual TLS, receives job offers, claims a job under a lease and runs it in a fresh DuckDB worker process as the job's **run-as principal**. If the agent stops renewing the lease, the job returns to `pending` for another agent.
+
+## Vended credentials
+
+Engines never hold long-lived storage keys (P-CRED-01). When an engine loads a table through the catalog, the metastore checks the caller's privileges and returns short-lived STS credentials limited to that table's storage prefix, together with the storage endpoint, so the engine needs no storage configuration of its own.
+
+![Request paths: a job reading and writing a table, a dashboard query, a grant change](/diagrams/request-paths.svg)
+
+## Marts and the query gateway
+
+A **mart** is a copy of a lake table in ClickHouse, pinned to one Iceberg snapshot and refreshed on request. Dashboards query marts through the **query gateway**, which runs in the data plane, accepts only a short-lived data token, checks `SELECT` on each mart's source table and runs the query as the workspace's read-only ClickHouse user. Rows go from the gateway to the browser without passing through the control plane.
+
+## Next steps
+
+- [Quickstart (local stack)](/get-started/quickstart-local-stack/) - see every concept above working.
+- [Catalog model](/guides/governance/catalog-model/) - names, securables and the two APIs in detail.
+- [Glossary](/reference/generated/glossary/) - every plane, component and job state.

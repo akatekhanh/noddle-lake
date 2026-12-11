@@ -45,12 +45,60 @@ pub struct SchedulerConfig {
     pub job_token_ttl_secs: i64,
 }
 
+/// Where the planes run (ADR-002); LAKE_DEPLOYMENT_MODE, default saas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeploymentMode {
+    Saas,
+    Hybrid,
+}
+
+/// How the metastore reaches table storage.
+#[derive(Clone, Debug)]
+pub enum StorageConfig {
+    /// saas: the metastore holds the S3 and STS identities.
+    Direct { s3: S3Config, sts: StsConfig },
+    /// hybrid: no storage credential at all (AC-HYB-01). Grants are signed
+    /// with this Ed25519 key (LAKE_GRANT_SIGNING_KEY, a PKCS#8 PEM file) and
+    /// metadata files are relayed to an agent.
+    Hybrid { grant_signing_key: String },
+}
+
+/// Settings a hybrid metastore must not have: any of them would put a
+/// storage endpoint or identity in the control plane. LAKE_S3_BUCKET stays
+/// allowed: the bucket name is part of every table location (M1).
+pub const HYBRID_FORBIDDEN: &[&str] = &[
+    "LAKE_S3_ENDPOINT",
+    "LAKE_S3_REGION",
+    "LAKE_S3_ACCESS_KEY",
+    "LAKE_S3_SECRET_KEY",
+    "LAKE_STS_ENDPOINT",
+    "LAKE_STS_ACCESS_KEY",
+    "LAKE_STS_SECRET_KEY",
+    "LAKE_STS_ROLE_ARN",
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+];
+
+/// The forbidden settings that are set (empty means none).
+pub fn hybrid_violations(get: &dyn Fn(&str) -> Option<String>) -> Vec<&'static str> {
+    HYBRID_FORBIDDEN
+        .iter()
+        .copied()
+        .filter(|key| get(key).is_some_and(|v| !v.is_empty()))
+        .collect()
+}
+
 #[derive(Clone, Debug)]
 pub struct Config {
     pub database_url: String,
     pub openfga_url: String,
-    pub s3: S3Config,
-    pub sts: StsConfig,
+    pub mode: DeploymentMode,
+    /// Bucket of managed table locations.
+    pub bucket: String,
+    /// Lifetime of vended credentials or grants; 900..=3600 s (AC-CRED-01).
+    pub cred_ttl_secs: u32,
+    pub storage: StorageConfig,
     pub dev_auth: bool,
     pub metastore_admins: Vec<String>,
     /// Account admins (LAKE_ACCOUNT_ADMINS; defaults to the metastore admins).
@@ -119,6 +167,52 @@ fn var_or(name: &str, default: &str) -> String {
         .unwrap_or_else(|| default.to_string())
 }
 
+fn deployment_mode() -> Result<DeploymentMode> {
+    match var_or("LAKE_DEPLOYMENT_MODE", "saas").as_str() {
+        "saas" => Ok(DeploymentMode::Saas),
+        "hybrid" => Ok(DeploymentMode::Hybrid),
+        other => bail!(
+            "LAKE_DEPLOYMENT_MODE must be saas or hybrid (got {other}); byoc runs as saas in the customer's account"
+        ),
+    }
+}
+
+/// saas: the S3 and STS identities, both required.
+fn direct_storage(bucket: &str, duration_secs: u32) -> Result<StorageConfig> {
+    let s3 = S3Config {
+        endpoint: var("LAKE_S3_ENDPOINT")?,
+        region: var_or("LAKE_S3_REGION", "us-east-1"),
+        bucket: bucket.to_string(),
+        access_key: var("LAKE_S3_ACCESS_KEY")?,
+        secret_key: var("LAKE_S3_SECRET_KEY")?,
+    };
+    let sts = StsConfig {
+        endpoint: var_or("LAKE_STS_ENDPOINT", &s3.endpoint),
+        access_key: var_or("LAKE_STS_ACCESS_KEY", &s3.access_key),
+        secret_key: var_or("LAKE_STS_SECRET_KEY", &s3.secret_key),
+        role_arn: var_or(
+            "LAKE_STS_ROLE_ARN",
+            "arn:aws:iam::000000000000:role/lake-vending",
+        ),
+        duration_secs,
+    };
+    Ok(StorageConfig::Direct { s3, sts })
+}
+
+/// hybrid: fail fast on any storage setting; the signing key is required.
+fn hybrid_storage() -> Result<StorageConfig> {
+    let set = hybrid_violations(&|k| std::env::var(k).ok());
+    if !set.is_empty() {
+        bail!(
+            "LAKE_DEPLOYMENT_MODE=hybrid holds no storage credential: unset {}",
+            set.join(", ")
+        );
+    }
+    let grant_signing_key = var("LAKE_GRANT_SIGNING_KEY")
+        .context("hybrid signs storage grants (run dev/pki.sh for a dev key)")?;
+    Ok(StorageConfig::Hybrid { grant_signing_key })
+}
+
 impl Config {
     pub fn from_env() -> Result<Self> {
         let listen: SocketAddr = var_or("LAKE_LISTEN", "127.0.0.1:8480")
@@ -129,25 +223,15 @@ impl Config {
             Ok(v) if !v.is_empty() => v,
             _ => bail!("LAKE_OPENFGA_URL is required (the HTTP API; gRPC is not used yet)"),
         };
-        let s3 = S3Config {
-            endpoint: var("LAKE_S3_ENDPOINT")?,
-            region: var_or("LAKE_S3_REGION", "us-east-1"),
-            bucket: var_or("LAKE_S3_BUCKET", "lake"),
-            access_key: var("LAKE_S3_ACCESS_KEY")?,
-            secret_key: var("LAKE_S3_SECRET_KEY")?,
-        };
-        let duration_secs: u32 = var_or("LAKE_CRED_TTL_SECS", "3600")
-            .parse()
-            .context("LAKE_CRED_TTL_SECS")?;
-        let sts = StsConfig {
-            endpoint: var_or("LAKE_STS_ENDPOINT", &s3.endpoint),
-            access_key: var_or("LAKE_STS_ACCESS_KEY", &s3.access_key),
-            secret_key: var_or("LAKE_STS_SECRET_KEY", &s3.secret_key),
-            role_arn: var_or(
-                "LAKE_STS_ROLE_ARN",
-                "arn:aws:iam::000000000000:role/lake-vending",
-            ),
-            duration_secs: duration_secs.clamp(900, 3600),
+        let mode = deployment_mode()?;
+        let bucket = var_or("LAKE_S3_BUCKET", "lake");
+        let cred_ttl_secs = var_or("LAKE_CRED_TTL_SECS", "3600")
+            .parse::<u32>()
+            .context("LAKE_CRED_TTL_SECS")?
+            .clamp(900, 3600);
+        let storage = match mode {
+            DeploymentMode::Saas => direct_storage(&bucket, cred_ttl_secs)?,
+            DeploymentMode::Hybrid => hybrid_storage()?,
         };
         let metastore_admins = list("LAKE_METASTORE_ADMINS");
         let mut account_admins = list("LAKE_ACCOUNT_ADMINS");
@@ -160,8 +244,10 @@ impl Config {
         let cfg = Config {
             database_url: var("LAKE_DATABASE_URL")?,
             openfga_url,
-            s3,
-            sts,
+            mode,
+            bucket,
+            cred_ttl_secs,
+            storage,
             dev_auth,
             metastore_admins,
             account_admins,
@@ -187,6 +273,11 @@ impl Config {
                 "no authentication is configured: set LAKE_DEV_AUTH=1 for local development (ADR-016 is open)"
             );
         }
+        if self.mode == DeploymentMode::Hybrid && self.scheduler.agent.is_none() {
+            bail!(
+                "hybrid relays metadata over the agent stream: set LAKE_AGENT_SERVER_TLS_CERT, _KEY and _CA"
+            );
+        }
         if self.scheduler.agent.is_some() && self.scheduler.token_key.is_none() {
             bail!("the agent server needs LAKE_TOKEN_KEY to sign job catalog tokens");
         }
@@ -197,5 +288,27 @@ impl Config {
             bail!("LAKE_LIST_SCAN_BUDGET must be positive");
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hybrid_refuses_every_storage_setting_but_the_bucket_name() {
+        let none = |_: &str| None;
+        assert!(hybrid_violations(&none).is_empty());
+        let bucket_only = |k: &str| (k == "LAKE_S3_BUCKET").then(|| "lake".to_string());
+        assert!(hybrid_violations(&bucket_only).is_empty());
+        let leaky = |k: &str| {
+            matches!(k, "LAKE_STS_SECRET_KEY" | "LAKE_S3_ENDPOINT").then(|| "x".to_string())
+        };
+        assert_eq!(
+            hybrid_violations(&leaky),
+            vec!["LAKE_S3_ENDPOINT", "LAKE_STS_SECRET_KEY"]
+        );
+        let empty = |_: &str| Some(String::new());
+        assert!(hybrid_violations(&empty).is_empty());
     }
 }

@@ -187,13 +187,16 @@ ownership:
     role: Rust workspace root; crates keep their own dependencies.
   - file: crates
     owner: ARCHITECT
-    role: Rust crates - metastore (governance plane), worker (DuckDB jobs), e2e (phase-1 exit tests).
+    role: Rust crates - metastore (governance plane, scheduler, policy layer), worker (DuckDB jobs), agent (data plane), query-gateway, oltp, e2e (exit tests).
   - file: authz
     owner: ARCHITECT
     role: OpenFGA model and its .fga.yaml tests (ADR-005).
   - file: dev
     owner: ARCHITECT
     role: Local development stack (compose) and bootstrap; never deployed (ADR-017).
+  - file: site
+    owner: ARCHITECT
+    role: Documentation site (ADR-022); reference pages are generated from the contracts (P-DOCS-01).
   - file: CLAUDE.md
     owner: USER
     role: Agent index; points at contracts, never restates them.
@@ -260,12 +263,23 @@ components:
   - id: policy_layer
     plane: governance
     tech: Rust
-    does: Compiles row filters and column masks into query rewrites
+    does: >-
+      Compiles row filters and column masks (business-spec policies) per
+      principal into query rewrites. Co-located in the metastore process from
+      phase 3; the query gateway asks it per query (resolvePolicies) with the
+      caller's data token, so policies are never cached in the data plane.
     placement: { saas: ours, hybrid: ours, byoc: customer }
   - id: data_plane_agent
     plane: data
     tech: Rust
-    does: Outbound-only gRPC stream to the control plane on 443 over mTLS (P-AGENT-01); claims jobs; mints STS credentials with prefix session policies; the only path from job sandboxes to the catalog
+    does: >-
+      Outbound-only gRPC stream to the control plane on 443 over mTLS
+      (P-AGENT-01); claims jobs; mints STS credentials with prefix session
+      policies; the only path from job sandboxes to the catalog. In hybrid it
+      hosts a loopback-only catalog proxy for its workers, swaps each signed
+      grant in a catalog response for credentials it mints, and writes the
+      Iceberg metadata files the metastore relays over the stream. It never
+      listens on a non-loopback address.
     holds: [storage credentials]
     placement: { saas: ours, hybrid: customer, byoc: customer }
   - id: duckdb_worker
@@ -409,7 +423,7 @@ docs_site:
         - title: Data governance with the catalog
           pages: [Catalog model, Privileges and ownership, Workspaces and bindings, Storage credentials, Lineage]
         - title: Administration
-          pages: [Accounts and workspaces, Users, groups and service principals, Deployment modes]
+          pages: [Accounts and workspaces, "Users, groups and service principals", Deployment modes]
         - title: Security and compliance
           pages: [Data boundary, Network and the data-plane agent, Audit]
     - section: Develop
@@ -417,7 +431,7 @@ docs_site:
     - section: Reference
       pages: [REST API, Privileges, Error codes, Deployment modes, Glossary]
     - section: Release notes
-      pages: [Phase 1, Phase 2]
+      pages: [Phase 1, Phase 2, Phase 3]
   generated:
     - page: Reference/REST API
       from: contracts/openapi.yaml
@@ -448,7 +462,10 @@ runtime:
     - assets/diagrams/architecture.svg
     - assets/diagrams/deployment-modes.svg
     - assets/diagrams/request-paths.svg
-  local: Nothing runs yet. Ports are unassigned; see ../CLAUDE.md before choosing.
+  local: >-
+    Dev stack via dev/compose.yaml, then dev/bootstrap.sh and dev/pki.sh; the
+    Rust binaries run as local processes. Ports and run steps are in
+    ../CLAUDE.md (Status, Dev ports).
 
 deploy:
   policy: No deployable artifact yet. Deployment modes are ADR-002; packaging is ADR-017.
@@ -461,9 +478,11 @@ deploy:
 
 commands:
   test: uv run --with pytest --with pyyaml --with jsonschema pytest tests/test_spec.py -q
+  test_rust: set -a; . ./.env; set +a; cargo test --workspace
+  test_authz: docker run --rm -v "$PWD/authz:/authz" openfga/cli model test --tests /authz/model.fga.yaml
   audit: python3 ~/.claude/skills/contract-first/scripts/contract_audit.py .
-  lint: none yet
-  build: none yet
+  lint: cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings
+  build: cargo build --workspace; (cd site && npm run build)
 
 config: {}
 
@@ -974,4 +993,31 @@ rollout:
       - ADR-016 open - dev tokens stand in for OIDC; groups come from SCIM calls, not an IdP.
       - ADR-020 open - workers run as unsandboxed local processes in dev; the sandbox is not part of phase 2.
       - ADR-017 open - compose for local development only.
-  phase_3: OLTP synced tables and change feed, row filters and masks, hybrid deployment.
+  phase_3:
+    goal: >-
+      Governance reaches inside a table and across planes: row filters and
+      column masks compiled by the policy layer and applied by the query
+      gateway; operational Postgres kept in sync with the lake in both
+      directions; and a hybrid mode in which the control plane holds no
+      storage credential at all.
+    exit_criteria:
+      - AC-POL-01, AC-POL-02, AC-POL-03, AC-POL-04, AC-CRED-02, AC-OLTP-01, AC-OLTP-02, AC-OLTP-03, AC-HYB-01 and AC-BOUND-01 covered by tests.
+      - Policy expressions are parsed and checked against business-spec policies.expression_language when set; the compiled rewrite is a parsed tree, never string concatenation of caller input.
+      - A synced table and a change feed each run as agent jobs (kinds sync_table and change_feed) through the OltpProvider interface over the Postgres wire protocol only (ADR-014).
+      - The change feed uses core Postgres logical decoding (no extensions); the last applied source LSN is committed atomically with the lake data, and the slot advances only after that commit.
+      - Hybrid mode runs the metastore with no S3 or STS configuration - it signs grants and relays Iceberg metadata writes over the agent stream; DuckDB jobs and marts work unchanged through the agent's loopback catalog proxy.
+      - An end-to-end test shows the metastore process opens no connection to object storage, ClickHouse or OLTP Postgres in hybrid mode.
+      - The phase-3 x-planned-operations are implemented and moved into paths.
+    scope_cuts:
+      - Synced table modes snapshot and triggered only; continuous mode comes later.
+      - The API hands out no Postgres credentials; per-principal Postgres roles derived from grants come later (P-SOT-01).
+      - One dev OLTP server stands in for CloudNativePG; the CloudNativePG provider waits for ADR-017.
+      - Database instances have no grant endpoint yet - the owner is the only CAN_USE / CAN_MANAGE holder; dropping a synced table or change feed leaves its Postgres table or slot until the instance is dropped; a new change feed does not backfill existing rows.
+      - In hybrid, external engines get no storage credentials (only the data plane may mint them); a customer-side catalog endpoint for them comes later.
+      - Hybrid runs as separate local processes, not separate networks or images; containerised topologies wait for ADR-017.
+      - In hybrid the metastore keeps one storage setting, the bucket name (LAKE_S3_BUCKET), because it is part of every table location; it holds no key.
+      - Agent-minted credentials live as long as the grant has left, but never less than 900 s (the STS minimum), so they can outlive a nearly expired grant by up to 15 minutes.
+      - The metadata relay uses the most recently connected agent; per-workspace agent routing comes later.
+    defaults_used:
+      - ADR-019 open - in hybrid the governance plane stays in the control plane, holding M1 only.
+      - ADR-016, ADR-017, ADR-020 as in phase 2.

@@ -1,10 +1,12 @@
-//! Temporary table credentials (P-CRED-01, AC-CRED-01, AC-PERM-08).
+//! Temporary table credentials (P-CRED-01, AC-CRED-01, AC-PERM-08), never for
+//! a table whose policies restrict the caller (AC-POL-03, AC-CRED-02).
 
 use std::sync::Arc;
 
 use uuid::Uuid;
 
-use super::{AppError, AppResult, Core, Missing};
+use super::authz::Guard;
+use super::{AppError, AppResult, Core, Missing, policies};
 use crate::domain::{AuthzKind, Principal, Table, TableState};
 use crate::ports::{Access, CredentialRequest, VendedCredential};
 
@@ -62,18 +64,10 @@ impl CredentialService {
             .filter(|t| t.state == TableState::Active)
             .ok_or_else(|| AppError::not_found(Missing::Table, table_id))?;
         drop(uow);
-        g.check("check table SELECT", AuthzKind::Table, t.id)
-            .await?;
-        if operation == TableOperation::ReadWrite {
-            g.check("check table MODIFY", AuthzKind::Table, t.id)
-                .await?;
-        }
-        g.check(
-            "check schema EXTERNAL USE SCHEMA when external",
-            AuthzKind::Schema,
-            t.schema_id,
-        )
-        .await?;
+        authorize(&g, &t, operation).await?;
+        let mut uow = self.core.begin(p.tenant).await?;
+        policies::storage_gate(uow.as_mut(), p, t.id).await?;
+        drop(uow);
         let access = match operation {
             TableOperation::Read => Access::Read,
             TableOperation::ReadWrite => Access::ReadWrite,
@@ -86,6 +80,8 @@ impl CredentialService {
                 location: t.storage_location.clone(),
                 access,
                 principal: p.name.clone(),
+                table_id: t.id,
+                external: p.external,
             })
             .await?;
         Ok(TableCredential {
@@ -93,4 +89,21 @@ impl CredentialService {
             url: t.storage_location,
         })
     }
+}
+
+/// The operation's declared checks: SELECT, MODIFY for READ_WRITE, and
+/// EXTERNAL USE SCHEMA for external engines.
+async fn authorize(g: &Guard<'_>, t: &Table, operation: TableOperation) -> AppResult<()> {
+    g.check("check table SELECT", AuthzKind::Table, t.id)
+        .await?;
+    if operation == TableOperation::ReadWrite {
+        g.check("check table MODIFY", AuthzKind::Table, t.id)
+            .await?;
+    }
+    g.check(
+        "check schema EXTERNAL USE SCHEMA when external",
+        AuthzKind::Schema,
+        t.schema_id,
+    )
+    .await
 }

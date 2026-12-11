@@ -1,4 +1,4 @@
-# Local development stack for phase 1 (ADR-017 default: compose for local dev only).
+# Local development stack (ADR-017 default: compose for local dev only).
 # Usage: cp .env.example .env && docker compose -f dev/compose.yaml --env-file .env up -d
 name: noddle-lake
 services:
@@ -67,7 +67,25 @@ services:
     volumes:
       - clickhouse:/var/lib/clickhouse
 
+  # Operational Postgres for database instances (ADR-014; stands in for
+  # CloudNativePG). Logical decoding feeds the change feed (core only, no extensions).
+  oltp:
+    image: postgres:17
+    command: ["postgres", "-c", "wal_level=logical", "-c", "max_replication_slots=16", "-c", "max_wal_senders=16"]
+    environment:
+      POSTGRES_USER: oltp_admin
+      POSTGRES_PASSWORD: ${LAKE_OLTP_PASSWORD:?set in .env}
+      POSTGRES_DB: postgres
+    ports: ["127.0.0.1:${LAKE_OLTP_PORT:-5443}:5432"]
+    volumes:
+      - oltp:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U oltp_admin -d postgres"]
+      interval: 2s
+      retries: 30
+
 volumes:
   pg:
+  oltp:
   rustfs:
   clickhouse:

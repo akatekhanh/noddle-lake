@@ -1,6 +1,8 @@
 //! In-memory fakes of every port, for fast service tests with no stack.
 
 mod more;
+mod oltp;
+mod policies;
 mod ports;
 mod repos;
 
@@ -12,8 +14,8 @@ use uuid::Uuid;
 
 use crate::application::{AppResult, Deps, Services, Settings};
 use crate::domain::{
-    AclLevel, AdminLevel, Catalog, CatalogBinding, Grant, Group, Job, Mart, Metastore, Schema,
-    SecurableKind, Table, Tenant, TupleOp, Workspace,
+    AclLevel, AdminLevel, Catalog, CatalogBinding, Grant, Group, Job, Mart, Metastore, Policy,
+    Schema, SecurableKind, Table, Tenant, TupleOp, Workspace,
 };
 use crate::ports::*;
 pub use ports::{
@@ -36,6 +38,12 @@ pub struct Mem {
     pub groups: Vec<Group>,
     pub marts: Vec<Mart>,
     pub bindings: Vec<(Uuid, CatalogBinding)>,
+    pub row_filters: Vec<(Uuid, Policy)>,
+    pub masks: Vec<(Uuid, String, Policy)>,
+    pub principals: Vec<(Uuid, String)>,
+    pub instances: Vec<crate::domain::DatabaseInstance>,
+    pub synced: Vec<crate::domain::SyncedTable>,
+    pub feeds: Vec<crate::domain::ChangeFeed>,
 }
 
 pub struct MemUowFactory(pub Arc<Mutex<Mem>>);
@@ -78,6 +86,15 @@ impl UnitOfWork for MemUow {
         self
     }
     fn marts(&mut self) -> &mut dyn MartRepository {
+        self
+    }
+    fn policies(&mut self) -> &mut dyn PolicyRepository {
+        self
+    }
+    fn principals(&mut self) -> &mut dyn PrincipalRepository {
+        self
+    }
+    fn oltp(&mut self) -> &mut dyn OltpRepository {
         self
     }
     fn outbox(&mut self) -> &mut dyn TupleOutbox {

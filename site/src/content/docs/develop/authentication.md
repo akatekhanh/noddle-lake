@@ -1,0 +1,52 @@
+---
+title: Authentication
+description: Development tokens, job tokens and data tokens today; OIDC token exchange once ADR-016 is decided.
+---
+
+Every call carries a bearer token. A token identifies a principal - and, for the API, the calling workspace - and nothing else: groups, roles and grants are looked up at check time (P-AUTHZ-03).
+
+:::caution[Development tokens only]
+ADR-016 (authentication) is open, so its default applies: static development tokens only, never deployable. The metastore refuses to start with `LAKE_DEV_AUTH=1` unless `LAKE_LISTEN` is a loopback address, and refuses to start without it.
+:::
+
+## Platform tokens in development
+
+| Token | Principal | Caller | Workspace |
+| --- | --- | --- | --- |
+| `dev:<name>` | `<name>` | external engine | `default` |
+| `dev:<name>@<workspace>` | `<name>` | external engine | `<workspace>` |
+| `devjob:<name>` | `<name>` | platform job worker (internal) | `default` |
+| `devjob:<name>@<workspace>` | `<name>` | platform job worker (internal) | `<workspace>` |
+
+```sh
+curl -s http://127.0.0.1:8480/api/2.1/unity-catalog/catalogs -H 'Authorization: Bearer dev:alice'
+```
+
+Names need no provisioning. `<workspace>` is a workspace name; an unknown one is `UNAUTHENTICATED`, as is a missing or malformed token. Admin rights come from `LAKE_METASTORE_ADMINS` and `LAKE_ACCOUNT_ADMINS`, not from the token.
+
+**External or internal** matters for one rule: an external engine needs `EXTERNAL USE SCHEMA` before it receives storage credentials; a platform job worker acting for a principal does not. Use `dev:` for your own tools and `devjob:` only to imitate a job.
+
+## Job tokens
+
+When an agent claims a job, the scheduler issues a catalog token for that job, presented as `Bearer job:<token>`. It is an HMAC-SHA256 under `LAKE_TOKEN_KEY` over the claims `{sub, acc, ws, job, exp}`: the run-as principal, account, workspace, job id and expiry (one hour by default, `LAKE_JOB_TOKEN_TTL_SECS`). The worker acts as an internal caller for that principal in that workspace until the token expires. You never create one by hand.
+
+## Data tokens
+
+The query gateway accepts only data tokens, from `POST /api/1.0/lake/data-tokens`:
+
+```sh
+curl -s -X POST http://127.0.0.1:8480/api/1.0/lake/data-tokens \
+  -H 'Authorization: Bearer dev:alice' -H 'Content-Type: application/json' -d '{"ttl_seconds": 600}' | jq
+```
+
+The response holds `token`, `expires_at` (epoch ms) and `gateway_url`. A data token is bound to the caller and the calling workspace, lives at most 15 minutes, and is signed with `LAKE_DATA_TOKEN_KEY`, which the metastore and the gateway share. Its format is specified in the [DataToken schema](/reference/generated/rest-api/#datatoken-schema).
+
+## After ADR-016
+
+The recommended design: users sign in with the customer's identity provider; its OIDC token is exchanged for a platform token, as Unity Catalog's `/auth/tokens` does; users and groups are provisioned by SCIM; service principals get OAuth client credentials from the same token service. The calling workspace will still travel in the token, because catalog bindings depend on it. This is a recommendation until the decision is made.
+
+## Next steps
+
+- [Unity Catalog API](/develop/unity-catalog-api/) - make your first calls.
+- [Users, groups and service principals](/guides/admin/users-groups-and-service-principals/) - identities behind the tokens.
+- [REST API: tokens](/reference/generated/rest-api/#tokens) - the token schemes as specified.

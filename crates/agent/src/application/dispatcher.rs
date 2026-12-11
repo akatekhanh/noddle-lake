@@ -24,6 +24,8 @@ pub enum Action {
 pub struct Dispatcher {
     slots: u32,
     version: String,
+    /// Kinds announced in Hello and claimed from offers.
+    kinds: Vec<JobKind>,
     running: BTreeSet<String>,
     claiming: BTreeSet<String>,
 }
@@ -33,9 +35,16 @@ impl Dispatcher {
         Self {
             slots,
             version: version.to_string(),
+            kinds: JobKind::all().to_vec(),
             running: BTreeSet::new(),
             claiming: BTreeSet::new(),
         }
+    }
+
+    /// Announce and claim only these kinds (e.g. no OLTP kinds without a server).
+    pub fn with_kinds(mut self, kinds: Vec<JobKind>) -> Self {
+        self.kinds = kinds;
+        self
     }
 
     /// Slots not taken by running jobs or outstanding claims.
@@ -51,7 +60,7 @@ impl Dispatcher {
         self.claiming.clear();
         Outbound::Hello {
             agent_version: self.version.clone(),
-            capabilities: JobKind::all().to_vec(),
+            capabilities: self.kinds.clone(),
             free_slots: self.free_slots(),
         }
     }
@@ -86,7 +95,8 @@ impl Dispatcher {
 
     fn on_offer(&mut self, job_id: String, kind: &str) -> Vec<Action> {
         let known = self.running.contains(&job_id) || self.claiming.contains(&job_id);
-        if known || JobKind::parse(kind).is_none() || self.free_slots() == 0 {
+        let runnable = JobKind::parse(kind).is_some_and(|k| self.kinds.contains(&k));
+        if known || !runnable || self.free_slots() == 0 {
             return vec![];
         }
         self.claiming.insert(job_id.clone());

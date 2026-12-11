@@ -30,6 +30,8 @@ tags:
   - name: workspaces
   - name: identity
   - name: serving
+  - name: policies
+  - name: oltp
 security:
   - platformToken: []
 # x-authz (P-AUTHZ-02): what every operation checks, one string each -
@@ -590,7 +592,7 @@ paths:
               type: object
               required: [kind]
               properties:
-                kind: { type: string, enum: [ingest, transform, quality_scan, sync, export, sql, serve_copy] }
+                kind: { type: string, enum: [ingest, transform, quality_scan, sync, export, sql, serve_copy, sync_table, change_feed, oltp_provision] }
                 max_attempts: { type: integer, minimum: 1, maximum: 100, default: 3 }
                 payload: { type: object }
       responses:
@@ -964,17 +966,399 @@ paths:
                   row_count: { type: integer }
                   truncated: { type: boolean }
         default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/tables/{full_name}/policies:
+    get:
+      operationId: getTablePolicies
+      tags: [policies]
+      x-authz: [check table MANAGE]
+      description: The table's row filter and column masks as written (business-spec policies).
+      parameters:
+        - $ref: "#/components/parameters/FullName"
+      responses:
+        "200":
+          description: The table's policies.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TablePolicies" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/tables/{full_name}/row-filter:
+    put:
+      operationId: setRowFilter
+      tags: [policies]
+      x-authz: [check table MANAGE]
+      description: >-
+        Set or replace the row filter, a boolean expression in
+        policies.expression_language over the table's own columns; anything
+        else is INVALID_PARAMETER_VALUE. The text is parsed and checked once,
+        here. Applies to the next query (AC-POL-04).
+      parameters:
+        - $ref: "#/components/parameters/FullName"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SetPolicy" }
+      responses:
+        "200":
+          description: The table's policies after the change.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TablePolicies" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: removeRowFilter
+      tags: [policies]
+      x-authz: [check table MANAGE]
+      description: Remove the row filter; removing an absent one succeeds. Applies to the next query.
+      parameters:
+        - $ref: "#/components/parameters/FullName"
+      responses:
+        "200":
+          description: The table's policies after the change.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TablePolicies" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/tables/{full_name}/column-masks/{column}:
+    put:
+      operationId: setColumnMask
+      tags: [policies]
+      x-authz: [check table MANAGE]
+      description: >-
+        Set or replace the mask of one column, an expression in
+        policies.expression_language of the column's type (checked as far as
+        the table schema tells). An unknown column is INVALID_PARAMETER_VALUE.
+      parameters:
+        - $ref: "#/components/parameters/FullName"
+        - $ref: "#/components/parameters/Column"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SetPolicy" }
+      responses:
+        "200":
+          description: The table's policies after the change.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TablePolicies" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: removeColumnMask
+      tags: [policies]
+      x-authz: [check table MANAGE]
+      description: Remove the mask of one column; removing an absent one succeeds.
+      parameters:
+        - $ref: "#/components/parameters/FullName"
+        - $ref: "#/components/parameters/Column"
+      responses:
+        "200":
+          description: The table's policies after the change.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TablePolicies" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/policies/resolve:
+    post:
+      operationId: resolvePolicies
+      tags: [policies]
+      x-authz: [check workspace MEMBER, filter table SELECT]
+      security:
+        - dataToken: []
+      description: >-
+        Called by the query gateway with the caller's data token, the only
+        operation that accepts one. For each source table id, in request
+        order, whether the token's principal may SELECT it (calling from the
+        token's workspace) and the row filter and column masks compiled for
+        that principal: current_user() and group membership resolved from the
+        directory, constants folded, inert policies left out. Nothing is
+        cached, so the next call reflects any policy or grant change. An
+        unknown or staged table answers select false. A token whose principal
+        the directory does not know is UNAUTHENTICATED.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [table_ids]
+              additionalProperties: false
+              properties:
+                table_ids:
+                  type: array
+                  minItems: 1
+                  maxItems: 100
+                  items: { type: string, format: uuid }
+      responses:
+        "200":
+          description: One entry per requested table id, in request order.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tables]
+                properties:
+                  tables: { type: array, items: { $ref: "#/components/schemas/ResolvedTablePolicies" } }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/database-instances:
+    get:
+      operationId: listDatabaseInstances
+      tags: [oltp]
+      x-authz: [filter database_instance CAN_USE]
+      description: Instances of the calling workspace the caller can use, by name.
+      parameters:
+        - $ref: "#/components/parameters/MaxResults"
+        - $ref: "#/components/parameters/PageToken"
+      responses:
+        "200":
+          description: One page of instances.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [database_instances]
+                properties:
+                  database_instances: { type: array, items: { $ref: "#/components/schemas/DatabaseInstance" } }
+                  next_page_token: { type: string }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createDatabaseInstance
+      tags: [oltp]
+      x-authz: [check workspace MEMBER]
+      description: >-
+        Record an instance in the calling workspace and queue its
+        provisioning in the data plane; the caller becomes IS_OWNER.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateDatabaseInstance" }
+      responses:
+        "202":
+          description: The instance (PROVISIONING); its oltp_provision job is last_job_id.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DatabaseInstance" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/database-instances/{name}:
+    get:
+      operationId: getDatabaseInstance
+      tags: [oltp]
+      x-authz: [check database_instance CAN_USE]
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: The instance.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DatabaseInstance" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteDatabaseInstance
+      tags: [oltp]
+      x-authz: [check database_instance IS_OWNER]
+      description: >-
+        Forget the instance and queue the drop of its database (slots
+        first). An instance with synced tables or change feeds is
+        INVALID_PARAMETER_VALUE.
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Deleted.
+          content:
+            application/json:
+              schema: { type: object }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/synced-tables:
+    get:
+      operationId: listSyncedTables
+      tags: [oltp]
+      x-authz: [check database_instance CAN_USE]
+      description: Synced tables of one instance, by target table.
+      parameters:
+        - { name: database_instance, in: query, required: true, schema: { type: string } }
+        - $ref: "#/components/parameters/MaxResults"
+        - $ref: "#/components/parameters/PageToken"
+      responses:
+        "200":
+          description: One page of synced tables.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [synced_tables]
+                properties:
+                  synced_tables: { type: array, items: { $ref: "#/components/schemas/SyncedTable" } }
+                  next_page_token: { type: string }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createSyncedTable
+      tags: [oltp]
+      x-authz: [check table MANAGE, check database_instance CAN_MANAGE]
+      description: >-
+        Copy a lake table into a Postgres table of an instance, pinned to the
+        table's current snapshot (modes snapshot, triggered). Refused for a
+        source with a row filter or column mask (AC-OLTP-03), with
+        PERMISSION_DENIED; a table with no snapshot is INVALID_PARAMETER_VALUE.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateSyncedTable" }
+      responses:
+        "202":
+          description: The synced table; its sync_table job is last_job_id.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SyncedTable" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/synced-tables/{id}:
+    get:
+      operationId: getSyncedTable
+      tags: [oltp]
+      x-authz: [check database_instance CAN_USE]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: The synced table.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SyncedTable" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteSyncedTable
+      tags: [oltp]
+      x-authz: [check database_instance CAN_MANAGE]
+      description: Forget the synced table; its Postgres table is dropped with the instance.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Deleted.
+          content:
+            application/json:
+              schema: { type: object }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/synced-tables/{id}/refresh:
+    post:
+      operationId: refreshSyncedTable
+      tags: [oltp]
+      x-authz: [check database_instance CAN_MANAGE]
+      description: >-
+        Triggered mode only (else INVALID_PARAMETER_VALUE). Queue a
+        sync_table job pinned to the source's current snapshot; it runs as
+        the synced table's creator, who must still hold MANAGE on the source
+        when an agent claims it, and the source must still have no row
+        filter or column mask; otherwise the job fails with PERMISSION_DENIED.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "202":
+          description: The synced table with its new snapshot_id and last_job_id.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SyncedTable" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/change-feeds:
+    get:
+      operationId: listChangeFeeds
+      tags: [oltp]
+      x-authz: [check database_instance CAN_USE]
+      description: Change feeds of one instance, by source table.
+      parameters:
+        - { name: database_instance, in: query, required: true, schema: { type: string } }
+        - $ref: "#/components/parameters/MaxResults"
+        - $ref: "#/components/parameters/PageToken"
+      responses:
+        "200":
+          description: One page of change feeds.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [change_feeds]
+                properties:
+                  change_feeds: { type: array, items: { $ref: "#/components/schemas/ChangeFeed" } }
+                  next_page_token: { type: string }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createChangeFeed
+      tags: [oltp]
+      x-authz: [check database_instance CAN_MANAGE, check table MODIFY]
+      description: >-
+        Feed inserts, updates and deletes of a Postgres table with a primary
+        key into an existing lake table with the same columns; runs act as
+        the creator (AC-OLTP-02). One feed per lake table and per source.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateChangeFeed" }
+      responses:
+        "202":
+          description: The feed; its first change_feed job is last_job_id.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChangeFeed" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/change-feeds/{id}:
+    get:
+      operationId: getChangeFeed
+      tags: [oltp]
+      x-authz: [check database_instance CAN_USE]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: The change feed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChangeFeed" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteChangeFeed
+      tags: [oltp]
+      x-authz: [check database_instance CAN_MANAGE]
+      description: Forget the feed; its slot and publication are dropped with the instance.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Deleted.
+          content:
+            application/json:
+              schema: { type: object }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/change-feeds/{id}/refresh:
+    post:
+      operationId: refreshChangeFeed
+      tags: [oltp]
+      x-authz: [check database_instance CAN_MANAGE]
+      description: Queue a change_feed job that applies every change committed since the last applied LSN.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "202":
+          description: The feed with its new last_job_id.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChangeFeed" }
+        default: { $ref: "#/components/responses/Error" }
 x-planned-operations: {}
   # Specified, not implemented. A PR that implements one moves the whole
   # block into `paths`; the guard then requires a real route for it.
   # x-served-by names the component that serves an operation when it is not
   # the metastore (architecture.yaml#components), in either section; the
-  # metastore's route guard skips those. Phase 2 is fully in `paths`.
+  # metastore's route guard skips those.
+  # Phase 3 (architecture.yaml#rollout.phase_3): policies, OLTP.
   # Later phases: volumes, functions, models, credentials, external
   # locations, staging tables and the UC Delta API (read-only Delta); the
-  # /iceberg-rest alias; tags, policies (row filters, column masks),
-  # connections and foreign catalogs, lineage. Job claim, progress and
-  # completion are not REST: they ride the agent stream (agent.proto).
+  # /iceberg-rest alias; tags, connections and foreign catalogs, lineage.
+  # Job claim, progress and completion are not REST: they ride the agent
+  # stream (agent.proto).
 components:
   securitySchemes:
     platformToken:
@@ -997,7 +1381,7 @@ components:
     dataToken:
       type: http
       scheme: bearer
-      description: A DataToken from createDataToken; accepted by the query gateway only.
+      description: A DataToken from createDataToken; accepted by the query gateway and by resolvePolicies only.
   parameters:
     MaxResults:
       { name: max_results, in: query, schema: { type: integer, maximum: 1000 }, description: "0 or absent = server maximum; negative = INVALID_PARAMETER_VALUE" }
@@ -1025,6 +1409,7 @@ components:
       schema: { type: string, enum: [catalog, external_location, storage_credential, credential] }
       description: Only catalog is served in this phase.
     BindingSecurableName: { name: securable_name, in: path, required: true, schema: { type: string } }
+    Column: { name: column, in: path, required: true, schema: { type: string }, description: A column of the table (matched exactly, else case-insensitively). }
   responses:
     Error:
       description: Error
@@ -1248,10 +1633,12 @@ components:
         workspace_id: { type: string, format: uuid }
         kind:
           type: string
-          enum: [ingest, transform, quality_scan, sync, export, sql, serve_copy]
+          enum: [ingest, transform, quality_scan, sync, export, sql, serve_copy, sync_table, change_feed, oltp_provision]
           description: >-
-            Data-plane agents run sql (payload {catalog, sql}) and serve_copy
-            (queued by createMart/refreshMart); other kinds wait for their runner.
+            Data-plane agents run sql (payload {catalog, sql}), serve_copy
+            (queued by createMart/refreshMart), and sync_table, change_feed and
+            oltp_provision (queued by the oltp operations); other kinds wait
+            for their runner.
         status:
           type: string
           enum: [pending, running, succeeded, failed, cancelled]
@@ -1376,6 +1763,174 @@ components:
         status: { type: string, description: HTTP status as a string. }
         scimType: { type: string, enum: [uniqueness, invalidValue] }
         detail: { type: string, description: The business-spec message. }
+    SetPolicy:
+      type: object
+      required: [expression]
+      additionalProperties: false
+      properties:
+        expression:
+          type: string
+          maxLength: 4096
+          description: >-
+            SQL text in business-spec policies.expression_language, e.g.
+            "is_account_group_member('auditors') OR region = 'eu'". String
+            literals may not contain a backslash.
+    PolicyDefinition:
+      type: object
+      required: [expression, updated_by, updated_at]
+      properties:
+        expression: { type: string, description: The SQL text as written. }
+        updated_by: { type: string }
+        updated_at: { type: integer, description: epoch ms }
+    TablePolicies:
+      type: object
+      required: [table_id, full_name, row_filter, column_masks]
+      properties:
+        table_id: { type: string, format: uuid }
+        full_name: { type: string }
+        row_filter:
+          oneOf:
+            - { $ref: "#/components/schemas/PolicyDefinition" }
+            - { type: "null" }
+        column_masks:
+          type: array
+          description: By column name.
+          items:
+            allOf:
+              - { $ref: "#/components/schemas/PolicyDefinition" }
+              - type: object
+                required: [column]
+                properties:
+                  column: { type: string }
+    ResolvedTablePolicies:
+      type: object
+      required: [table_id, select, row_filter, column_masks]
+      properties:
+        table_id: { type: string, format: uuid }
+        select: { type: boolean, description: "False: the caller may not read the table; row_filter is null and column_masks empty." }
+        row_filter:
+          description: Null when no filter limits the caller (none, or it compiled to TRUE).
+          oneOf:
+            - { $ref: "#/components/schemas/PolicyExpression" }
+            - { type: "null" }
+        column_masks:
+          type: object
+          description: >-
+            Column name -> the value the caller sees instead of the column.
+            Only masks that change the column for the caller are listed.
+          additionalProperties: { $ref: "#/components/schemas/PolicyExpression" }
+    PolicyExpression:
+      description: >-
+        A row filter or column mask compiled for one principal: a
+        dialect-neutral expression tree, one JSON object per node tagged by
+        `op`. Column nodes name columns of the policy's own table, evaluated
+        on the stored (unmasked) values. current_user() and
+        is_account_group_member() never appear: they are already folded to
+        literals, and constants are folded. SQL three-valued logic applies; a
+        row filter admits a row only when it evaluates to TRUE. Engines render
+        the tree as a parsed query tree, never by splicing text
+        (architecture.yaml rollout.phase_3).
+      oneOf:
+        - type: object
+          required: [op, name]
+          additionalProperties: false
+          properties:
+            op: { const: column }
+            name: { type: string }
+        - type: object
+          required: [op]
+          additionalProperties: false
+          properties:
+            op: { const: "null" }
+        - type: object
+          required: [op, value]
+          additionalProperties: false
+          properties:
+            op: { const: boolean }
+            value: { type: boolean }
+        - type: object
+          required: [op, value]
+          additionalProperties: false
+          properties:
+            op: { const: number }
+            value: { type: string, pattern: "^-?[0-9]+(\\.[0-9]+)?([eE][+-]?[0-9]+)?$", description: Decimal text. }
+        - type: object
+          required: [op, value]
+          additionalProperties: false
+          properties:
+            op: { const: string }
+            value: { type: string, description: Never contains a backslash. }
+        - type: object
+          required: [op, arg]
+          additionalProperties: false
+          properties:
+            op: { enum: [not, negate] }
+            arg: { $ref: "#/components/schemas/PolicyExpression" }
+        - type: object
+          required: [op, args]
+          additionalProperties: false
+          properties:
+            op: { enum: [and, or] }
+            args: { type: array, minItems: 2, items: { $ref: "#/components/schemas/PolicyExpression" } }
+        - type: object
+          required: [op, cmp, left, right]
+          additionalProperties: false
+          properties:
+            op: { const: compare }
+            cmp: { enum: ["=", "<>", "<", "<=", ">", ">="] }
+            left: { $ref: "#/components/schemas/PolicyExpression" }
+            right: { $ref: "#/components/schemas/PolicyExpression" }
+        - type: object
+          required: [op, arith, left, right]
+          additionalProperties: false
+          properties:
+            op: { const: arith }
+            arith: { enum: ["+", "-", "*", "/", "%"] }
+            left: { $ref: "#/components/schemas/PolicyExpression" }
+            right: { $ref: "#/components/schemas/PolicyExpression" }
+        - type: object
+          required: [op, arg, list, negated]
+          additionalProperties: false
+          properties:
+            op: { const: in }
+            arg: { $ref: "#/components/schemas/PolicyExpression" }
+            list: { type: array, minItems: 1, items: { $ref: "#/components/schemas/PolicyExpression" } }
+            negated: { type: boolean }
+        - type: object
+          required: [op, arg, negated]
+          additionalProperties: false
+          properties:
+            op: { const: is_null }
+            arg: { $ref: "#/components/schemas/PolicyExpression" }
+            negated: { type: boolean, description: "true: IS NOT NULL" }
+        - type: object
+          required: [op, arg, pattern, negated]
+          additionalProperties: false
+          properties:
+            op: { const: like }
+            arg: { $ref: "#/components/schemas/PolicyExpression" }
+            pattern: { $ref: "#/components/schemas/PolicyExpression", description: "SQL LIKE: % any run, _ one character, no escape character." }
+            negated: { type: boolean }
+        - type: object
+          required: [op, branches, else]
+          additionalProperties: false
+          description: A searched CASE; no branch matching and else null yields NULL.
+          properties:
+            op: { const: case }
+            branches:
+              type: array
+              minItems: 1
+              items:
+                type: object
+                required: [when, then]
+                additionalProperties: false
+                properties:
+                  when: { $ref: "#/components/schemas/PolicyExpression" }
+                  then: { $ref: "#/components/schemas/PolicyExpression" }
+            else:
+              oneOf:
+                - { $ref: "#/components/schemas/PolicyExpression" }
+                - { type: "null" }
     DataToken:
       type: object
       required: [token, expires_at, gateway_url]
@@ -1413,3 +1968,70 @@ components:
         created_by: { type: string }
         created_at: { type: integer }
         refreshed_at: { type: [integer, "null"] }
+    CreateDatabaseInstance:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, pattern: "^[a-z_][a-z0-9_]{0,62}$", description: Unique in the workspace. }
+    DatabaseInstance:
+      type: object
+      required: [id, name, workspace_id, owner, state, database, last_job_id, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        workspace_id: { type: string, format: uuid }
+        owner: { type: string }
+        state: { type: string, enum: [PROVISIONING, AVAILABLE] }
+        database: { type: string, description: "Postgres database name, db_<id without dashes>. Connection details stay in the data plane." }
+        last_job_id: { type: string, format: uuid }
+        created_at: { type: integer }
+    CreateSyncedTable:
+      type: object
+      required: [database_instance, source_table, target_table]
+      properties:
+        database_instance: { type: string, description: Instance name. }
+        source_table: { type: string, description: catalog.schema.table of an Iceberg table with a snapshot. }
+        target_table: { type: string, description: "Postgres schema.table (lowercase names; a bare name means public), unique in the instance." }
+        mode: { type: string, enum: [SNAPSHOT, TRIGGERED], default: SNAPSHOT }
+    SyncedTable:
+      type: object
+      required: [id, instance_id, source_table, source_table_id, target_table, mode, snapshot_id, last_job_id, created_by, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        instance_id: { type: string, format: uuid }
+        source_table: { type: string }
+        source_table_id: { type: string, format: uuid }
+        target_table: { type: string }
+        mode: { type: string, enum: [SNAPSHOT, TRIGGERED] }
+        snapshot_id: { type: integer, description: Snapshot the latest queued copy is pinned to. }
+        synced_snapshot_id: { type: [integer, "null"], description: "Snapshot the Postgres table holds (set when a copy succeeds; also in the table's COMMENT)." }
+        last_job_id: { type: string, format: uuid }
+        created_by: { type: string, description: Its jobs run as this principal. }
+        created_at: { type: integer }
+        synced_at: { type: [integer, "null"] }
+    CreateChangeFeed:
+      type: object
+      required: [database_instance, source_table, target_table]
+      properties:
+        database_instance: { type: string, description: Instance name. }
+        source_table: { type: string, description: "Postgres schema.table with a primary key (a bare name means public)." }
+        target_table: { type: string, description: catalog.schema.table of an existing lake table with the source's columns. }
+    ChangeFeed:
+      type: object
+      required: [id, instance_id, source_table, target_table, target_table_id, slot_name, last_job_id, created_by, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        instance_id: { type: string, format: uuid }
+        source_table: { type: string }
+        target_table: { type: string }
+        target_table_id: { type: string, format: uuid }
+        slot_name: { type: string, description: Logical replication slot and publication of the feed. }
+        applied_lsn:
+          type: [string, "null"]
+          description: >-
+            End LSN of the last source transaction a run reported applied. The
+            authoritative value is the lake table property
+            noddle.change-feed.lsn, committed with the data.
+        last_job_id: { type: string, format: uuid }
+        created_by: { type: string, description: Its runs act as this principal. }
+        created_at: { type: integer }

@@ -1,0 +1,26 @@
+[package]
+name = "lake-oltp"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Operational Postgres behind the OltpProvider interface (ADR-014): database provisioning, synced-table loads, and pgoutput change feeds over the Postgres wire protocol only."
+
+[lib]
+name = "lake_oltp"
+path = "src/lib.rs"
+
+[features]
+# pgoutput encoders for other crates' tests.
+test-support = []
+
+[dependencies]
+thiserror.workspace = true
+tokio.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+sqlx.workspace = true
+async-trait = "0.1"
+
+[lints]
+workspace = true

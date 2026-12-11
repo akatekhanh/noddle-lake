@@ -1,0 +1,8 @@
+---
+// ui.palette has light tokens only (ADR-012 adds dark ones), so the site
+// always renders light. Inlined to avoid a flash of the wrong theme.
+---
+
+<script is:inline>
+	document.documentElement.dataset.theme = 'light';
+</script>

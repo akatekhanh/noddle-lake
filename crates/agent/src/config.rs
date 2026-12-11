@@ -1,5 +1,7 @@
 //! Typed agent configuration from the environment. Fails fast at startup.
 
+use lake_oltp::adapters::ServerConfig;
+use std::net::SocketAddr;
 use std::path::PathBuf;
 
 #[derive(Debug, thiserror::Error, PartialEq)]
@@ -35,6 +37,45 @@ impl std::fmt::Debug for ClickHouseConfig {
     }
 }
 
+/// The data plane's storage identities (hybrid). In saas the metastore holds
+/// them; in hybrid only the agent does (AC-HYB-01).
+#[derive(Clone, PartialEq)]
+pub struct StorageIdentity {
+    pub endpoint: String,
+    pub region: String,
+    pub bucket: String,
+    /// Writes and reads the Iceberg metadata files the metastore relays.
+    pub access_key: String,
+    pub secret_key: String,
+    /// Parent identity of STS AssumeRole for minted credentials.
+    pub sts_endpoint: String,
+    pub sts_access_key: String,
+    pub sts_secret_key: String,
+    pub role_arn: String,
+}
+
+impl std::fmt::Debug for StorageIdentity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StorageIdentity")
+            .field("endpoint", &self.endpoint)
+            .field("bucket", &self.bucket)
+            .field("sts_endpoint", &self.sts_endpoint)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Hybrid settings (LAKE_DEPLOYMENT_MODE=hybrid).
+#[derive(Clone, Debug, PartialEq)]
+pub struct HybridConfig {
+    /// The loopback-only catalog proxy for this agent's workers
+    /// (LAKE_AGENT_CATALOG_PROXY, a port or 127.0.0.1:port; 0 = any free port).
+    pub proxy_listen: SocketAddr,
+    /// The control plane's grant verification key, an Ed25519 SPKI PEM file
+    /// (LAKE_GRANT_PUBLIC_KEY). Configuration only, never from the stream.
+    pub grant_public_key: PathBuf,
+    pub storage: StorageIdentity,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct AgentConfig {
     /// AgentControl endpoint, e.g. https://localhost:8490.
@@ -50,6 +91,85 @@ pub struct AgentConfig {
     pub clickhouse: ClickHouseConfig,
     /// Passwords of the per-workspace read-only serving users.
     pub serving_secret_dir: PathBuf,
+    /// The OLTP Postgres server (LAKE_OLTP_*); without it the agent runs no
+    /// OLTP job kinds. Stays in the data plane (P-BOUNDARY-01).
+    pub oltp: Option<ServerConfig>,
+    /// e2e only: `exit_after_lake_commit` makes the agent die between a
+    /// change feed's lake commit and its slot advance.
+    pub test_fault: Option<String>,
+    /// Set in hybrid: the agent mints storage credentials and serves the
+    /// metadata relay; workers use its catalog proxy.
+    pub hybrid: Option<HybridConfig>,
+}
+
+type Env<'a> = &'a dyn Fn(&str) -> Option<String>;
+
+fn get(env: Env<'_>, key: &str) -> Option<String> {
+    env(key).filter(|v| !v.is_empty())
+}
+
+fn need(env: Env<'_>, key: &'static str) -> Result<String, ConfigError> {
+    get(env, key).ok_or(ConfigError::Missing(key))
+}
+
+/// A port, or `127.0.0.1:port`. Anything but loopback is refused: the agent
+/// never listens on a non-loopback address (P-BOUNDARY-01).
+pub fn proxy_address(raw: &str) -> Result<SocketAddr, ConfigError> {
+    let invalid = || ConfigError::Invalid {
+        key: "LAKE_AGENT_CATALOG_PROXY",
+        value: raw.to_string(),
+    };
+    let address = match raw.parse::<u16>() {
+        Ok(port) => SocketAddr::from(([127, 0, 0, 1], port)),
+        Err(_) => raw.parse::<SocketAddr>().map_err(|_| invalid())?,
+    };
+    if address.ip().is_loopback() && address.is_ipv4() {
+        Ok(address)
+    } else {
+        Err(invalid())
+    }
+}
+
+fn storage_identity(env: Env<'_>) -> Result<StorageIdentity, ConfigError> {
+    let endpoint = need(env, "LAKE_S3_ENDPOINT")?;
+    let access_key = need(env, "LAKE_S3_ACCESS_KEY")?;
+    let secret_key = need(env, "LAKE_S3_SECRET_KEY")?;
+    let or = |key: &str, default: &str| get(env, key).unwrap_or_else(|| default.to_string());
+    Ok(StorageIdentity {
+        region: or("LAKE_S3_REGION", "us-east-1"),
+        bucket: or("LAKE_S3_BUCKET", "lake"),
+        sts_endpoint: or("LAKE_STS_ENDPOINT", &endpoint),
+        sts_access_key: or("LAKE_STS_ACCESS_KEY", &access_key),
+        sts_secret_key: or("LAKE_STS_SECRET_KEY", &secret_key),
+        role_arn: or(
+            "LAKE_STS_ROLE_ARN",
+            "arn:aws:iam::000000000000:role/lake-vending",
+        ),
+        endpoint,
+        access_key,
+        secret_key,
+    })
+}
+
+/// None in saas (the default); the hybrid settings otherwise.
+fn hybrid_from_env(env: Env<'_>) -> Result<Option<HybridConfig>, ConfigError> {
+    let mode = get(env, "LAKE_DEPLOYMENT_MODE").unwrap_or_else(|| "saas".into());
+    match mode.as_str() {
+        "saas" => return Ok(None),
+        "hybrid" => {}
+        _ => {
+            return Err(ConfigError::Invalid {
+                key: "LAKE_DEPLOYMENT_MODE",
+                value: mode,
+            });
+        }
+    }
+    let proxy = get(env, "LAKE_AGENT_CATALOG_PROXY").unwrap_or_else(|| "8492".into());
+    Ok(Some(HybridConfig {
+        proxy_listen: proxy_address(&proxy)?,
+        grant_public_key: need(env, "LAKE_GRANT_PUBLIC_KEY")?.into(),
+        storage: storage_identity(env)?,
+    }))
 }
 
 impl AgentConfig {
@@ -89,6 +209,12 @@ impl AgentConfig {
                 password: need("LAKE_CLICKHOUSE_PASSWORD")?,
             },
             serving_secret_dir: or("LAKE_SERVING_SECRET_DIR", ".local/serving-secrets").into(),
+            oltp: ServerConfig::from_env(env).map_err(|e| ConfigError::Invalid {
+                key: e.key,
+                value: "<redacted>".into(),
+            })?,
+            test_fault: get("LAKE_AGENT_TEST_FAULT"),
+            hybrid: hybrid_from_env(env)?,
         })
     }
 }
@@ -127,6 +253,35 @@ mod tests {
         assert_eq!(c.control_url, "https://localhost:8490");
         assert_eq!(c.slots, 2);
         assert!(!format!("{c:?}").contains("pw-value"));
+        assert!(c.oltp.is_none(), "no OLTP server unless configured");
+        let c = AgentConfig::from_env(&env(&[("LAKE_OLTP_PASSWORD", "oltp-secret")])).unwrap();
+        assert!(c.oltp.is_some());
+        assert!(!format!("{c:?}").contains("oltp-secret"));
+    }
+
+    #[test]
+    fn hybrid_needs_a_key_and_storage_and_proxies_on_loopback_only() {
+        assert!(AgentConfig::from_env(&env(&[])).unwrap().hybrid.is_none());
+        const HYBRID: &[(&str, &str)] = &[
+            ("LAKE_DEPLOYMENT_MODE", "hybrid"),
+            ("LAKE_GRANT_PUBLIC_KEY", "grant.pem"),
+            ("LAKE_S3_ENDPOINT", "http://127.0.0.1:9100"),
+            ("LAKE_S3_ACCESS_KEY", "ak"),
+            ("LAKE_S3_SECRET_KEY", "s3-secret"),
+            ("LAKE_STS_SECRET_KEY", "sts-secret"),
+        ];
+        let c = AgentConfig::from_env(&env(HYBRID)).unwrap();
+        let h = c.hybrid.clone().unwrap();
+        assert_eq!(h.proxy_listen, "127.0.0.1:8492".parse().unwrap());
+        assert_eq!(h.storage.sts_access_key, "ak");
+        let shown = format!("{c:?}");
+        assert!(!shown.contains("s3-secret") && !shown.contains("sts-secret"));
+        assert!(AgentConfig::from_env(&env(&HYBRID[..2])).is_err());
+        assert!(proxy_address("0.0.0.0:8492").is_err());
+        assert!(proxy_address("10.0.0.1:8492").is_err());
+        assert!(proxy_address("[::]:8492").is_err());
+        assert_eq!(proxy_address("0").unwrap().port(), 0);
+        assert!(proxy_address("127.0.0.1:9").is_ok());
     }
 
     #[test]

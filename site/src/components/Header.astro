@@ -1,0 +1,20 @@
+---
+// Top nav: Starlight's header plus the contract's sections as tabs
+// (docs_site.nav), the active one marked in ochre.
+import Default from '@astrojs/starlight/components/Header.astro';
+
+const sections = Astro.locals.noddleNav?.sections ?? [];
+---
+
+<div class="nl-header">
+	<Default />
+	<nav class="nl-tabs" aria-label="Documentation sections">
+		{
+			sections.map((section) => (
+				<a href={section.href} aria-current={section.current ? 'true' : undefined}>
+					{section.label}
+				</a>
+			))
+		}
+	</nav>
+</div>

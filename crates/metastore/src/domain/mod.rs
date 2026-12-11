@@ -6,6 +6,8 @@ pub mod group;
 pub mod job;
 pub mod mart;
 pub mod names;
+pub mod oltp;
+pub mod policy;
 pub mod principal;
 pub mod privilege;
 pub mod securable;
@@ -18,6 +20,8 @@ pub use group::{Group, GroupChange, MembershipDiff};
 pub use job::{Job, JobKind, JobStatus, NewJob};
 pub use mart::Mart;
 pub use names::{Name, SchemaFullName, TableFullName};
+pub use oltp::{ChangeFeed, DatabaseInstance, InstanceLevel, InstanceState, SyncMode, SyncedTable};
+pub use policy::{CompiledPolicies, Policy, PolicyExpr, TablePolicies};
 pub use principal::{Principal, Tenant};
 pub use privilege::{AclLevel, Grant, PermissionsChange, Privilege, PrivilegeAssignment};
 pub use securable::{

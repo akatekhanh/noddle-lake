@@ -20,6 +20,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 uuid = { version = "1", features = ["v4", "v5", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+# Postgres wire protocol for crates/oltp (ADR-014) and the e2e OLTP client.
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres", "json"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

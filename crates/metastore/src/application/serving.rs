@@ -159,6 +159,10 @@ impl ServingService {
         )
         .await?;
         let expires_at = data_token_expiry(self.core.now(), ttl_secs)?;
+        // resolvePolicies reads the name behind the token's id from here.
+        let mut uow = self.core.begin(p.tenant).await?;
+        uow.principals().record(p.id(), &p.name).await?;
+        uow.commit().await?;
         let claims = DataTokenClaims {
             sub: p.id(),
             ws: p.tenant.workspace_id,

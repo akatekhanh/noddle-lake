@@ -261,9 +261,15 @@ def test_web_uses_only_palette_colors(architecture):
     ui = architecture["ui"]
     assert set(ui["roles"]["neutral"] + ui["roles"]["accent"] + ui["roles"]["error"]) == set(ui["palette"])
     allowed = {v.lower() for v in ui["palette"].values()}
-    files = [p for root in ui["web_roots"] if (REPO / root).exists() for p in sorted((REPO / root).rglob("*"))]
-    for path in files:
-        if path.suffix not in {".css", ".scss", ".ts", ".tsx", ".svg", ".html"} or "node_modules" in path.parts:
+    roots = [root for root in ui["web_roots"] if (REPO / root).exists()]
+    if not roots:
+        return
+    # Source files only: tracked or new-but-not-ignored. Build output (dist/, generated
+    # pages, copied diagrams, node_modules) is gitignored and not ours to police.
+    listed = subprocess.run(["git", "ls-files", "--cached", "--others", "--exclude-standard", "--", *roots],
+                            cwd=REPO, capture_output=True, text=True, check=True).stdout.split()
+    for path in (REPO / name for name in sorted(listed)):
+        if path.suffix not in {".css", ".scss", ".ts", ".tsx", ".svg", ".html", ".astro"} or not path.exists():
             continue
         for color in HEX.findall(path.read_text(encoding="utf-8", errors="replace")):
             assert color.lower() in allowed, f"{path.relative_to(REPO)}: {color} is not in ui.palette (P-UI-01)"

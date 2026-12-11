@@ -10,6 +10,12 @@ pub enum JobKind {
     Sql,
     /// Copy one lake table at a pinned snapshot into the serving engine.
     ServeCopy,
+    /// Copy one lake table at a pinned snapshot into an OLTP Postgres table.
+    SyncTable,
+    /// Apply committed OLTP Postgres changes to a lake table.
+    ChangeFeed,
+    /// Create or drop the Postgres database behind a database instance.
+    OltpProvision,
 }
 
 impl JobKind {
@@ -17,6 +23,9 @@ impl JobKind {
         match kind {
             "sql" => Some(Self::Sql),
             "serve_copy" => Some(Self::ServeCopy),
+            "sync_table" => Some(Self::SyncTable),
+            "change_feed" => Some(Self::ChangeFeed),
+            "oltp_provision" => Some(Self::OltpProvision),
             _ => None,
         }
     }
@@ -25,12 +34,29 @@ impl JobKind {
         match self {
             Self::Sql => "sql",
             Self::ServeCopy => "serve_copy",
+            Self::SyncTable => "sync_table",
+            Self::ChangeFeed => "change_feed",
+            Self::OltpProvision => "oltp_provision",
         }
     }
 
-    /// Capabilities announced in Hello.
-    pub fn all() -> [Self; 2] {
-        [Self::Sql, Self::ServeCopy]
+    /// Every kind this agent knows.
+    pub fn all() -> [Self; 5] {
+        [
+            Self::Sql,
+            Self::ServeCopy,
+            Self::SyncTable,
+            Self::ChangeFeed,
+            Self::OltpProvision,
+        ]
+    }
+
+    /// Kinds that need an OLTP Postgres server configured on the agent.
+    pub fn needs_oltp(self) -> bool {
+        matches!(
+            self,
+            Self::SyncTable | Self::ChangeFeed | Self::OltpProvision
+        )
     }
 }
 
@@ -65,6 +91,38 @@ pub struct ServeCopy {
     pub target_table: String,
 }
 
+/// agent.proto SyncTable: a lake table copied into Postgres at a snapshot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SyncTable {
+    pub synced_table_id: String,
+    /// `catalog.schema.table`
+    pub source_table: String,
+    pub snapshot_id: i64,
+    /// Postgres database of the instance.
+    pub database: String,
+    /// Postgres `schema.table`
+    pub target_table: String,
+}
+
+/// agent.proto ChangeFeed: Postgres changes applied to a lake table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChangeFeed {
+    pub change_feed_id: String,
+    pub database: String,
+    /// Postgres `schema.table`, with a primary key.
+    pub source_table: String,
+    /// `catalog.schema.table`
+    pub target_table: String,
+    pub slot_name: String,
+}
+
+/// agent.proto OltpProvision.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OltpProvision {
+    pub database: String,
+    pub drop: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JobSpec {
     pub kind: JobKind,
@@ -74,6 +132,9 @@ pub struct JobSpec {
     pub sql: String,
     pub serve_copy: Option<ServeCopy>,
     pub catalog_token: CatalogToken,
+    pub sync_table: Option<SyncTable>,
+    pub change_feed: Option<ChangeFeed>,
+    pub oltp_provision: Option<OltpProvision>,
 }
 
 /// A job this agent won (ClaimResult.granted).

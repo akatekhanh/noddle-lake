@@ -1,0 +1,118 @@
+---
+// Deployment-mode switcher (docs_site.mode_switcher), where docs.databricks.com
+// has its cloud switcher. Placement rows come from
+// contracts/architecture.yaml#components; `notes` adds page-specific prose.
+// The choice is shared by every switcher and remembered per browser.
+import { components, offerings, MODE_LABELS, PLACEMENT_LABELS, type Mode } from '../lib/contracts';
+
+interface Props {
+	/** Component ids from architecture.yaml#components to show. */
+	components: string[];
+	notes?: Partial<Record<Mode, string>>;
+}
+
+const { components: ids, notes = {} } = Astro.props;
+const all = components();
+const rows = ids.map((id) => {
+	const found = all.find((c) => c.id === id);
+	if (!found) throw new Error(`ModeSwitcher: unknown component ${id} (architecture.yaml#components)`);
+	return found;
+});
+const modes = offerings();
+---
+
+<section class="nl-modes not-content" data-nl-modes aria-label="Deployment mode">
+	<div class="nl-modes-bar">
+		<span class="nl-modes-label">Deployment mode</span>
+		<div class="nl-modes-buttons" role="group" aria-label="Choose a deployment mode">
+			{
+				modes.map((mode, index) => (
+					<button type="button" data-mode={mode.id} aria-pressed={index === 0 ? 'true' : 'false'}>
+						{MODE_LABELS[mode.id]}
+					</button>
+				))
+			}
+		</div>
+	</div>
+	{
+		modes.map((mode, index) => (
+			<div class="nl-modes-panel" data-mode-panel={mode.id} hidden={index !== 0}>
+				<p class="nl-modes-promise">{mode.text}</p>
+				{notes[mode.id] && <p>{notes[mode.id]}</p>}
+				<table>
+					<thead>
+						<tr>
+							<th scope="col">Component</th>
+							<th scope="col">Plane</th>
+							<th scope="col">Runs in</th>
+						</tr>
+					</thead>
+					<tbody>
+						{rows.map((row) => (
+							<tr>
+								<td>
+									<code>{row.id}</code>
+									{mode.id === 'hybrid' && row.hybrid_option && (
+										<span class="nl-modes-option">option: {row.hybrid_option}</span>
+									)}
+								</td>
+								<td>{row.plane}</td>
+								<td>{PLACEMENT_LABELS[row.placement[mode.id]]}</td>
+							</tr>
+						))}
+					</tbody>
+				</table>
+			</div>
+		))
+	}
+	<p class="nl-modes-source">
+		Placement from <code>contracts/architecture.yaml#components</code>. All modes: <a
+			href="/reference/generated/deployment-modes/">Deployment modes reference</a
+		>.
+	</p>
+</section>
+
+<script>
+	const STORAGE_KEY = 'noddle-lake:deployment-mode';
+
+	function readMode(): string | null {
+		try {
+			return window.localStorage.getItem(STORAGE_KEY);
+		} catch {
+			return null;
+		}
+	}
+
+	function saveMode(mode: string): void {
+		try {
+			window.localStorage.setItem(STORAGE_KEY, mode);
+		} catch {
+			// Storage can be blocked (private windows, site data off); the choice then lasts for this page only.
+		}
+	}
+
+	function showMode(mode: string): void {
+		for (const root of document.querySelectorAll<HTMLElement>('[data-nl-modes]')) {
+			const known = root.querySelector(`[data-mode-panel="${mode}"]`);
+			if (!known) continue;
+			for (const button of root.querySelectorAll<HTMLButtonElement>('button[data-mode]')) {
+				button.setAttribute('aria-pressed', String(button.dataset.mode === mode));
+			}
+			for (const panel of root.querySelectorAll<HTMLElement>('[data-mode-panel]')) {
+				panel.hidden = panel.dataset.modePanel !== mode;
+			}
+		}
+	}
+
+	for (const button of document.querySelectorAll<HTMLButtonElement>('[data-nl-modes] button[data-mode]')) {
+		button.addEventListener('click', () => {
+			const mode = button.dataset.mode;
+			if (!mode) return;
+			saveMode(mode);
+			showMode(mode);
+		});
+	}
+
+	const saved = readMode();
+	if (saved) showMode(saved);
+</script>

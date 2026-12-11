@@ -139,6 +139,35 @@ impl ServingEngine for ClickHouse {
         Ok(marts)
     }
 
+    async fn mart_columns(
+        &self,
+        workspace: &WorkspaceDatabase,
+        marts: &[String],
+    ) -> Result<BTreeMap<String, Vec<String>>, EngineError> {
+        if marts.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let names: Vec<String> = marts.iter().map(|t| quote(t)).collect();
+        let sql = format!(
+            "SELECT table, name FROM system.columns WHERE database = {} AND table IN ({}) \
+             ORDER BY table, position",
+            quote(&workspace.database),
+            names.join(", ")
+        );
+        let body = self.query(workspace, &sql, &[]).await?;
+        let mut columns: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for row in body["data"].as_array().into_iter().flatten() {
+            let (Some(table), Some(name)) = (row[0].as_str(), row[1].as_str()) else {
+                continue;
+            };
+            columns
+                .entry(table.to_string())
+                .or_default()
+                .push(name.to_string());
+        }
+        Ok(columns)
+    }
+
     async fn run(
         &self,
         workspace: &WorkspaceDatabase,

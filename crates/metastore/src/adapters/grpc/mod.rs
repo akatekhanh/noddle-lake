@@ -6,9 +6,11 @@
 //! the protocol: the control plane has no code path that dials an agent
 //! (tests/contract_guards.rs guards it).
 
+pub mod agent_relay;
 mod session;
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
@@ -18,6 +20,7 @@ use tonic::transport::{Certificate, Identity, Server, ServerTlsConfig};
 use tonic::{Request, Response, Status, Streaming};
 
 use crate::application::scheduler::SchedulerService;
+pub use agent_relay::AgentRelay;
 
 /// Generated server half of agent.proto.
 #[allow(
@@ -58,6 +61,8 @@ impl AgentTls {
 struct AgentService {
     scheduler: SchedulerService,
     tick: Duration,
+    /// Hybrid only: Iceberg metadata relayed over agent streams.
+    relay: Option<Arc<AgentRelay>>,
 }
 
 /// The agent's identity: CN of the verified client certificate.
@@ -91,10 +96,18 @@ impl AgentControl for AgentService {
         let agent = agent_identity(&request)?;
         let inbound = request.into_inner();
         let (out, rx) = mpsc::channel(64);
-        let session = session::Session::new(agent, self.scheduler.clone(), out, self.tick);
+        let session = session::Session::new(agent, self.scheduler.clone(), out, self.tick)
+            .with_relay(self.relay.clone());
         tokio::spawn(session.run(inbound));
         Ok(Response::new(ReceiverStream::new(rx)))
     }
+}
+
+/// What the stream server serves: the scheduler, and in hybrid the relay.
+#[derive(Clone)]
+pub struct StreamServices {
+    pub scheduler: SchedulerService,
+    pub relay: Option<Arc<AgentRelay>>,
 }
 
 /// Bind the listener now (so a bad address fails at startup) and serve in
@@ -102,7 +115,7 @@ impl AgentControl for AgentService {
 pub async fn spawn(
     listen: SocketAddr,
     tls: AgentTls,
-    scheduler: SchedulerService,
+    services: StreamServices,
     tick: Duration,
 ) -> anyhow::Result<SocketAddr> {
     let identity = Identity::from_pem(&tls.cert_pem, &tls.key_pem);
@@ -116,7 +129,11 @@ pub async fn spawn(
     let server = Server::builder()
         .tls_config(config)
         .context("agent TLS configuration")?
-        .add_service(AgentControlServer::new(AgentService { scheduler, tick }));
+        .add_service(AgentControlServer::new(AgentService {
+            scheduler: services.scheduler,
+            tick,
+            relay: services.relay,
+        }));
     tokio::spawn(async move {
         if let Err(e) = server
             .serve_with_incoming(TcpListenerStream::new(listener))

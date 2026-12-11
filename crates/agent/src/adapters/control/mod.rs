@@ -1,7 +1,9 @@
 //! The AgentControl stream (contracts/agent.proto): an mTLS gRPC client the
-//! agent dials out with. There is no server half (P-BOUNDARY-01).
+//! agent dials out with. There is no server half (P-BOUNDARY-01); in hybrid
+//! the metastore's metadata relay requests arrive on this same stream.
 
 mod convert;
+pub mod relay;
 pub mod runtime;
 pub mod tls;
 

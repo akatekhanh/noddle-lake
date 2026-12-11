@@ -4,7 +4,7 @@
 use super::build::{Profile, binary, target_dir};
 use super::env::Env;
 use super::keys::{keys, serving_secret_dir};
-use super::metastore::gateway_listen;
+use super::metastore::{self, gateway_listen};
 use super::process::{Watched, wait_for_port};
 use anyhow::Result;
 use std::sync::OnceLock;
@@ -37,6 +37,7 @@ fn start() -> Result<(String, u32)> {
             keys().data_token_key.clone(),
         ),
         ("LAKE_OPENFGA_URL".to_string(), env.get("LAKE_OPENFGA_URL")?),
+        ("LAKE_METASTORE_URL".to_string(), metastore::url()?),
         ("LAKE_CLICKHOUSE_URL".to_string(), env.clickhouse_url()),
         (
             "LAKE_SERVING_SECRET_DIR".to_string(),

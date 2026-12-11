@@ -1,6 +1,8 @@
-//! What the query service needs: an authorizer and a serving engine.
+//! What the query service needs: an authorizer, the policy layer and a
+//! serving engine.
 
 use crate::domain::mart::{MartSource, WorkspaceDatabase};
+use crate::domain::policy::PolicyExpr;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -14,13 +16,42 @@ pub struct AuthzError(pub String);
 pub trait Authorizer: Send + Sync {
     /// Is the principal a MEMBER of the workspace?
     async fn is_member(&self, principal: Uuid, workspace: Uuid) -> Result<bool, AuthzError>;
-    /// May the principal, calling from `workspace`, SELECT the lake table?
-    async fn can_select(
+}
+
+/// One table of a resolvePolicies answer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ResolvedTable {
+    pub table_id: Uuid,
+    /// Whether the caller may SELECT the table.
+    pub select: bool,
+    /// None when no filter limits the caller.
+    pub row_filter: Option<PolicyExpr>,
+    /// Masks that change a column for the caller.
+    pub column_masks: BTreeMap<String, PolicyExpr>,
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum PolicyError {
+    /// The policy layer refused the data token.
+    #[error("{0}")]
+    Unauthenticated(String),
+    /// The policy layer denied the call (e.g. not a workspace member).
+    #[error("{0}")]
+    PermissionDenied(String),
+    #[error("policy layer unavailable: {0}")]
+    Unavailable(String),
+}
+
+/// The metastore's policy layer, asked per query with the caller's data
+/// token (resolvePolicies); answers are never cached.
+#[async_trait::async_trait]
+pub trait PolicySource: Send + Sync {
+    /// SELECT and compiled policies for each table, in input order.
+    async fn resolve(
         &self,
-        principal: Uuid,
-        workspace: Uuid,
-        table_id: Uuid,
-    ) -> Result<bool, AuthzError>;
+        data_token: &str,
+        table_ids: &[Uuid],
+    ) -> Result<Vec<ResolvedTable>, PolicyError>;
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -54,6 +85,12 @@ pub trait ServingEngine: Send + Sync {
         workspace: &WorkspaceDatabase,
         tables: &[String],
     ) -> Result<BTreeMap<String, MartSource>, EngineError>;
+    /// The columns of each mart in `marts`, in table order.
+    async fn mart_columns(
+        &self,
+        workspace: &WorkspaceDatabase,
+        marts: &[String],
+    ) -> Result<BTreeMap<String, Vec<String>>, EngineError>;
     /// Runs a checked SELECT and returns at most `max_rows` rows.
     async fn run(
         &self,

@@ -1,0 +1,136 @@
+//! In-memory OltpRepository.
+
+use async_trait::async_trait;
+use uuid::Uuid;
+
+use super::MemUow;
+use super::repos::{dup, page};
+use crate::application::AppResult;
+use crate::domain::{ChangeFeed, DatabaseInstance, SyncedTable};
+use crate::ports::OltpRepository;
+
+fn remove<T>(items: &mut Vec<T>, id: impl Fn(&T) -> bool) -> bool {
+    let before = items.len();
+    items.retain(|x| !id(x));
+    items.len() != before
+}
+
+#[async_trait]
+impl OltpRepository for MemUow {
+    async fn insert_instance(&mut self, i: &DatabaseInstance) -> AppResult<()> {
+        let w = &mut self.work.instances;
+        if w.iter()
+            .any(|x| x.workspace_id == i.workspace_id && x.name == i.name)
+        {
+            return Err(dup());
+        }
+        w.push(i.clone());
+        Ok(())
+    }
+    async fn instance_by_name(&mut self, name: &str) -> AppResult<Option<DatabaseInstance>> {
+        Ok(self.work.instances.iter().find(|x| x.name == name).cloned())
+    }
+    async fn instance(&mut self, id: Uuid) -> AppResult<Option<DatabaseInstance>> {
+        Ok(self.work.instances.iter().find(|x| x.id == id).cloned())
+    }
+    async fn list_instances(
+        &mut self,
+        after: Option<&str>,
+        limit: usize,
+    ) -> AppResult<Vec<DatabaseInstance>> {
+        let items = self.work.instances.iter().cloned();
+        Ok(page(items, |i| i.name.clone(), after, limit))
+    }
+    async fn delete_instance(&mut self, id: Uuid) -> AppResult<bool> {
+        Ok(remove(&mut self.work.instances, |x| x.id == id))
+    }
+    async fn dependents(&mut self, instance: Uuid) -> AppResult<i64> {
+        let synced = self
+            .work
+            .synced
+            .iter()
+            .filter(|x| x.instance_id == instance)
+            .count();
+        let feeds = self
+            .work
+            .feeds
+            .iter()
+            .filter(|x| x.instance_id == instance)
+            .count();
+        Ok(i64::try_from(synced + feeds).unwrap_or(i64::MAX))
+    }
+    async fn insert_synced(&mut self, t: &SyncedTable) -> AppResult<()> {
+        let w = &mut self.work.synced;
+        if w.iter()
+            .any(|x| x.instance_id == t.instance_id && x.target_table == t.target_table)
+        {
+            return Err(dup());
+        }
+        w.push(t.clone());
+        Ok(())
+    }
+    async fn synced(&mut self, id: Uuid) -> AppResult<Option<SyncedTable>> {
+        Ok(self.work.synced.iter().find(|x| x.id == id).cloned())
+    }
+    async fn list_synced(
+        &mut self,
+        instance: Uuid,
+        after: Option<&str>,
+        limit: usize,
+    ) -> AppResult<Vec<SyncedTable>> {
+        let items = self
+            .work
+            .synced
+            .iter()
+            .filter(|x| x.instance_id == instance)
+            .cloned();
+        Ok(page(items, |t| t.target_table.clone(), after, limit))
+    }
+    async fn update_synced(&mut self, t: &SyncedTable) -> AppResult<()> {
+        if let Some(x) = self.work.synced.iter_mut().find(|x| x.id == t.id) {
+            *x = t.clone();
+        }
+        Ok(())
+    }
+    async fn delete_synced(&mut self, id: Uuid) -> AppResult<bool> {
+        Ok(remove(&mut self.work.synced, |x| x.id == id))
+    }
+    async fn insert_feed(&mut self, f: &ChangeFeed) -> AppResult<()> {
+        let w = &mut self.work.feeds;
+        let clash = |x: &ChangeFeed| {
+            x.target_table_id == f.target_table_id
+                || (x.instance_id == f.instance_id && x.source_table == f.source_table)
+        };
+        if w.iter().any(clash) {
+            return Err(dup());
+        }
+        w.push(f.clone());
+        Ok(())
+    }
+    async fn feed(&mut self, id: Uuid) -> AppResult<Option<ChangeFeed>> {
+        Ok(self.work.feeds.iter().find(|x| x.id == id).cloned())
+    }
+    async fn list_feeds(
+        &mut self,
+        instance: Uuid,
+        after: Option<&str>,
+        limit: usize,
+    ) -> AppResult<Vec<ChangeFeed>> {
+        let items = self
+            .work
+            .feeds
+            .iter()
+            .filter(|x| x.instance_id == instance)
+            .cloned();
+        Ok(page(items, |f| f.source_table.clone(), after, limit))
+    }
+    async fn update_feed(&mut self, f: &ChangeFeed) -> AppResult<()> {
+        if let Some(x) = self.work.feeds.iter_mut().find(|x| x.id == f.id) {
+            *x = f.clone();
+        }
+        Ok(())
+    }
+    async fn delete_feed(&mut self, id: Uuid) -> AppResult<bool> {
+        Ok(remove(&mut self.work.feeds, |x| x.id == id))
+    }
+}

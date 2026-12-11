@@ -9,7 +9,8 @@ use uuid::Uuid;
 use crate::application::AppResult;
 use crate::domain::{
     AclLevel, AdminLevel, BindingType, Catalog, CatalogBinding, Grant, Group, Job, Mart,
-    MembershipDiff, Metastore, Schema, SecurableKind, Table, Tenant, TupleOp, Workspace,
+    MembershipDiff, Metastore, Policy, Schema, SecurableKind, Table, TablePolicies, Tenant,
+    TupleOp, Workspace,
 };
 
 #[async_trait]
@@ -27,6 +28,9 @@ pub trait UnitOfWork: Send {
     fn workspaces(&mut self) -> &mut dyn WorkspaceRepository;
     fn groups(&mut self) -> &mut dyn GroupRepository;
     fn marts(&mut self) -> &mut dyn MartRepository;
+    fn policies(&mut self) -> &mut dyn PolicyRepository;
+    fn principals(&mut self) -> &mut dyn PrincipalRepository;
+    fn oltp(&mut self) -> &mut dyn super::OltpRepository;
     fn outbox(&mut self) -> &mut dyn TupleOutbox;
     async fn commit(self: Box<Self>) -> AppResult<()>;
 }
@@ -187,6 +191,36 @@ pub trait MartRepository: Send {
     /// Marts ordered by name, strictly after `after`.
     async fn list(&mut self, after: Option<&str>, limit: usize) -> AppResult<Vec<Mart>>;
     async fn update(&mut self, mart: &Mart) -> AppResult<()>;
+}
+
+/// Row filters and column masks of tables (business-spec policies).
+#[async_trait]
+pub trait PolicyRepository: Send {
+    /// The table's policies; empty when it has none.
+    async fn table_policies(&mut self, table: Uuid) -> AppResult<TablePolicies>;
+    /// Insert or replace the table's row filter.
+    async fn put_row_filter(&mut self, table: Uuid, policy: &Policy) -> AppResult<()>;
+    /// Returns true when a row filter was removed.
+    async fn delete_row_filter(&mut self, table: Uuid) -> AppResult<bool>;
+    /// Insert or replace the mask of one column.
+    async fn put_column_mask(
+        &mut self,
+        table: Uuid,
+        column: &str,
+        policy: &Policy,
+    ) -> AppResult<()>;
+    /// Returns true when a mask was removed.
+    async fn delete_column_mask(&mut self, table: Uuid, column: &str) -> AppResult<bool>;
+}
+
+/// Principal names by id: the directory a data token's subject (an id) is
+/// read from, so current_user() never comes from a token.
+#[async_trait]
+pub trait PrincipalRepository: Send {
+    /// Remember that `id` names `name` (idempotent).
+    async fn record(&mut self, id: Uuid, name: &str) -> AppResult<()>;
+    /// The name of principal `id`, if the account has seen it.
+    async fn name_of(&mut self, id: Uuid) -> AppResult<Option<String>>;
 }
 
 /// Ordered tuple operations recorded inside the unit of work.

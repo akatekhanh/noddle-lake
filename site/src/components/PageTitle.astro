@@ -1,0 +1,34 @@
+---
+// Page anatomy (docs_site.page_anatomy): breadcrumbs, title, last updated.
+import Default from '@astrojs/starlight/components/PageTitle.astro';
+
+const { entry, lastUpdated, lang } = Astro.locals.starlightRoute;
+const crumbs = Astro.locals.noddleNav?.trail ?? [];
+const isHome = entry.id === 'index';
+---
+
+{
+	!isHome && (
+		<nav class="nl-breadcrumbs" aria-label="Breadcrumbs">
+			<ol>
+				{crumbs.map((crumb) => (
+					<li>{crumb.href ? <a href={crumb.href}>{crumb.label}</a> : <span>{crumb.label}</span>}</li>
+				))}
+				<li>
+					<span aria-current="page">{entry.data.title}</span>
+				</li>
+			</ol>
+		</nav>
+	)
+}
+<Default />
+{
+	lastUpdated && (
+		<p class="nl-updated">
+			Last updated{' '}
+			<time datetime={lastUpdated.toISOString()}>
+				{lastUpdated.toLocaleDateString(lang, { dateStyle: 'medium', timeZone: 'UTC' })}
+			</time>
+		</p>
+	)
+}

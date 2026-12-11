@@ -204,4 +204,49 @@ impl Api {
         self.expect_ok("POST", "/1.0/lake/data-tokens", json!({}))
             .await
     }
+
+    /// setRowFilter on `full_name`.
+    pub async fn set_row_filter(&self, full_name: &str, expression: &str) -> Result<Value> {
+        let path = format!("/1.0/lake/tables/{full_name}/row-filter");
+        self.expect_ok("PUT", &path, json!({ "expression": expression }))
+            .await
+    }
+
+    pub async fn remove_row_filter(&self, full_name: &str) -> Result<Value> {
+        let path = format!("/1.0/lake/tables/{full_name}/row-filter");
+        let (s, v) = self.call("DELETE", &path, None, &[]).await?;
+        if s != 200 {
+            bail!("removeRowFilter {full_name}: HTTP {s} {v}");
+        }
+        Ok(v)
+    }
+
+    /// setColumnMask on one column of `full_name`.
+    pub async fn set_column_mask(
+        &self,
+        full_name: &str,
+        column: &str,
+        expression: &str,
+    ) -> Result<Value> {
+        let path = format!("/1.0/lake/tables/{full_name}/column-masks/{column}");
+        self.expect_ok("PUT", &path, json!({ "expression": expression }))
+            .await
+    }
+
+    pub async fn remove_column_mask(&self, full_name: &str, column: &str) -> Result<Value> {
+        let path = format!("/1.0/lake/tables/{full_name}/column-masks/{column}");
+        let (s, v) = self.call("DELETE", &path, None, &[]).await?;
+        if s != 200 {
+            bail!("removeColumnMask {full_name}.{column}: HTTP {s} {v}");
+        }
+        Ok(v)
+    }
+
+    /// SCIM createGroup with `members` (principal names); admins only.
+    pub async fn create_group(&self, name: &str, members: &[&str]) -> Result<Value> {
+        let members: Vec<Value> = members.iter().map(|m| json!({ "value": m })).collect();
+        let body = json!({ "displayName": name, "members": members });
+        self.expect_ok("POST", "/2.0/preview/scim/v2/Groups", body)
+            .await
+    }
 }

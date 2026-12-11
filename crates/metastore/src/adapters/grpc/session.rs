@@ -3,12 +3,14 @@
 //! stream releases nothing: leases expire on their own (agent.proto).
 
 use std::collections::HashSet;
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::mpsc;
 use tonic::{Status, Streaming};
 use uuid::Uuid;
 
+use super::agent_relay::{AgentRelay, RELAY_CAPABILITY};
 use super::proto::agent_message::Body as In;
 use super::proto::control_message::Body as Out;
 use super::proto::{
@@ -30,6 +32,10 @@ pub(super) struct Session {
     free_slots: usize,
     /// Jobs this stream was granted and has not finished.
     held: HashSet<Uuid>,
+    /// Hybrid: the metadata relay, and this stream's slot in it once the
+    /// agent offered the relay in Hello.
+    relay: Option<Arc<AgentRelay>>,
+    relay_slot: Option<u64>,
 }
 
 fn message(body: Out) -> ControlMessage {
@@ -50,6 +56,24 @@ fn to_proto(spec: JobSpec) -> proto::JobSpec {
             target_table: c.target_table,
         }),
         catalog_token: spec.catalog_token,
+        sync_table: spec.sync_table.map(|t| proto::SyncTable {
+            synced_table_id: t.synced_table_id,
+            source_table: t.source_table,
+            snapshot_id: t.snapshot_id,
+            database: t.database,
+            target_table: t.target_table,
+        }),
+        change_feed: spec.change_feed.map(|f| proto::ChangeFeed {
+            change_feed_id: f.change_feed_id,
+            database: f.database,
+            source_table: f.source_table,
+            target_table: f.target_table,
+            slot_name: f.slot_name,
+        }),
+        oltp_provision: spec.oltp_provision.map(|p| proto::OltpProvision {
+            database: p.database,
+            drop: p.drop,
+        }),
     }
 }
 
@@ -66,6 +90,15 @@ fn kinds_for(capabilities: &[String]) -> Vec<JobKind> {
     }
     if has(&["serve_copy"]) {
         kinds.push(JobKind::ServeCopy);
+    }
+    for kind in [
+        JobKind::SyncTable,
+        JobKind::ChangeFeed,
+        JobKind::OltpProvision,
+    ] {
+        if has(&[kind.as_str()]) {
+            kinds.push(kind);
+        }
     }
     kinds
 }
@@ -95,7 +128,15 @@ impl Session {
             kinds: vec![],
             free_slots: 0,
             held: HashSet::new(),
+            relay: None,
+            relay_slot: None,
         }
+    }
+
+    /// Hybrid: lets this stream carry relayed metadata requests.
+    pub(super) fn with_relay(mut self, relay: Option<Arc<AgentRelay>>) -> Self {
+        self.relay = relay;
+        self
     }
 
     pub(super) async fn run(mut self, mut inbound: Streaming<AgentMessage>) {
@@ -105,6 +146,9 @@ impl Session {
         }
         let mut ticker = tokio::time::interval(self.tick);
         while self.step(&mut inbound, &mut ticker).await {}
+        if let (Some(relay), Some(slot)) = (&self.relay, self.relay_slot) {
+            relay.unregister(slot);
+        }
         tracing::info!(agent = %self.agent, held = self.held.len(), "agent stream ended");
     }
 
@@ -133,6 +177,7 @@ impl Session {
         else {
             return Err(Status::invalid_argument("the first message must be Hello"));
         };
+        self.join_relay(&hello.capabilities);
         self.on_hello(hello);
         let w = self.scheduler.welcome(&self.agent);
         tracing::info!(agent = %self.agent, kinds = ?self.kinds, "agent connected");
@@ -143,6 +188,15 @@ impl Session {
         }))
         .await;
         Ok(())
+    }
+
+    fn join_relay(&mut self, capabilities: &[String]) {
+        let offers = capabilities.iter().any(|c| c == RELAY_CAPABILITY);
+        let Some(relay) = self.relay.as_ref().filter(|_| offers) else {
+            return;
+        };
+        self.relay_slot = Some(relay.register(&self.agent, self.out.clone()));
+        tracing::info!(agent = %self.agent, "agent serves the metadata relay");
     }
 
     fn on_hello(&mut self, hello: Hello) {
@@ -173,6 +227,18 @@ impl Session {
             }
             Some(In::Hello(h)) => {
                 self.on_hello(h);
+                Ok(())
+            }
+            Some(In::MetadataWritten(m)) => {
+                if let Some(relay) = &self.relay {
+                    relay.on_written(m);
+                }
+                Ok(())
+            }
+            Some(In::MetadataRead(m)) => {
+                if let Some(relay) = &self.relay {
+                    relay.on_read(m);
+                }
                 Ok(())
             }
             None => Ok(()),

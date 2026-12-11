@@ -1,0 +1,67 @@
+---
+title: Data boundary
+description: What never leaves the customer account in hybrid and BYOC, the metadata tiers, and how the boundary is enforced.
+---
+
+import ModeSwitcher from '../../../../components/ModeSwitcher.astro';
+
+In hybrid and BYOC, table data, query results, M2 metadata and storage credentials never leave the customer's data plane (P-BOUNDARY-01). The boundary is a property of where components run, so it is written down as data and checked by a test, not left to code review.
+
+## What may cross
+
+Each mode lists what may leave the customer account. In hybrid that is catalog names, types and grants (M1 metadata), job status, health and billing usage; in BYOC only health and billing usage. The authoritative list per mode is in the [Deployment modes reference](/reference/generated/deployment-modes/#modes).
+
+## Metadata tiers
+
+Catalog metadata is split by whether it can reveal values:
+
+- **M1** - names, column names and types, comments, owners, grants, lineage edges, authorization tuples. Structure, not content. M1 may sit in the control plane.
+- **M2** - column statistics, partition values, sample rows, query text, error payloads. These can contain values, so they stay with the data.
+
+The exact lists are in the [reference](/reference/generated/deployment-modes/#metadata-tiers).
+
+## Where sensitive components run
+
+<ModeSwitcher
+	components={['metastore', 'data_plane_agent', 'duckdb_worker', 'query_gateway', 'clickhouse', 'oltp_postgres', 'object_storage']}
+	notes={{
+		saas: 'Everything runs in our account; the boundary promise does not apply.',
+		hybrid: 'Only the governance plane (M1) and control plane run with us. Everything that holds data, results, credentials or M2 runs in your account.',
+		byoc: 'Every plane runs in your account; only the fleet controller stays with us.',
+	}}
+/>
+
+## How it is enforced
+
+- **Placement is checked.** A contract test fails if any component that holds table data, query results, storage credentials or M2 is placed outside the customer account in a mode that promises they never leave.
+- **The data plane only dials out.** The agent opens the connection to the control plane; a phase-2 test proves the control plane has no route or client that dials an agent.
+- **Results skip the control plane.** Dashboards call the query gateway in the data plane directly with a short-lived data token.
+- **Job results are summaries.** An agent reports status and a small summary, never rows; job errors name what failed without row values.
+- **Postgres secrets stay put.** A database instance carries only its database name; the agent resolves it to a connection through its own provider, and no Postgres secret crosses the agent stream.
+
+## Hybrid: no storage credential in the control plane
+
+In hybrid the control plane holds no storage credential and no key that can mint one; every storage credential is minted in the data plane from a grant the control plane signed (AC-HYB-01):
+
+- **The metastore has no storage configuration.** With `LAKE_DEPLOYMENT_MODE=hybrid` it refuses to start if any S3, STS or AWS setting is set. Only the bucket name (`LAKE_S3_BUCKET`), part of every table location and so M1, remains.
+- **A signed grant instead of credentials.** Where the metastore would vend credentials - the Iceberg `loadTable` config and the Unity Catalog credential responses - it returns a `StorageGrant` as `noddle.storage-grant`: the principal, the table, the location prefix, read or write, and an expiry, signed with an Ed25519 key that only the control plane holds.
+- **The agent mints.** Workers reach the catalog through the agent's catalog proxy, bound to loopback only. The proxy verifies each grant with the control plane's public key - taken from the agent's own configuration, never from the stream - and replaces it with STS credentials it mints for exactly that prefix and access, for the grant's remaining time (never less than 900 seconds, the STS minimum).
+- **Metadata relay.** Iceberg metadata files hold only M1 (schemas, snapshot ids, file paths), but writing them needs storage access the metastore does not have. The metastore sends `WriteMetadata` and `ReadMetadata` requests over the stream the agent opened, and the agent does the storage I/O - and only for `*.metadata.json` files under a `/metadata/` path.
+- **External engines get no credentials.** Only the data plane may mint them, so in hybrid an external engine that asks for storage access gets `PERMISSION_DENIED` (see [User-facing messages](/reference/generated/error-codes/#user-facing-messages)). It can still read the catalog. A customer-side catalog endpoint for external engines comes later.
+
+The end-to-end test `crates/e2e/tests/phase3_hybrid.rs` proves it (AC-HYB-01, AC-BOUND-01): SQL jobs, marts and gateway queries work unchanged through the proxy; the relayed files are plain Iceberg metadata; sampling the metastore's sockets shows no connection to object storage, ClickHouse or OLTP Postgres; external callers get 403; and the agent listens on loopback only. Hybrid runs as separate local processes, not separate networks or images; containerised topologies wait for ADR-017.
+
+<ModeSwitcher
+	components={['metastore', 'policy_layer', 'data_plane_agent', 'duckdb_worker', 'object_storage']}
+	notes={{
+		saas: 'The metastore holds the storage and STS identities and mints credentials itself.',
+		hybrid: 'The metastore signs grants; the agent in your account verifies them, mints credentials and writes metadata files.',
+		byoc: 'Everything, including the metastore that mints credentials, runs in your account.',
+	}}
+/>
+
+## Next steps
+
+- [Network and the data-plane agent](/guides/security/network-and-the-data-plane-agent/) - the one outbound connection.
+- [Storage credentials](/guides/governance/storage-credentials/) - how credentials are scoped.
+- [Deployment modes](/guides/admin/deployment-modes/) - choose a mode.

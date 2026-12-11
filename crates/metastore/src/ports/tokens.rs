@@ -12,4 +12,6 @@ pub trait TokenSigner: Send + Sync {
     /// Verify signature and expiry of the token part of `job:<token>`.
     fn verify_job(&self, token: &str, now: DateTime<Utc>) -> AppResult<JobTokenClaims>;
     fn sign_data(&self, claims: &DataTokenClaims) -> AppResult<String>;
+    /// Verify signature and expiry of a data token (resolvePolicies only).
+    fn verify_data(&self, token: &str, now: DateTime<Utc>) -> AppResult<DataTokenClaims>;
 }

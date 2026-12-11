@@ -1,6 +1,7 @@
 //! OpenFGA checks made by the data plane. Every check carries the calling
 //! workspace as the contextual tuple `user:<p> caller workspace:<ws>`, as the
-//! metastore's do (authz/model.fga).
+//! metastore's do (authz/model.fga). Table SELECT comes from resolvePolicies,
+//! which the metastore answers with the same check.
 
 use crate::ports::{Authorizer, AuthzError};
 use serde_json::{Value, json};
@@ -102,17 +103,6 @@ impl Authorizer for OpenFga {
     async fn is_member(&self, principal: Uuid, workspace: Uuid) -> Result<bool, AuthzError> {
         let object = format!("workspace:{workspace}");
         self.check(principal, "can_member", &object, workspace)
-            .await
-    }
-
-    async fn can_select(
-        &self,
-        principal: Uuid,
-        workspace: Uuid,
-        table_id: Uuid,
-    ) -> Result<bool, AuthzError> {
-        let object = format!("table:{table_id}");
-        self.check(principal, "can_select", &object, workspace)
             .await
     }
 }

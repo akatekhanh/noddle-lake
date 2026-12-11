@@ -139,3 +139,16 @@ type job
     define can_manage: g_can_manage or owner
     define can_manage_run: g_can_manage_run or can_manage
     define can_view: g_can_view or can_manage_run
+
+# workspace_objects.database_instance: CAN_USE < CAN_MANAGE < IS_OWNER, every
+# level only from the instance's own workspace (the calling workspace must be
+# it and the caller a MEMBER of it).
+type database_instance
+  relations
+    define workspace: [workspace]
+    define owner: [user]
+    define g_can_manage: [user, group#member]
+    define g_can_use: [user, group#member]
+    define can_own: owner and acting from workspace
+    define can_manage: (g_can_manage or owner) and acting from workspace
+    define can_use: (g_can_use or g_can_manage or owner) and acting from workspace

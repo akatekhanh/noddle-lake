@@ -1,6 +1,8 @@
 //! The metastore under test: reused via `LAKE_E2E_METASTORE_URL`, otherwise
 //! one `lake-metastore` per test binary on `LAKE_E2E_PORT` (default 8481),
-//! killed by a shell watchdog when the test process exits.
+//! killed by a shell watchdog when the test process exits. A test binary
+//! that calls `use_hybrid` first gets a hybrid metastore: no S3 or STS
+//! setting reaches it, and its agents hold the storage identities.
 
 use super::build::{Profile, binary, target_dir};
 use super::env::Env;
@@ -14,6 +16,15 @@ use std::time::{Duration, Instant};
 const PASS_THROUGH: &[&str] = &[
     "LAKE_DATABASE_URL",
     "LAKE_OPENFGA_URL",
+    "LAKE_S3_BUCKET",
+    "LAKE_METASTORE_ADMINS",
+    "LAKE_ACCOUNT_ADMINS",
+    "RUST_LOG",
+];
+
+/// Storage settings: a saas metastore gets them, a hybrid one never does
+/// (not even through the inherited environment).
+const STORAGE_VARS: &[&str] = &[
     "LAKE_S3_ENDPOINT",
     "LAKE_S3_REGION",
     "LAKE_S3_BUCKET",
@@ -23,10 +34,34 @@ const PASS_THROUGH: &[&str] = &[
     "LAKE_STS_ACCESS_KEY",
     "LAKE_STS_SECRET_KEY",
     "LAKE_STS_ROLE_ARN",
-    "LAKE_METASTORE_ADMINS",
-    "LAKE_ACCOUNT_ADMINS",
-    "RUST_LOG",
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
 ];
+
+/// Deployment mode of this test binary's processes (ADR-002).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Saas,
+    Hybrid,
+}
+
+static MODE: OnceLock<Mode> = OnceLock::new();
+
+/// Makes this test binary's metastore and agents hybrid. Call it before the
+/// first `Stack::up()`; it fails when the metastore already runs as saas.
+pub fn use_hybrid() -> Result<()> {
+    let mode = *MODE.get_or_init(|| Mode::Hybrid);
+    if mode != Mode::Hybrid {
+        bail!("the metastore of this test binary already runs as saas");
+    }
+    Ok(())
+}
+
+/// The mode of this test binary (saas unless `use_hybrid` came first).
+pub fn mode() -> Mode {
+    *MODE.get_or_init(|| Mode::Saas)
+}
 
 /// Lease of agent jobs under test: short, so AC-JOB-03 does not wait long.
 pub const LEASE_SECS: u64 = 6;
@@ -59,12 +94,50 @@ fn phase_two_env(cmd: &mut Command, env: &Env) -> Result<()> {
     Ok(())
 }
 
+/// Storage identities (saas) or the grant signing key (hybrid).
+fn storage_env(cmd: &mut Command, env: &Env) -> Result<()> {
+    match mode() {
+        Mode::Saas => {
+            for key in STORAGE_VARS {
+                if let Some(v) = env.opt(key) {
+                    cmd.env(key, v);
+                }
+            }
+        }
+        Mode::Hybrid => {
+            for key in STORAGE_VARS {
+                cmd.env_remove(key);
+            }
+            cmd.env("LAKE_DEPLOYMENT_MODE", "hybrid").env(
+                "LAKE_GRANT_SIGNING_KEY",
+                keys::pki()?.file("grant-signing-key.pem"),
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Base URL of the metastore (started once per test binary).
 pub fn url() -> Result<String> {
     static URL: OnceLock<Result<String, String>> = OnceLock::new();
     URL.get_or_init(|| start().map_err(|e| format!("{e:#}")))
         .clone()
         .map_err(anyhow::Error::msg)
+}
+
+/// Process id of the metastore this test binary started.
+pub fn pid() -> Result<u32> {
+    url()?;
+    let file = target_dir()?.join("lake-metastore-e2e.pid");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        if let Ok(pid) = text.trim().parse() {
+            return Ok(pid);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    bail!("no metastore pid in {}", file.display())
 }
 
 fn start() -> Result<String> {
@@ -88,18 +161,22 @@ fn start() -> Result<String> {
         Profile::Test,
     )?;
     let log = target_dir()?.join("lake-metastore-e2e.log");
+    let pid_file = log.with_extension("pid");
+    let _ = std::fs::remove_file(&pid_file);
     let mut cmd = Command::new("sh");
     cmd.arg("-c")
-        .arg(r#""$0" > "$1" 2>&1 & child=$!; trap 'kill $child 2>/dev/null' EXIT; while kill -0 "$2" 2>/dev/null && kill -0 $child 2>/dev/null; do sleep 0.3; done"#)
+        .arg(r#""$0" > "$1" 2>&1 & child=$!; echo $child > "$3"; trap 'kill $child 2>/dev/null' EXIT; while kill -0 "$2" 2>/dev/null && kill -0 $child 2>/dev/null; do sleep 0.3; done"#)
         .arg(&bin)
         .arg(&log)
         .arg(std::process::id().to_string())
+        .arg(&pid_file)
         .stdin(Stdio::null());
     for key in PASS_THROUGH {
         if let Some(v) = env.opt(key) {
             cmd.env(key, v);
         }
     }
+    storage_env(&mut cmd, &env)?;
     cmd.env("LAKE_DEV_AUTH", "1").env("LAKE_LISTEN", &addr);
     phase_two_env(&mut cmd, &env)?;
     cmd.spawn().context("spawn lake-metastore")?;

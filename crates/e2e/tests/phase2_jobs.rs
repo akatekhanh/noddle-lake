@@ -2,12 +2,12 @@
 //! a submitted SQL job runs through lake-agent processes that dial out to the
 //! metastore's agent stream over mTLS, as its run-as principal; a killed
 //! agent's job returns to pending after its lease and a second agent finishes
-//! it; the agent never listens on a port.
+//! it; the agent never listens on a non-loopback address (in saas, on none).
 
 use lake_e2e::harness::metastore::LEASE_SECS;
+use lake_e2e::harness::sockets::{inet_sockets, non_loopback_listeners};
 use lake_e2e::harness::{AgentProcess, Stack, exclusive, unique};
 use serde_json::{Value, json};
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 const USER: &str = "e2e_agent_user";
@@ -143,18 +143,9 @@ async fn killed_agents_job_returns_to_pending_and_a_second_agent_finishes_it() {
     assert_eq!(done["attempt"], json!(2));
 }
 
-/// Internet sockets of a process, one `lsof` line each (header dropped).
-fn sockets(pid: u32) -> anyhow::Result<Vec<String>> {
-    let out = Command::new("lsof")
-        .args(["-nP", "-a", "-p", &pid.to_string(), "-i"])
-        .output()?;
-    let text = String::from_utf8_lossy(&out.stdout).into_owned();
-    Ok(text.lines().skip(1).map(str::to_string).collect())
-}
-
 // covers("AC-BOUND-01")
 #[tokio::test]
-async fn the_agent_dials_out_and_opens_no_listening_socket() {
+async fn the_agent_dials_out_and_opens_no_non_loopback_listening_socket() {
     let _serial = exclusive().await;
     let stack = Stack::up().unwrap();
     let agent = AgentProcess::start("agent-1").unwrap();
@@ -163,7 +154,7 @@ async fn the_agent_dials_out_and_opens_no_listening_socket() {
     let port = port.rsplit(':').next().unwrap().to_string();
 
     let deadline = Instant::now() + Duration::from_secs(30);
-    let mut lines = sockets(pid).unwrap();
+    let mut lines = inet_sockets(pid).unwrap();
     while !lines
         .iter()
         .any(|l| l.contains(&format!(":{port} (ESTABLISHED)")))
@@ -174,14 +165,19 @@ async fn the_agent_dials_out_and_opens_no_listening_socket() {
             agent.log()
         );
         std::thread::sleep(Duration::from_millis(200));
-        lines = sockets(pid).unwrap();
+        lines = inet_sockets(pid).unwrap();
     }
+    assert!(
+        non_loopback_listeners(&lines).is_empty(),
+        "agent listens beyond loopback: {lines:?}"
+    );
     for line in &lines {
-        assert!(!line.contains("LISTEN"), "agent listens: {line}");
         assert!(line.contains("TCP"), "agent holds a non-TCP socket: {line}");
         assert!(
-            line.contains("->"),
-            "agent socket is not an outbound connection: {line}"
+            line.contains("->") || line.contains("(LISTEN)"),
+            "agent socket is neither outbound nor a loopback listener: {line}"
         );
     }
+    // saas: the catalog proxy is a hybrid feature, so nothing listens at all.
+    assert!(!lines.iter().any(|l| l.contains("(LISTEN)")), "{lines:?}");
 }

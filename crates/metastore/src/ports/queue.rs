@@ -18,6 +18,23 @@ pub struct ServedSnapshot {
     pub snapshot_id: i64,
 }
 
+/// What a succeeded job changes besides its own row, saved in the same
+/// transaction as the job.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Completion {
+    /// A serve_copy job: its mart now serves this snapshot.
+    Served(ServedSnapshot),
+    /// A sync_table job: the Postgres table now holds this snapshot.
+    Synced {
+        synced_table_id: Uuid,
+        snapshot_id: i64,
+    },
+    /// An oltp_provision job created its instance's database.
+    Provisioned { instance_id: Uuid },
+    /// A change_feed run applied source transactions up to this LSN.
+    FeedApplied { change_feed_id: Uuid, lsn: String },
+}
+
 /// How `lock` treats a row another transaction holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LockWait {
@@ -45,6 +62,6 @@ pub trait JobQueue: Send + Sync {
 /// A locked job row. Dropping it releases the lock without changes.
 #[async_trait]
 pub trait JobLock: Send {
-    /// Write the job's new state (and the mart it served) and release the lock.
-    async fn save(self: Box<Self>, job: &Job, served: Option<ServedSnapshot>) -> AppResult<()>;
+    /// Write the job's new state (and what its success changed) and release the lock.
+    async fn save(self: Box<Self>, job: &Job, effect: Option<Completion>) -> AppResult<()>;
 }

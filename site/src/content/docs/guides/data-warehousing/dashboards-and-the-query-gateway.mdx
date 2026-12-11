@@ -1,0 +1,58 @@
+---
+title: Dashboards and the query gateway
+description: How a dashboard reads served data - data tokens, the query gateway in the data plane, and what the web UI will add.
+---
+
+import ModeSwitcher from '../../../../components/ModeSwitcher.astro';
+
+Dashboards read marts through the query gateway, a small service in the data plane. The browser talks to it directly with a short-lived data token, so query results never pass through the control plane and no ClickHouse credential ever reaches the browser (AC-SERVE-01).
+
+:::note[Dashboards UI is planned]
+The query gateway and data tokens are built (phase 2). The dashboards themselves belong to the web UI, which waits on ADR-012 (React SPA or Next.js, still open) and is not scheduled in a rollout phase yet. Until then, any client that can make the two HTTP calls below can build on the gateway.
+:::
+
+## The request path
+
+1. The client asks the metastore for a data token: `POST /api/1.0/lake/data-tokens`, as a member of the workspace.
+2. The response carries `token`, `expires_at` and `gateway_url`. The token is bound to the caller and the calling workspace and lives at most 15 minutes (`ttl_seconds`, default 900).
+3. The client sends its SQL to `gateway_url` + `/api/1.0/lake/query` with that token.
+4. The gateway verifies the token, parses the SQL, checks with OpenFGA that the caller is a workspace member and holds `SELECT` on every mart's source table, applies the tables' row filters and column masks for that caller, and runs the query as the workspace's read-only ClickHouse user.
+5. Rows go back to the client.
+
+```sh
+TOKEN=$(curl -s -X POST http://127.0.0.1:8480/api/1.0/lake/data-tokens \
+  -H 'Authorization: Bearer dev:alice' -H 'Content-Type: application/json' \
+  -d '{"ttl_seconds": 300}' | jq -r .token)
+
+curl -s -X POST http://127.0.0.1:8485/api/1.0/lake/query \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"sql": "SELECT count(*) FROM orders_mart"}'
+```
+
+The gateway accepts only data tokens; a platform token such as `dev:alice` is `UNAUTHENTICATED` there. The data token format (HMAC-SHA256 over `{sub, ws, exp}` under `LAKE_DATA_TOKEN_KEY`, shared by the metastore and the gateway) is specified in the [DataToken schema](/reference/generated/rest-api/#datatoken-schema).
+
+## Where the gateway runs
+
+The gateway always sits next to ClickHouse in the data plane; only the token issuer, the metastore, may sit elsewhere:
+
+<ModeSwitcher
+	components={['metastore', 'query_gateway', 'clickhouse']}
+	notes={{
+		hybrid: 'The browser fetches a token from our control plane, then calls the gateway in your account directly. Your network must let browsers reach the gateway.',
+		byoc: 'Both the token issuer and the gateway run in your account.',
+	}}
+/>
+
+## Isolation between workspaces
+
+Each workspace's marts live in their own ClickHouse database, `ws_<workspace id without dashes>`, read by a per-workspace read-only user that can `SELECT` only that database. The agent creates the user and keeps its password in the data plane (`LAKE_SERVING_SECRET_DIR`); the gateway reads it from there.
+
+## Row filters and column masks
+
+The gateway applies a mart's [row filter and column masks](/guides/governance/privileges-and-ownership/#row-filters-and-column-masks) on every query. It sends the mart's source table ids to the metastore's `resolvePolicies` with the caller's data token - the only operation that accepts one - and gets back whether the caller may `SELECT` each table and the policies compiled for that caller. It then rewrites every reference to the mart, in joins, subqueries and CTEs too, as a subquery that masks and filters, built as a parsed syntax tree. Policies are never cached in the data plane and never turned into ClickHouse row policies (R-10), so a policy change applies to the next query (AC-POL-01, AC-POL-02, AC-POL-04).
+
+## Next steps
+
+- [Serving marts](/guides/data-warehousing/serving-marts/) - get data into the gateway.
+- [Query with SQL](/guides/data-warehousing/query-with-sql/) - what SQL the gateway accepts.
+- [Data boundary](/guides/security/data-boundary/) - why results bypass the control plane.

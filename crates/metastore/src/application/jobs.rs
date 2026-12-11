@@ -37,8 +37,21 @@ pub(super) async fn enqueue(
     p: &Principal,
     new: (JobKind, Value, i32),
 ) -> AppResult<Job> {
+    enqueue_as(core, uow, p, None, new).await
+}
+
+/// Like `enqueue`, but the job runs as `run_as` when given: a synced table or
+/// change feed refreshed by another CAN_MANAGE holder still acts as its
+/// creator (business-spec oltp). The caller owns the job either way.
+pub(super) async fn enqueue_as(
+    core: &Core,
+    uow: &mut dyn UnitOfWork,
+    p: &Principal,
+    run_as: Option<&str>,
+    new: (JobKind, Value, i32),
+) -> AppResult<Job> {
     let (kind, payload, max_attempts) = new;
-    let job = Job::submit(
+    let mut job = Job::submit(
         NewJob {
             id: core.new_id(),
             workspace_id: p.tenant.workspace_id,
@@ -49,6 +62,9 @@ pub(super) async fn enqueue(
         },
         core.now(),
     )?;
+    if let Some(run_as) = run_as {
+        job.run_as = run_as.to_string();
+    }
     uow.jobs().insert(&job).await?;
     uow.outbox()
         .enqueue(&[TupleOp::Write(RelationTuple::owner(

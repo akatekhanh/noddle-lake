@@ -136,5 +136,5 @@ This repository is **public**.
 
 All bound to 127.0.0.1 (values in `.env.example`): Postgres 5442, OpenFGA
 8090 (HTTP) / 8091 (gRPC), RustFS 9100 (S3 + STS) / 9101 (console),
-ClickHouse 8123, metastore 8480, agent stream 8490 (gRPC + mTLS), query
+ClickHouse 8123, OLTP Postgres 5443, metastore 8480, agent stream 8490 (gRPC + mTLS), agent catalog proxy 8492 (loopback, hybrid), query
 gateway 8485. The e2e harness starts its own copies on 8481, 8491 and 8486.

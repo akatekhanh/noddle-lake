@@ -38,6 +38,21 @@ async fn commit_snapshot(srv: &Server, token: &str, c: &str, id: i64) {
     assert_eq!(s, StatusCode::OK, "commit snapshot: {v}");
 }
 
+/// Every mart name `token` may see, following pages: a page may be empty
+/// with a continuation token once the shared dev database holds many marts.
+async fn visible_marts(srv: &Server, token: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut path = MARTS.to_string();
+    loop {
+        let (_, v) = srv.get(token, &path).await;
+        names.extend(mart_names(&v));
+        let Some(next) = v["next_page_token"].as_str() else {
+            return names;
+        };
+        path = format!("{MARTS}?page_token={next}");
+    }
+}
+
 fn mart_names(v: &Value) -> Vec<String> {
     v["marts"]
         .as_array()
@@ -93,9 +108,9 @@ async fn marts_are_pinned_to_a_snapshot_and_copied_by_a_job() {
     );
     assert_ne!(again["last_job_id"], mart["last_job_id"]);
 
-    let (_, v) = srv.get(&job(&bob), MARTS).await;
+    let names = visible_marts(&srv, &job(&bob)).await;
     assert!(
-        !mart_names(&v).contains(&format!("m{sfx}")),
+        !names.contains(&format!("m{sfx}")),
         "no SELECT on the source"
     );
     srv.grant(
@@ -105,8 +120,8 @@ async fn marts_are_pinned_to_a_snapshot_and_copied_by_a_job() {
         &["USE CATALOG", "USE SCHEMA", "SELECT"],
     )
     .await;
-    let (_, v) = srv.get(&job(&bob), MARTS).await;
-    assert!(mart_names(&v).contains(&format!("m{sfx}")), "{v}");
+    let names = visible_marts(&srv, &job(&bob)).await;
+    assert!(names.contains(&format!("m{sfx}")), "{names:?}");
 }
 
 fn verify(key: &str, token: &str) -> Value {

@@ -1,6 +1,6 @@
-//! STS adapter: the CredentialVendor strategy where the metastore mints
+//! STS adapter: the saas CredentialVendor strategy, where the metastore mints
 //! credentials itself with AssumeRole and an inline session policy
-//! (P-CRED-01). In hybrid the data-plane agent will be a second strategy (R-07).
+//! (P-CRED-01). In hybrid `signed_grant` replaces it (R-07).
 
 pub mod policy;
 
@@ -13,7 +13,7 @@ use chrono::{DateTime, Utc};
 use super::sigv4::{SignedRequest, SigningKey, sign, uri_encode};
 use crate::application::AppResult;
 use crate::config::{S3Config, StsConfig};
-use crate::ports::{CredentialRequest, CredentialVendor, VendedCredential};
+use crate::ports::{CredentialRequest, CredentialVendor, StorageKeys, VendedCredential};
 
 pub struct StsVendor {
     http: reqwest::Client,
@@ -81,7 +81,7 @@ impl StsVendor {
         Ok(body)
     }
 
-    async fn assume_role(&self, session: &str, policy: &str) -> Result<VendedCredential> {
+    async fn assume_role(&self, session: &str, policy: &str) -> Result<StorageKeys> {
         let body = self.post_assume_role(session, policy).await?;
         let expires_at: DateTime<Utc> = tag(&body, "Expiration")
             .context("AssumeRole response has no Expiration")?
@@ -92,7 +92,7 @@ impl StsVendor {
                 .with_context(|| name.to_string())
                 .map(String::from)
         };
-        Ok(VendedCredential {
+        Ok(StorageKeys {
             access_key_id: field("AccessKeyId")?,
             secret_access_key: field("SecretAccessKey")?,
             session_token: field("SessionToken")?,
@@ -132,9 +132,10 @@ fn session_name(principal: &str) -> String {
 impl CredentialVendor for StsVendor {
     async fn vend(&self, request: &CredentialRequest) -> AppResult<VendedCredential> {
         let policy = policy::session_policy(&request.location, request.access)?;
-        Ok(self
+        let keys = self
             .assume_role(&session_name(&request.principal), &policy)
-            .await?)
+            .await?;
+        Ok(VendedCredential::Keys(keys))
     }
 }
 

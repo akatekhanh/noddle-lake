@@ -553,3 +553,45 @@ tests:
       - user: user:left_out
         object: table:t
         assertions: { can_select: false }
+
+  - name: database instance ladder CAN_USE < CAN_MANAGE < IS_OWNER, inside its workspace only (AC-OLTP-03)
+    tuples:
+      - { user: workspace:w, relation: workspace, object: database_instance:d }
+      - { user: user:downer, relation: owner, object: database_instance:d }
+      - { user: user:dmanage, relation: g_can_manage, object: database_instance:d }
+      - { user: user:duse, relation: g_can_use, object: database_instance:d }
+      - { user: group:dusers#member, relation: g_can_use, object: database_instance:d }
+      - { user: user:dgina, relation: member, object: group:dusers }
+      - { user: user:downer, relation: caller, object: workspace:w }
+      - { user: user:dmanage, relation: caller, object: workspace:w }
+      - { user: user:duse, relation: caller, object: workspace:w }
+      - { user: user:dgina, relation: caller, object: workspace:w }
+      - { user: user:dstranger, relation: caller, object: workspace:w }
+      # Instance d2 lives in workspace wd; its owner calls from workspace w.
+      - { user: workspace:wd, relation: workspace, object: database_instance:d2 }
+      - { user: user:dmember, relation: member, object: workspace:wd }
+      - { user: user:dmember, relation: caller, object: workspace:wd }
+      - { user: user:dmember, relation: owner, object: database_instance:d2 }
+      - { user: user:downer, relation: owner, object: database_instance:d2 }
+    check:
+      - user: user:downer
+        object: database_instance:d
+        assertions: { can_own: true, can_manage: true, can_use: true }
+      - user: user:dmanage
+        object: database_instance:d
+        assertions: { can_own: false, can_manage: true, can_use: true }
+      - user: user:duse
+        object: database_instance:d
+        assertions: { can_own: false, can_manage: false, can_use: true }
+      - user: user:dgina
+        object: database_instance:d
+        assertions: { can_manage: false, can_use: true }
+      - user: user:dstranger
+        object: database_instance:d
+        assertions: { can_use: false }
+      - user: user:dmember
+        object: database_instance:d2
+        assertions: { can_own: true, can_manage: true, can_use: true }
+      - user: user:downer
+        object: database_instance:d2
+        assertions: { can_own: false, can_manage: false, can_use: false }

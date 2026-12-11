@@ -1,0 +1,25 @@
+---
+title: Noddle Lake documentation
+description: Documentation for Noddle Lake, an open data and governance platform with a Unity Catalog-compatible metastore, DuckDB jobs and ClickHouse serving.
+template: splash
+tableOfContents: false
+---
+
+Noddle Lake keeps data in Iceberg tables on S3-compatible storage, governs every
+table through one Unity Catalog-compatible metastore with OpenFGA checks, runs
+work as single-node DuckDB jobs inside the data plane, and serves marts from
+ClickHouse through a query gateway. Phases 1 and 2 are built and run locally.
+
+<div class="nl-home-grid not-content">
+  <a href="/get-started/what-is-noddle-lake/"><strong>Get started</strong><span>What Noddle Lake is, the concepts, and a quickstart on the local stack.</span></a>
+  <a href="/guides/governance/catalog-model/"><strong>Guides</strong><span>Engineering, warehousing, governance, administration and security, by task.</span></a>
+  <a href="/develop/connect-duckdb/"><strong>Develop</strong><span>Connect DuckDB and other engines; call the Unity Catalog and Iceberg REST APIs.</span></a>
+  <a href="/reference/generated/rest-api/"><strong>Reference</strong><span>API, privileges, error codes, deployment modes and glossary, generated from the contracts.</span></a>
+  <a href="/release-notes/phase-2/"><strong>Release notes</strong><span>What phase 1 and phase 2 shipped, and what they left out.</span></a>
+</div>
+
+## Next steps
+
+- [Quickstart (local stack)](/get-started/quickstart-local-stack/) - run the metastore, a job and a served mart on your machine.
+- [What is Noddle Lake](/get-started/what-is-noddle-lake/) - the product in one page.
+- [REST API](/reference/generated/rest-api/) - every operation and the check it makes.

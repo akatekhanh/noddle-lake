@@ -5,13 +5,14 @@
 use super::convert;
 use super::proto::agent_control_client::AgentControlClient;
 use super::proto::{AgentMessage, ControlMessage};
+use super::relay;
 use super::tls::{TlsMaterial, connect};
 use crate::application::dispatcher::{Action, Dispatcher};
 use crate::application::executor::JobExecutor;
 use crate::application::protocol::Outbound;
 use crate::domain::backoff::Backoff;
 use crate::domain::job::{ClaimedJob, JobOutcome};
-use crate::ports::ProgressSink;
+use crate::ports::{MetadataFiles, ProgressSink};
 use anyhow::{Context, Result};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -34,11 +35,14 @@ pub struct AgentRuntime {
     progress_rx: mpsc::UnboundedReceiver<Outbound>,
     /// Results not yet delivered to the control plane.
     backlog: VecDeque<Outbound>,
+    /// Hybrid: the storage the metastore relays metadata files to.
+    metadata: Option<Arc<dyn MetadataFiles>>,
 }
 
 /// One thing that happened during a session.
 enum Event {
-    Control(Option<ControlMessage>),
+    // Boxed: a ControlMessage (claim results carry a JobSpec) is large.
+    Control(Option<Box<ControlMessage>>),
     StreamError(tonic::Status),
     Heartbeat,
     Finished(Finished),
@@ -84,7 +88,14 @@ impl AgentRuntime {
             progress_tx,
             progress_rx,
             backlog: VecDeque::new(),
+            metadata: None,
         }
+    }
+
+    /// Hybrid: serve the metastore's metadata relay with these files.
+    pub fn with_metadata_relay(mut self, files: Arc<dyn MetadataFiles>) -> Self {
+        self.metadata = Some(files);
+        self
     }
 
     /// Runs until the process is stopped.
@@ -100,7 +111,11 @@ impl AgentRuntime {
     async fn session(&mut self, backoff: &mut Backoff) -> Result<()> {
         let channel = connect(&self.url, &self.tls).await?;
         let (tx, rx) = mpsc::channel::<AgentMessage>(256);
-        tx.send(convert::outbound(self.dispatcher.hello())).await?;
+        let mut hello = convert::outbound(self.dispatcher.hello());
+        if self.metadata.is_some() {
+            relay::offer(&mut hello);
+        }
+        tx.send(hello).await?;
         let mut inbound = AgentControlClient::new(channel)
             .connect(ReceiverStream::new(rx))
             .await
@@ -113,7 +128,7 @@ impl AgentRuntime {
         loop {
             let event = tokio::select! {
                 message = inbound.message() => match message {
-                    Ok(m) => Event::Control(m),
+                    Ok(m) => Event::Control(m.map(Box::new)),
                     Err(status) => Event::StreamError(status),
                 },
                 () = tick(&mut session.heartbeat) => Event::Heartbeat,
@@ -136,7 +151,7 @@ impl AgentRuntime {
         match event {
             Event::Control(None) => return Ok(false),
             Event::StreamError(status) => anyhow::bail!("stream error: {status}"),
-            Event::Control(Some(message)) => self.on_control(message, session, backoff).await?,
+            Event::Control(Some(message)) => self.on_control(*message, session, backoff).await?,
             Event::Heartbeat => send(&session.tx, self.dispatcher.heartbeat()).await?,
             Event::Progress(p) => send(&session.tx, p).await?,
             Event::Finished((job_id, outcome)) => {
@@ -156,6 +171,13 @@ impl AgentRuntime {
         session: &mut Session,
         backoff: &mut Backoff,
     ) -> Result<()> {
+        let message = match relay::route(message) {
+            relay::Routed::Relay(request) => {
+                relay::spawn(self.metadata.clone(), request, session.tx.clone());
+                return Ok(());
+            }
+            relay::Routed::Control(message) => *message,
+        };
         let Some(inbound) = convert::inbound(message) else {
             return Ok(());
         };

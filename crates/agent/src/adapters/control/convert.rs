@@ -2,7 +2,9 @@
 
 use super::proto::{self, agent_message::Body as Up, control_message::Body as Down};
 use crate::application::protocol::{Inbound, Outbound};
-use crate::domain::job::{CatalogToken, ClaimedJob, JobKind, JobSpec, ServeCopy};
+use crate::domain::job::{
+    CatalogToken, ChangeFeed, ClaimedJob, JobKind, JobSpec, OltpProvision, ServeCopy, SyncTable,
+};
 
 pub fn outbound(message: Outbound) -> proto::AgentMessage {
     let body = match message {
@@ -70,6 +72,8 @@ pub fn inbound(message: proto::ControlMessage) -> Option<Inbound> {
         Down::ClaimResult(r) => claim_result(r),
         Down::Cancel(c) => Inbound::Cancel { job_id: c.job_id },
         Down::LeaseRenewed(l) => Inbound::LeaseRenewed { job_ids: l.job_ids },
+        // The runtime hands relay requests to `relay` before they get here.
+        Down::WriteMetadata(_) | Down::ReadMetadata(_) => return None,
     };
     Some(inbound)
 }
@@ -105,5 +109,23 @@ fn job_spec(spec: proto::JobSpec) -> Option<JobSpec> {
             target_table: c.target_table,
         }),
         catalog_token: CatalogToken::new(spec.catalog_token),
+        sync_table: spec.sync_table.map(|s| SyncTable {
+            synced_table_id: s.synced_table_id,
+            source_table: s.source_table,
+            snapshot_id: s.snapshot_id,
+            database: s.database,
+            target_table: s.target_table,
+        }),
+        change_feed: spec.change_feed.map(|c| ChangeFeed {
+            change_feed_id: c.change_feed_id,
+            database: c.database,
+            source_table: c.source_table,
+            target_table: c.target_table,
+            slot_name: c.slot_name,
+        }),
+        oltp_provision: spec.oltp_provision.map(|p| OltpProvision {
+            database: p.database,
+            drop: p.drop,
+        }),
     })
 }

@@ -1,6 +1,6 @@
 //! Iceberg REST surface under /api/2.1/unity-catalog/iceberg (Iceberg error model).
 
-mod dto;
+pub(super) mod dto;
 pub mod tables;
 
 use std::collections::BTreeMap;

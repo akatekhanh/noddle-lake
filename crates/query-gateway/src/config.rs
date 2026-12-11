@@ -16,6 +16,8 @@ pub struct GatewayConfig {
     pub openfga_url: String,
     pub openfga_store: String,
     pub clickhouse_url: String,
+    /// The metastore, for resolvePolicies.
+    pub metastore_url: String,
     /// Where the agent keeps the read-only users' passwords.
     pub serving_secret_dir: PathBuf,
 }
@@ -26,6 +28,7 @@ impl std::fmt::Debug for GatewayConfig {
             .field("listen", &self.listen)
             .field("openfga_url", &self.openfga_url)
             .field("clickhouse_url", &self.clickhouse_url)
+            .field("metastore_url", &self.metastore_url)
             .finish_non_exhaustive()
     }
 }
@@ -42,6 +45,7 @@ impl GatewayConfig {
             openfga_url: get("LAKE_OPENFGA_URL").ok_or(ConfigError::Missing("LAKE_OPENFGA_URL"))?,
             openfga_store: or("LAKE_OPENFGA_STORE", "noddle-lake"),
             clickhouse_url: or("LAKE_CLICKHOUSE_URL", "http://127.0.0.1:8123"),
+            metastore_url: or("LAKE_METASTORE_URL", "http://127.0.0.1:8480"),
             serving_secret_dir: or("LAKE_SERVING_SECRET_DIR", ".local/serving-secrets").into(),
         })
     }
@@ -60,6 +64,7 @@ mod tests {
         };
         let c = GatewayConfig::from_env(&env).unwrap();
         assert_eq!(c.listen, "127.0.0.1:8485");
+        assert_eq!(c.metastore_url, "http://127.0.0.1:8480");
         assert!(!format!("{c:?}").contains("very-secret"));
         assert_eq!(
             GatewayConfig::from_env(&|_| None),

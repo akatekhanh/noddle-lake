@@ -14,6 +14,9 @@ pub enum Missing {
     Workspace,
     Group,
     Mart,
+    DatabaseInstance,
+    SyncedTable,
+    ChangeFeed,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -49,6 +52,9 @@ impl AppError {
             Missing::Workspace => "workspace",
             Missing::Group => "group",
             Missing::Mart => "mart",
+            Missing::DatabaseInstance => "database instance",
+            Missing::SyncedTable => "synced table",
+            Missing::ChangeFeed => "change feed",
         };
         AppError::NotFound(what, format!("NOT_FOUND: {kind} {name} does not exist"))
     }

@@ -1,0 +1,55 @@
+//! Repository port of operational Postgres records (business-spec oltp):
+//! database instances, synced tables and change feeds of the calling
+//! workspace. Part of the unit of work, so a record and the job it queues
+//! commit together.
+
+use async_trait::async_trait;
+use uuid::Uuid;
+
+use crate::application::AppResult;
+use crate::domain::{ChangeFeed, DatabaseInstance, SyncedTable};
+
+#[async_trait]
+pub trait OltpRepository: Send {
+    /// Fails with AlreadyExists on a duplicate name in the workspace.
+    async fn insert_instance(&mut self, i: &DatabaseInstance) -> AppResult<()>;
+    async fn instance_by_name(&mut self, name: &str) -> AppResult<Option<DatabaseInstance>>;
+    async fn instance(&mut self, id: Uuid) -> AppResult<Option<DatabaseInstance>>;
+    /// Instances ordered by name, strictly after `after`.
+    async fn list_instances(
+        &mut self,
+        after: Option<&str>,
+        limit: usize,
+    ) -> AppResult<Vec<DatabaseInstance>>;
+    async fn delete_instance(&mut self, id: Uuid) -> AppResult<bool>;
+    /// Synced tables plus change feeds of the instance.
+    async fn dependents(&mut self, instance: Uuid) -> AppResult<i64>;
+
+    /// Fails with AlreadyExists on a duplicate target in the instance.
+    async fn insert_synced(&mut self, t: &SyncedTable) -> AppResult<()>;
+    async fn synced(&mut self, id: Uuid) -> AppResult<Option<SyncedTable>>;
+    /// The instance's synced tables ordered by target table, after `after`.
+    async fn list_synced(
+        &mut self,
+        instance: Uuid,
+        after: Option<&str>,
+        limit: usize,
+    ) -> AppResult<Vec<SyncedTable>>;
+    /// Persists snapshot_id and last_job_id.
+    async fn update_synced(&mut self, t: &SyncedTable) -> AppResult<()>;
+    async fn delete_synced(&mut self, id: Uuid) -> AppResult<bool>;
+
+    /// Fails with AlreadyExists when the source or the lake table has a feed.
+    async fn insert_feed(&mut self, f: &ChangeFeed) -> AppResult<()>;
+    async fn feed(&mut self, id: Uuid) -> AppResult<Option<ChangeFeed>>;
+    /// The instance's feeds ordered by source table, after `after`.
+    async fn list_feeds(
+        &mut self,
+        instance: Uuid,
+        after: Option<&str>,
+        limit: usize,
+    ) -> AppResult<Vec<ChangeFeed>>;
+    /// Persists last_job_id.
+    async fn update_feed(&mut self, f: &ChangeFeed) -> AppResult<()>;
+    async fn delete_feed(&mut self, id: Uuid) -> AppResult<bool>;
+}

@@ -12,6 +12,9 @@ use super::dto::{
 };
 use crate::application::credentials::TableOperation;
 use crate::application::permissions::SecurableRef;
+use crate::ports::VendedCredential;
+
+use super::super::iceberg::dto::STORAGE_GRANT_KEY;
 
 pub async fn get_permissions(
     State(s): State<AppState>,
@@ -66,17 +69,29 @@ pub async fn temporary_table_credentials(
         .credentials
         .temporary_table_credentials(&p, &b.table_id, op)
         .await?;
-    let c = tc.credential;
-    Ok(Json(json!({
-        "aws_temp_credentials": {
-            "access_key_id": c.access_key_id,
-            "secret_access_key": c.secret_access_key,
-            "session_token": c.session_token,
-        },
-        "external_location_settings": {
-            "s3_compatible": { "endpoint": c.endpoint, "region": c.region, "path_style_access": c.path_style },
-        },
-        "expiration_time": c.expires_at.timestamp_millis(),
-        "url": tc.url,
-    })))
+    Ok(Json(credential_body(&tc.credential, &tc.url)))
+}
+
+/// UC shape for minted keys; in hybrid the signed grant under the same key
+/// as the Iceberg config (the agent's catalog proxy swaps it).
+fn credential_body(credential: &VendedCredential, url: &str) -> Value {
+    match credential {
+        VendedCredential::Keys(c) => json!({
+            "aws_temp_credentials": {
+                "access_key_id": c.access_key_id,
+                "secret_access_key": c.secret_access_key,
+                "session_token": c.session_token,
+            },
+            "external_location_settings": {
+                "s3_compatible": { "endpoint": c.endpoint, "region": c.region, "path_style_access": c.path_style },
+            },
+            "expiration_time": c.expires_at.timestamp_millis(),
+            "url": url,
+        }),
+        VendedCredential::Grant(g) => json!({
+            STORAGE_GRANT_KEY: g.token,
+            "expiration_time": g.expires_at.timestamp_millis(),
+            "url": url,
+        }),
+    }
 }

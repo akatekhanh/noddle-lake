@@ -1,15 +1,18 @@
-//! Runs one claimed job to an outcome: SQL in a worker, or a serve copy
-//! (export the pinned snapshot, then swap it into the serving engine).
-//! Everything that leaves through the outcome is a count or a name.
+//! Runs one claimed job to an outcome: SQL in a worker, a serve copy
+//! (export the pinned snapshot, then swap it into the serving engine), or an
+//! OLTP job (`application::oltp`). Everything that leaves through the outcome
+//! is a count or a name.
 
+use super::oltp::OltpJobs;
 use crate::domain::job::{ClaimedJob, JobKind, JobOutcome, ServeCopy};
 use crate::domain::serving::{
     MartComment, ServingColumn, WorkspaceDatabase, check_table_name, serving_column,
 };
 use crate::ports::{
-    CancelSignal, ExportRun, MartLoad, ProgressSink, ServingStore, SqlRun, TableDirectory, Worker,
-    WorkerError, WorkerErrorKind,
+    CancelSignal, ExportRun, FaultHook, MartLoad, NoFaults, ProgressSink, ServingStore, SqlRun,
+    TableDirectory, Worker, WorkerError, WorkerErrorKind,
 };
+use lake_oltp::ports::OltpProvider;
 use serde_json::json;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -19,10 +22,13 @@ pub struct JobExecutor {
     serving: Arc<dyn ServingStore>,
     tables: Arc<dyn TableDirectory>,
     work_root: PathBuf,
+    /// Set when the data plane has an OLTP server (OltpProvider, ADR-014).
+    oltp: Option<Arc<dyn OltpProvider>>,
+    faults: Arc<dyn FaultHook>,
 }
 
 /// A failed step, already phrased for the control plane.
-struct StepFailure(JobOutcome);
+pub(super) struct StepFailure(pub(super) JobOutcome);
 
 impl From<WorkerError> for StepFailure {
     fn from(e: WorkerError) -> Self {
@@ -34,11 +40,11 @@ impl From<WorkerError> for StepFailure {
     }
 }
 
-fn fatal(error: impl std::fmt::Display) -> StepFailure {
+pub(super) fn fatal(error: impl std::fmt::Display) -> StepFailure {
     StepFailure(JobOutcome::failed(error.to_string(), false))
 }
 
-fn transient(error: impl std::fmt::Display) -> StepFailure {
+pub(super) fn transient(error: impl std::fmt::Display) -> StepFailure {
     StepFailure(JobOutcome::failed(error.to_string(), true))
 }
 
@@ -55,7 +61,29 @@ impl JobExecutor {
             serving,
             tables,
             work_root,
+            oltp: None,
+            faults: Arc::new(NoFaults),
         }
+    }
+
+    /// Lets this executor run sync_table, change_feed and oltp_provision jobs.
+    pub fn with_oltp(mut self, provider: Arc<dyn OltpProvider>) -> Self {
+        self.oltp = Some(provider);
+        self
+    }
+
+    /// Test hooks (e2e crash simulation).
+    pub fn with_faults(mut self, faults: Arc<dyn FaultHook>) -> Self {
+        self.faults = faults;
+        self
+    }
+
+    /// The job kinds this executor can run, announced in Hello.
+    pub fn kinds(&self) -> Vec<JobKind> {
+        JobKind::all()
+            .into_iter()
+            .filter(|k| self.oltp.is_some() || !k.needs_oltp())
+            .collect()
     }
 
     /// Runs the job; the scratch directory is removed whatever happens.
@@ -72,6 +100,9 @@ impl JobExecutor {
         let result = match job.spec.kind {
             JobKind::Sql => self.run_sql(job, &work_dir, cancel).await,
             JobKind::ServeCopy => self.serve_copy(job, &work_dir, cancel, progress).await,
+            JobKind::SyncTable | JobKind::ChangeFeed | JobKind::OltpProvision => {
+                self.run_oltp(job, &work_dir, cancel, progress).await
+            }
         };
         self.worker.discard(&work_dir).await;
         match result {
@@ -88,7 +119,8 @@ impl JobExecutor {
     ) -> Result<serde_json::Value, StepFailure> {
         let run = SqlRun {
             catalog: job.spec.catalog.clone(),
-            sql: job.spec.sql.clone(),
+            statements: vec![job.spec.sql.clone()],
+            transaction: false,
             token: job.spec.catalog_token.clone(),
             work_dir: work_dir.to_path_buf(),
         };
@@ -128,7 +160,7 @@ impl JobExecutor {
             workspace,
             table: copy.target_table.clone(),
             columns,
-            parquet_path: run.parquet_path,
+            parquet_path: run.path,
             comment: comment.to_json(),
             job_id: job.job_id.clone(),
         };
@@ -155,7 +187,31 @@ impl JobExecutor {
             snapshot_id: copy.snapshot_id,
             token: job.spec.catalog_token.clone(),
             work_dir: work_dir.to_path_buf(),
-            parquet_path: work_dir.join("mart.parquet"),
+            path: work_dir.join("mart.parquet"),
+        }
+    }
+
+    async fn run_oltp(
+        &self,
+        job: &ClaimedJob,
+        work_dir: &std::path::Path,
+        cancel: CancelSignal,
+        progress: &dyn ProgressSink,
+    ) -> Result<serde_json::Value, StepFailure> {
+        let provider = self
+            .oltp
+            .as_deref()
+            .ok_or_else(|| transient("this agent has no OLTP server configured"))?;
+        let jobs = OltpJobs {
+            worker: self.worker.as_ref(),
+            tables: self.tables.as_ref(),
+            provider,
+            faults: self.faults.as_ref(),
+        };
+        match job.spec.kind {
+            JobKind::SyncTable => jobs.sync_table(job, work_dir, cancel, progress).await,
+            JobKind::ChangeFeed => jobs.change_feed(job, work_dir, cancel).await,
+            _ => jobs.provision(job).await,
         }
     }
 

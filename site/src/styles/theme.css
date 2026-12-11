@@ -1,0 +1,424 @@
+/*
+ * Noddle Lake docs theme (P-UI-01). Every color is a token from
+ * contracts/architecture.yaml#ui.palette, declared once below; everything
+ * else refers to those tokens. Light only: ui.palette has no dark tokens yet
+ * (ADR-012), so the same values apply whatever data-theme says.
+ * Neutral tokens carry surfaces, text, borders and tables; ochre is the only
+ * accent (focus, active nav item, attention); destructive is for errors.
+ */
+
+:root,
+:root[data-theme='light'],
+:root[data-theme='dark'],
+::backdrop {
+	/* ui.palette */
+	--nl-background: #F5F2EA;
+	--nl-foreground: #1A1D24;
+	--nl-muted: #6B6859;
+	--nl-ink: #0E1015;
+	--nl-parchment: #E8E4D8;
+	--nl-ochre: #D89A3C;
+	--nl-ochre-deep: #B07B1F;
+	--nl-destructive: #CA402B;
+
+	color-scheme: light;
+
+	/* Starlight's gray ramp, light-mode orientation (white = strongest text). */
+	--sl-color-white: var(--nl-ink);
+	--sl-color-gray-1: var(--nl-foreground);
+	--sl-color-gray-2: var(--nl-foreground);
+	--sl-color-gray-3: var(--nl-muted);
+	--sl-color-gray-4: var(--nl-muted);
+	--sl-color-gray-5: var(--nl-parchment);
+	--sl-color-gray-6: var(--nl-parchment);
+	--sl-color-gray-7: var(--nl-background);
+	--sl-color-black: var(--nl-background);
+
+	--sl-color-accent-low: var(--nl-parchment);
+	--sl-color-accent: var(--nl-ochre);
+	--sl-color-accent-high: var(--nl-ochre-deep);
+
+	--sl-color-text: var(--nl-foreground);
+	--sl-color-text-accent: var(--nl-foreground);
+	--sl-color-text-invert: var(--nl-ink);
+	--sl-color-bg: var(--nl-background);
+	--sl-color-bg-nav: var(--nl-background);
+	--sl-color-bg-sidebar: var(--nl-background);
+	--sl-color-bg-inline-code: var(--nl-parchment);
+	--sl-color-bg-accent: var(--nl-ochre);
+	--sl-color-hairline-light: var(--nl-parchment);
+	--sl-color-hairline: var(--nl-parchment);
+	--sl-color-hairline-shade: var(--nl-parchment);
+	--sl-color-backdrop-overlay: color-mix(in srgb, var(--nl-ink) 45%, transparent);
+
+	/* Aside and badge hues collapse onto the palette: notes and tips are
+	   neutral, cautions are ochre, danger is destructive. */
+	--sl-color-blue-low: var(--nl-parchment);
+	--sl-color-blue: var(--nl-muted);
+	--sl-color-blue-high: var(--nl-foreground);
+	--sl-color-purple-low: var(--nl-parchment);
+	--sl-color-purple: var(--nl-muted);
+	--sl-color-purple-high: var(--nl-foreground);
+	--sl-color-green-low: var(--nl-parchment);
+	--sl-color-green: var(--nl-muted);
+	--sl-color-green-high: var(--nl-foreground);
+	--sl-color-orange-low: var(--nl-parchment);
+	--sl-color-orange: var(--nl-ochre);
+	--sl-color-orange-high: var(--nl-ink);
+	--sl-color-red-low: var(--nl-parchment);
+	--sl-color-red: var(--nl-destructive);
+	--sl-color-red-high: var(--nl-destructive);
+
+	--sl-shadow-sm: 0 1px 2px color-mix(in srgb, var(--nl-ink) 8%, transparent);
+	--sl-shadow-md: 0 2px 6px color-mix(in srgb, var(--nl-ink) 10%, transparent);
+	--sl-shadow-lg: 0 8px 24px color-mix(in srgb, var(--nl-ink) 14%, transparent);
+
+	/* Dense and calm: smaller headings, a wider reading column. */
+	--sl-text-h1: var(--sl-text-3xl);
+	--sl-text-h2: var(--sl-text-2xl);
+	--sl-text-h3: var(--sl-text-lg);
+	--sl-text-h4: var(--sl-text-base);
+	--sl-line-height: 1.65;
+	--sl-content-width: 50rem;
+}
+
+@media (min-width: 50em) {
+	:root {
+		--sl-text-h1: var(--sl-text-4xl);
+		--sl-text-h2: var(--sl-text-2xl);
+		--sl-text-h3: var(--sl-text-xl);
+		--sl-text-h4: var(--sl-text-lg);
+		/* Room for the section tabs under the header row. */
+		--sl-nav-height: 6.25rem;
+	}
+}
+
+body {
+	background-color: var(--nl-background);
+	color: var(--nl-foreground);
+}
+
+:focus-visible {
+	outline: 2px solid var(--nl-ochre);
+	outline-offset: 2px;
+}
+
+/* ---- Header with section tabs ---------------------------------------- */
+
+.nl-header {
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+}
+
+.nl-header > .header {
+	height: auto;
+	flex: 1;
+}
+
+.nl-tabs {
+	display: none;
+}
+
+@media (min-width: 50em) {
+	.nl-tabs {
+		display: flex;
+		gap: 1.5rem;
+		align-items: flex-end;
+		height: 2.25rem;
+		font-size: var(--sl-text-sm);
+	}
+}
+
+.nl-tabs a {
+	color: var(--nl-muted);
+	text-decoration: none;
+	padding-block: 0.5rem 0.45rem;
+	border-bottom: 2px solid transparent;
+}
+
+.nl-tabs a:hover {
+	color: var(--nl-foreground);
+}
+
+.nl-tabs a[aria-current='true'] {
+	color: var(--nl-ink);
+	font-weight: 600;
+	border-bottom-color: var(--nl-ochre);
+}
+
+.site-title {
+	color: var(--nl-ink);
+	font-weight: 700;
+	letter-spacing: -0.01em;
+}
+
+/* ---- Sidebar ------------------------------------------------------- */
+
+.nl-mobile-sections {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.25rem 1rem;
+	padding-bottom: 0.75rem;
+	margin-bottom: 0.75rem;
+	border-bottom: 1px solid var(--nl-parchment);
+	font-size: var(--sl-text-sm);
+}
+
+@media (min-width: 50rem) {
+	/* Starlight's md:sl-hidden is layered, so this unlayered rule repeats it. */
+	.nl-mobile-sections {
+		display: none;
+	}
+}
+
+.nl-mobile-sections a {
+	color: var(--nl-muted);
+	text-decoration: none;
+}
+
+.nl-mobile-sections a[aria-current='true'] {
+	color: var(--nl-ink);
+	font-weight: 600;
+	text-decoration: underline;
+	text-decoration-color: var(--nl-ochre);
+	text-underline-offset: 4px;
+}
+
+.sidebar-content a[aria-current='page'],
+.sidebar-content a[aria-current='page']:hover,
+.sidebar-content a[aria-current='page']:focus {
+	color: var(--nl-ink);
+	background-color: var(--nl-parchment);
+	box-shadow: inset 3px 0 0 var(--nl-ochre);
+	font-weight: 600;
+}
+
+/* ---- Title block --------------------------------------------------- */
+
+.nl-breadcrumbs ol {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.25rem;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+	font-size: var(--sl-text-xs);
+	color: var(--nl-muted);
+}
+
+.nl-breadcrumbs li + li::before {
+	content: '/';
+	margin-inline-end: 0.25rem;
+	color: var(--nl-muted);
+}
+
+.nl-breadcrumbs a {
+	color: var(--nl-muted);
+	text-decoration: none;
+}
+
+.nl-breadcrumbs a:hover {
+	color: var(--nl-foreground);
+	text-decoration: underline;
+}
+
+.nl-breadcrumbs [aria-current='page'] {
+	color: var(--nl-foreground);
+}
+
+.nl-updated {
+	margin-top: 0.5rem;
+	font-size: var(--sl-text-xs);
+	color: var(--nl-muted);
+}
+
+/* ---- Content --------------------------------------------------------- */
+
+.sl-markdown-content a:not(:where(.not-content *)) {
+	color: var(--nl-foreground);
+	text-decoration-color: var(--nl-ochre);
+	text-underline-offset: 3px;
+}
+
+.sl-markdown-content a:not(:where(.not-content *)):hover {
+	color: var(--nl-ink);
+	text-decoration-thickness: 2px;
+}
+
+.sl-markdown-content pre:not(:where(.not-content *)) {
+	background-color: var(--nl-parchment);
+	color: var(--nl-ink);
+	border: 1px solid var(--nl-parchment);
+	border-radius: 4px;
+	padding: 0.75rem 1rem;
+	font-size: var(--sl-text-code-sm);
+	line-height: 1.55;
+	overflow-x: auto;
+}
+
+.sl-markdown-content table:not(:where(.not-content *)) {
+	font-size: var(--sl-text-sm);
+	line-height: 1.45;
+	display: table;
+	width: 100%;
+	border-collapse: collapse;
+}
+
+.sl-markdown-content :is(th, td):not(:where(.not-content *)) {
+	border-bottom: 1px solid var(--nl-parchment);
+	padding: 0.4rem 0.6rem;
+	vertical-align: top;
+}
+
+.sl-markdown-content th:not(:where(.not-content *)) {
+	background-color: var(--nl-parchment);
+	color: var(--nl-ink);
+	font-weight: 600;
+}
+
+.sl-markdown-content img {
+	border: 1px solid var(--nl-parchment);
+	border-radius: 4px;
+	background-color: var(--nl-background);
+}
+
+.starlight-aside {
+	border-radius: 4px;
+}
+
+/* ---- Mode switcher ------------------------------------------------------- */
+
+.nl-modes {
+	margin-block: 1.25rem;
+	border: 1px solid var(--nl-parchment);
+	border-left: 3px solid var(--nl-ochre);
+	border-radius: 4px;
+	padding: 0.75rem 1rem;
+	font-size: var(--sl-text-sm);
+	line-height: 1.5;
+	color: var(--nl-foreground);
+}
+
+.nl-modes-bar {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.5rem;
+	margin-bottom: 0.5rem;
+}
+
+.nl-modes-label {
+	font-weight: 600;
+	color: var(--nl-ink);
+}
+
+.nl-modes-buttons {
+	display: inline-flex;
+	border: 1px solid var(--nl-parchment);
+	border-radius: 4px;
+	overflow: hidden;
+}
+
+.nl-modes-buttons button {
+	font: inherit;
+	font-size: var(--sl-text-xs);
+	padding: 0.25rem 0.75rem;
+	border: 0;
+	background: var(--nl-background);
+	color: var(--nl-muted);
+	cursor: pointer;
+}
+
+.nl-modes-buttons button + button {
+	border-left: 1px solid var(--nl-parchment);
+}
+
+.nl-modes-buttons button[aria-pressed='true'] {
+	background: var(--nl-parchment);
+	color: var(--nl-ink);
+	font-weight: 600;
+	box-shadow: inset 0 -2px 0 var(--nl-ochre);
+}
+
+.nl-modes-panel p {
+	margin: 0 0 0.5rem;
+}
+
+.nl-modes-promise {
+	color: var(--nl-muted);
+}
+
+.nl-modes table {
+	width: 100%;
+	border-collapse: collapse;
+	margin-bottom: 0.5rem;
+}
+
+.nl-modes :is(th, td) {
+	text-align: left;
+	border-bottom: 1px solid var(--nl-parchment);
+	padding: 0.3rem 0.5rem;
+	vertical-align: top;
+}
+
+.nl-modes th {
+	font-weight: 600;
+	color: var(--nl-ink);
+}
+
+.nl-modes code {
+	font-size: var(--sl-text-xs);
+}
+
+.nl-modes-option {
+	display: block;
+	font-size: var(--sl-text-xs);
+	color: var(--nl-muted);
+}
+
+.nl-modes-source {
+	margin: 0;
+	font-size: var(--sl-text-xs);
+	color: var(--nl-muted);
+}
+
+.nl-modes-source a {
+	color: var(--nl-foreground);
+	text-decoration-color: var(--nl-ochre);
+	text-underline-offset: 3px;
+}
+
+/* ---- Home -------------------------------------------------------- */
+
+.nl-home-grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+	gap: 0.75rem;
+	margin-block: 1rem;
+}
+
+.nl-home-grid a {
+	display: block;
+	border: 1px solid var(--nl-parchment);
+	border-radius: 4px;
+	padding: 0.75rem 1rem;
+	color: var(--nl-foreground);
+	text-decoration: none;
+}
+
+.nl-home-grid a:hover {
+	border-color: var(--nl-ochre);
+}
+
+.nl-home-grid strong {
+	display: block;
+	color: var(--nl-ink);
+	margin-bottom: 0.25rem;
+}
+
+.nl-home-grid span {
+	font-size: var(--sl-text-sm);
+	color: var(--nl-muted);
+}

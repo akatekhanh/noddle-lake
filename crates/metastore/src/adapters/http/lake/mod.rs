@@ -1,6 +1,8 @@
 //! Our extensions under /api/1.0/lake: jobs here; workspaces and serving in
 //! their own modules.
 
+pub mod oltp;
+pub mod policies;
 pub mod serving;
 pub mod workspaces;
 

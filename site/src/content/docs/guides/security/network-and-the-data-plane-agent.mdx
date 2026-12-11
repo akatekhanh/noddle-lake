@@ -1,0 +1,67 @@
+---
+title: Network and the data-plane agent
+description: The agent's outbound gRPC stream over mutual TLS, certificates, and what the planes may connect to.
+---
+
+import ModeSwitcher from '../../../../components/ModeSwitcher.astro';
+
+The data plane connects out; the control plane never opens a connection into it (P-BOUNDARY-01). The one long-lived connection is the agent's stream to the scheduler.
+
+## The agent stream
+
+Each data-plane agent dials the control plane's `AgentControl` service and keeps one bidirectional gRPC stream open (`contracts/agent.proto`). Over it:
+
+- the agent says `Hello` with its version, capabilities and free slots;
+- the control plane answers `Welcome` with the agent id, heartbeat and lease intervals;
+- the control plane offers jobs; the agent claims one and the control plane grants or refuses the claim;
+- the agent sends heartbeats that renew its jobs' leases, progress, and completion or failure;
+- the control plane can cancel a job;
+- in hybrid, the control plane sends `WriteMetadata` and `ReadMetadata` requests and the agent answers with the result of the storage I/O.
+
+In SaaS mode the agent never listens on a port; in hybrid it listens only on the loopback catalog proxy. Closing the stream releases nothing by itself; leases expire on their own and the jobs go back to `pending`.
+
+Job specs carry no secrets beyond a signed, short-lived catalog token per job. OLTP jobs (`sync_table`, `change_feed`, `oltp_provision`) name only a Postgres database; the agent resolves it to a connection through its own `OltpProvider` settings, so no Postgres secret crosses the stream.
+
+## Mutual TLS
+
+An agent proves who it is with a client certificate (P-AGENT-01); no shared secret identifies an agent. The certificate's common name is the agent id, and every job transition checks that the agent holds the job's lease. Production certificates are meant to be short-lived, issued per node against the node's cloud instance identity, rotated before expiry and revocable per node; that issuance is not built.
+
+In development `dev/pki.sh` creates a dev CA, a server certificate for `localhost` and `127.0.0.1`, and agent certificates (`agent-1`, `agent-2`, ...) valid for 30 days, in the gitignored `dev/pki/`. Settings:
+
+| Process | Variables |
+| --- | --- |
+| Metastore (stream server) | `LAKE_AGENT_SERVER_TLS_CA`, `LAKE_AGENT_SERVER_TLS_CERT`, `LAKE_AGENT_SERVER_TLS_KEY`, `LAKE_AGENT_LISTEN` (default `127.0.0.1:8490`) |
+| Agent | `LAKE_AGENT_TLS_CA`, `LAKE_AGENT_TLS_CERT`, `LAKE_AGENT_TLS_KEY`, `LAKE_CONTROL_URL` (default `https://localhost:8490`) |
+
+Set all three server variables or none; without them the metastore runs with the stream server disabled.
+
+## Hybrid: the catalog proxy and the metadata relay
+
+In hybrid the metastore holds no storage credential (AC-HYB-01), so the agent takes on two jobs:
+
+- **Catalog proxy.** The agent serves the catalog to its own workers on a loopback address only (`LAKE_AGENT_CATALOG_PROXY`, a port or `127.0.0.1:port`, default `8492`; any other address is refused at startup); workers never reach the metastore directly. Each Iceberg `loadTable` answer carries a `noddle.storage-grant` - a `StorageGrant` (principal, table, location prefix, read or write, expiry) followed by an Ed25519 signature. The proxy verifies the signature with the control plane's public key from its own configuration (`LAKE_GRANT_PUBLIC_KEY`), never from the stream, and replaces the grant with STS credentials it mints for exactly that prefix and access. They live for the grant's remaining time, but never less than 900 seconds, the STS minimum.
+- **Metadata relay.** When the metastore commits a table it needs a new Iceberg metadata file written, and it has no storage access. It sends `WriteMetadata` (location and content, M1 only) or `ReadMetadata` over the stream the agent opened, and the agent does the I/O and replies. Requests go to the most recently connected agent that announced the `metadata_relay` capability in its `Hello` and time out after 15 seconds; the agent accepts only `*.metadata.json` files under a `/metadata/` path. The direction of the connection does not change: the agent still dials out.
+
+The agent never listens on a non-loopback address in any mode; the phase-3 end-to-end test checks its sockets. Its storage identity (`LAKE_S3_*`, `LAKE_STS_*`) lives in the agent's configuration in your account. To run it locally, see [Run in hybrid mode](/guides/admin/deployment-modes/#run-in-hybrid-mode).
+
+## Production shape
+
+In hybrid and BYOC the agent dials out on port 443. Where each side runs:
+
+<ModeSwitcher
+	components={['scheduler', 'metastore', 'data_plane_agent', 'duckdb_worker', 'query_gateway', 'oltp_postgres']}
+	notes={{
+		hybrid: 'The agent dials our scheduler, hosts the loopback catalog proxy for its workers and answers metadata relay requests.',
+	}}
+/>
+
+## Egress
+
+- The control and governance planes are meant to connect out only through one guarded dialler that refuses loopback, link-local, cloud metadata and private ranges unless allow-listed, and never to customer data sources (P-EGRESS-01, proposed; not built).
+- Job workers are meant to run in a per-job sandbox with no network except the agent's catalog proxy and the storage endpoint (ADR-020, open). Today a worker is a local process; inside it, DuckDB's external access is turned off after the catalog is attached and its configuration is locked, which narrows what SQL can reach but is not a sandbox (R-08).
+
+## Next steps
+
+- [Jobs and schedules](/guides/data-engineering/jobs-and-schedules/) - claims and leases from the job's side.
+- [Data boundary](/guides/security/data-boundary/) - what the stream may carry, and hybrid without storage credentials.
+- [Quickstart](/get-started/quickstart-local-stack/#3-create-the-development-certificate-authority) - set up the dev CA.

@@ -92,10 +92,11 @@ pub enum AuthzKind {
     Schema,
     Table,
     Job,
+    DatabaseInstance,
 }
 
 impl AuthzKind {
-    pub const ALL: [AuthzKind; 8] = [
+    pub const ALL: [AuthzKind; 9] = [
         AuthzKind::Account,
         AuthzKind::Workspace,
         AuthzKind::Group,
@@ -104,6 +105,7 @@ impl AuthzKind {
         AuthzKind::Schema,
         AuthzKind::Table,
         AuthzKind::Job,
+        AuthzKind::DatabaseInstance,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -116,6 +118,7 @@ impl AuthzKind {
             AuthzKind::Schema => "schema",
             AuthzKind::Table => "table",
             AuthzKind::Job => "job",
+            AuthzKind::DatabaseInstance => "database_instance",
         }
     }
 

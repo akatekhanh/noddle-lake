@@ -15,6 +15,7 @@ use super::super::permissions::{RawChange, SecurableRef};
 use super::super::serving::CreateMart;
 use super::fakes::{Call, Harness, harness};
 use super::{Seeded, change, create_table, ext, ns, path, seed};
+use crate::domain::principal::principal_id;
 use crate::domain::{GroupChange, Principal, Tenant};
 
 type Outcome = Option<Result<(), AppError>>;
@@ -199,23 +200,124 @@ async fn drive_identity_serving(h: &Harness, op: &str, p: &Principal, ids: &Seed
     })
 }
 
+async fn drive_policies(h: &Harness, op: &str, p: &Principal) -> Outcome {
+    let s = &h.services.policies;
+    Some(match op {
+        "getTablePolicies" => s.get(p, "c.s.t").await.map(drop),
+        "setRowFilter" => s.set_row_filter(p, "c.s.t", "id > 1").await.map(drop),
+        "removeRowFilter" => s.remove_row_filter(p, "c.s.t").await.map(drop),
+        "setColumnMask" => s
+            .set_column_mask(p, "c.s.t", ("id", "id * 0"))
+            .await
+            .map(drop),
+        "removeColumnMask" => s.remove_column_mask(p, "c.s.t", "id").await.map(drop),
+        "resolvePolicies" => {
+            let id = principal_id("eve");
+            h.mem.lock().unwrap().principals.push((id, "eve".into()));
+            s.resolve(Tenant::dev(), id, &[table_id(h)]).await.map(drop)
+        }
+        _ => return None,
+    })
+}
+
+async fn drive_instances(h: &Harness, op: &str, p: &Principal) -> Outcome {
+    use super::super::oltp::CreateInstance;
+    let s = &h.services.oltp;
+    Some(match op {
+        "listDatabaseInstances" => s.list_instances(p, PageRequest::default()).await.map(drop),
+        "createDatabaseInstance" => {
+            let req = CreateInstance { name: "db9".into() };
+            s.create_instance(p, req).await.map(drop)
+        }
+        "getDatabaseInstance" => s.get_instance(p, "db1").await.map(drop),
+        "deleteDatabaseInstance" => s.delete_instance(p, "db2").await,
+        _ => return None,
+    })
+}
+
+async fn drive_synced(h: &Harness, op: &str, p: &Principal, ids: &Seeded) -> Outcome {
+    use super::super::oltp::CreateSyncedTable;
+    let s = &h.services.oltp;
+    let o = &ids.oltp;
+    Some(match op {
+        "listSyncedTables" => s
+            .list_synced(p, "db1", PageRequest::default())
+            .await
+            .map(drop),
+        "createSyncedTable" => {
+            let req = CreateSyncedTable {
+                instance: "db1".into(),
+                source_table: "c.s.t3".into(),
+                target_table: "s9".into(),
+                mode: None,
+            };
+            s.create_synced(p, req).await.map(drop)
+        }
+        "getSyncedTable" => s.get_synced(p, &o.synced).await.map(drop),
+        "deleteSyncedTable" => s.delete_synced(p, &o.spare_synced).await,
+        "refreshSyncedTable" => s.refresh_synced(p, &o.synced).await.map(drop),
+        _ => return None,
+    })
+}
+
+async fn drive_feeds(h: &Harness, op: &str, p: &Principal, ids: &Seeded) -> Outcome {
+    use super::super::oltp::CreateChangeFeed;
+    let s = &h.services.oltp;
+    let o = &ids.oltp;
+    Some(match op {
+        "listChangeFeeds" => s
+            .list_feeds(p, "db1", PageRequest::default())
+            .await
+            .map(drop),
+        "createChangeFeed" => {
+            let req = CreateChangeFeed {
+                instance: "db1".into(),
+                source_table: "f9".into(),
+                target_table: "c.s.t3".into(),
+            };
+            s.create_feed(p, req).await.map(drop)
+        }
+        "getChangeFeed" => s.get_feed(p, &o.feed).await.map(drop),
+        "deleteChangeFeed" => s.delete_feed(p, &o.spare_feed).await,
+        "refreshChangeFeed" => s.refresh_feed(p, &o.feed).await.map(drop),
+        _ => return None,
+    })
+}
+
+async fn drive_oltp(h: &Harness, op: &str, p: &Principal, ids: &Seeded) -> Outcome {
+    let mut outcome = drive_instances(h, op, p).await;
+    if outcome.is_none() {
+        outcome = drive_synced(h, op, p, ids).await;
+    }
+    if outcome.is_none() {
+        outcome = drive_feeds(h, op, p, ids).await;
+    }
+    outcome
+}
+
 /// Run one operation through its service, in every scenario that exercises a
 /// conditional check (external caller, READ_WRITE).
 async fn drive(h: &Harness, op: &str, ids: &Seeded) {
     let p = &ext("eve");
-    let outcome = match drive_uc(h, op, p).await {
-        Some(r) => Some(r),
-        None => match drive_iceberg(h, op, p).await {
-            Some(r) => Some(r),
-            None => match drive_jobs(h, op, p, &ids.job).await {
-                Some(r) => Some(r),
-                None => match drive_governance(h, op, p, ids).await {
-                    Some(r) => Some(r),
-                    None => drive_identity_serving(h, op, p, ids).await,
-                },
-            },
-        },
-    };
+    let mut outcome = drive_uc(h, op, p).await;
+    if outcome.is_none() {
+        outcome = drive_iceberg(h, op, p).await;
+    }
+    if outcome.is_none() {
+        outcome = drive_jobs(h, op, p, &ids.job).await;
+    }
+    if outcome.is_none() {
+        outcome = drive_governance(h, op, p, ids).await;
+    }
+    if outcome.is_none() {
+        outcome = drive_identity_serving(h, op, p, ids).await;
+    }
+    if outcome.is_none() {
+        outcome = drive_policies(h, op, p).await;
+    }
+    if outcome.is_none() {
+        outcome = drive_oltp(h, op, p, ids).await;
+    }
     let Some(r) = outcome else {
         panic!("no driver for {op}: add one when adding an operation");
     };

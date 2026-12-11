@@ -7,7 +7,8 @@
 
 use crate::domain::serving::SourceColumn;
 use crate::ports::{
-    CancelSignal, ExportReport, ExportRun, SqlReport, SqlRun, Worker, WorkerError, WorkerErrorKind,
+    CancelSignal, DescribeRun, ExportReport, ExportRun, SqlReport, SqlRun, TargetState, Worker,
+    WorkerError, WorkerErrorKind,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -29,11 +30,13 @@ pub struct ProcessWorker {
 /// What one worker run printed, reduced.
 #[derive(Default, Debug)]
 struct Reduced {
-    /// Read the export schema and count (worker `--export-table` runs only).
+    /// Read schema and metadata rows (export and describe runs only).
     export: bool,
     row_counts: BTreeMap<u64, u64>,
     schema: Vec<SourceColumn>,
     exported_rows: Option<u64>,
+    /// Table properties (describe runs: statement 1 is key, value).
+    properties: BTreeMap<String, String>,
     attempts: u32,
     error: Option<(String, String)>,
 }
@@ -61,7 +64,8 @@ impl Reduced {
         }
     }
 
-    /// Export statements: 0 = DESCRIBE, 1 = row count (worker `export`).
+    /// Statement 0 = DESCRIBE; statement 1 = the row count (worker
+    /// `export`) or table properties (`domain::feed::describe_statements`).
     fn absorb_export_row(&mut self, stmt: u64, row: &Value) {
         match stmt {
             0 => self.schema.push(SourceColumn {
@@ -69,7 +73,12 @@ impl Reduced {
                 duckdb_type: row["column_type"].as_str().unwrap_or_default().to_string(),
                 nullable: row["null"].as_str() != Some("NO"),
             }),
-            1 => self.exported_rows = row["row_count"].as_u64(),
+            1 if row.get("row_count").is_some() => self.exported_rows = row["row_count"].as_u64(),
+            1 => {
+                if let (Some(key), Some(value)) = (row["key"].as_str(), row["value"].as_str()) {
+                    self.properties.insert(key.to_string(), value.to_string());
+                }
+            }
             _ => {}
         }
     }
@@ -206,7 +215,12 @@ async fn read_until_exit(
 impl Worker for ProcessWorker {
     async fn run_sql(&self, run: &SqlRun, cancel: CancelSignal) -> Result<SqlReport, WorkerError> {
         let mut cmd = self.command(&run.catalog, run.token.expose(), &run.work_dir);
-        cmd.args(["--sql", &run.sql]);
+        for sql in &run.statements {
+            cmd.args(["--sql", sql]);
+        }
+        if run.transaction {
+            cmd.arg("--transaction");
+        }
         let reduced = self.run(cmd, &run.work_dir, cancel, false).await?;
         let statements = reduced.row_counts.keys().max().map_or(0, |last| last + 1);
         let mut row_counts = Vec::new();
@@ -228,7 +242,7 @@ impl Worker for ProcessWorker {
         cmd.args(["--export-table", &run.source_table])
             .args(["--snapshot-id", &run.snapshot_id.to_string()])
             .arg("--export-path")
-            .arg(&run.parquet_path);
+            .arg(&run.path);
         let reduced = self.run(cmd, &run.work_dir, cancel, true).await?;
         let row_count = reduced
             .exported_rows
@@ -236,6 +250,22 @@ impl Worker for ProcessWorker {
         Ok(ExportReport {
             columns: reduced.schema,
             row_count,
+        })
+    }
+
+    async fn describe(
+        &self,
+        run: &DescribeRun,
+        cancel: CancelSignal,
+    ) -> Result<TargetState, WorkerError> {
+        let mut cmd = self.command(&run.catalog, run.token.expose(), &run.work_dir);
+        for sql in &run.statements {
+            cmd.args(["--sql", sql]);
+        }
+        let reduced = self.run(cmd, &run.work_dir, cancel, true).await?;
+        Ok(TargetState {
+            columns: reduced.schema,
+            properties: reduced.properties,
         })
     }
 
@@ -272,6 +302,7 @@ mod tests {
         for line in [
             r#"{"stmt":0,"row":{"column_name":"id","column_type":"INTEGER","null":"YES"}}"#,
             r#"{"stmt":1,"row":{"row_count":3}}"#,
+            r#"{"stmt":1,"row":{"key":"noddle.change-feed.lsn","value":"0/2A"}}"#,
             r#"{"stmt":2,"row":{"Count":3}}"#,
             r#"{"event":"done","attempts":2}"#,
         ] {
@@ -280,6 +311,7 @@ mod tests {
         assert_eq!(r.schema.len(), 1);
         assert!(r.schema[0].nullable);
         assert_eq!(r.exported_rows, Some(3));
+        assert_eq!(r.properties["noddle.change-feed.lsn"], "0/2A");
         assert_eq!(r.attempts, 2);
         assert_eq!(r.row_counts.get(&2), Some(&1));
     }

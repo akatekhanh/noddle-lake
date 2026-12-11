@@ -12,9 +12,11 @@ use chrono::{DateTime, Duration, Utc};
 use serde_json::Value;
 use uuid::Uuid;
 
+use super::oltp::claims;
+pub use super::oltp::claims::{ChangeFeedSpec, OltpProvisionSpec, SyncTableSpec};
 use super::{AppResult, Core};
 use crate::domain::{Job, JobKind, JobStatus, JobTokenClaims};
-use crate::ports::{LockWait, ServedSnapshot};
+use crate::ports::{Completion, LockWait, ServedSnapshot};
 
 /// Answer to Hello.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,6 +45,9 @@ pub struct JobSpec {
     pub sql: String,
     pub serve_copy: Option<ServeCopySpec>,
     pub catalog_token: String,
+    pub sync_table: Option<SyncTableSpec>,
+    pub change_feed: Option<ChangeFeedSpec>,
+    pub oltp_provision: Option<OltpProvisionSpec>,
 }
 
 /// Outcome of ClaimJob (AC-JOB-01: at most one agent is granted).
@@ -91,13 +96,17 @@ fn serve_copy_spec(job: &Job) -> Option<ServeCopySpec> {
     })
 }
 
-/// The mart a completed serve_copy job now serves.
-fn served(job: &Job) -> Option<ServedSnapshot> {
+/// What a completed job changes: the mart a serve_copy job now serves, or
+/// an OLTP record (`oltp::claims::completion`).
+fn completion(job: &Job) -> Option<Completion> {
+    if job.kind != JobKind::ServeCopy {
+        return claims::completion(job);
+    }
     let spec = serve_copy_spec(job)?;
-    Some(ServedSnapshot {
+    Some(Completion::Served(ServedSnapshot {
         mart_id: Uuid::parse_str(&spec.mart_id).ok()?,
         snapshot_id: spec.snapshot_id,
-    })
+    }))
 }
 
 /// Job ids as the agent sends them; anything that is not a UUID is ignored.
@@ -151,6 +160,12 @@ impl SchedulerService {
         {
             return Ok(Claim::refused());
         }
+        if let Some(why) = claims::refusal(&self.core, &job).await? {
+            // Final: retrying cannot bring the permission back.
+            job.fail(&why, now)?;
+            lock.save(&job, None).await?;
+            return Ok(Claim::refused());
+        }
         let spec = self.spec(&job, now)?;
         lock.save(&job, None).await?;
         Ok(Claim {
@@ -179,6 +194,9 @@ impl SchedulerService {
             sql: text(&job.payload, "sql"),
             serve_copy: serve_copy_spec(job),
             catalog_token: format!("job:{token}"),
+            sync_table: claims::sync_table_spec(job),
+            change_feed: claims::change_feed_spec(job),
+            oltp_provision: claims::provision_spec(job),
         })
     }
 
@@ -238,11 +256,11 @@ impl SchedulerService {
         if !job.held_by(agent) || !change(&mut job, self.core.now()) {
             return Ok(false);
         }
-        let mart = match job.status {
-            JobStatus::Succeeded => served(&job),
+        let effect = match job.status {
+            JobStatus::Succeeded => completion(&job),
             _ => None,
         };
-        lock.save(&job, mart).await?;
+        lock.save(&job, effect).await?;
         Ok(true)
     }
 
