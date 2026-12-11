@@ -3,12 +3,16 @@
 //! recording Authorizer must produce exactly the operation's declared checks.
 
 mod behaviour;
+mod console;
 mod fakes;
+mod job_list;
 mod oltp;
 mod oltp_cleanup;
 mod phase2;
 mod policies;
 mod recording;
+mod review_jobs;
+mod review_names;
 mod scheduler;
 
 use iceberg::spec::{NestedField, PrimitiveType, Schema as IcebergSchema, Type};
@@ -174,7 +178,7 @@ async fn seed_lake(h: &Harness) -> Uuid {
         max_attempts: None,
         payload: json!({}),
     };
-    h.services.jobs.submit(&admin, job).await.unwrap().id
+    h.services.jobs.submit(&admin, job).await.unwrap().job.id
 }
 
 /// Pretend the table's current snapshot is `id` (no Iceberg commit needed).

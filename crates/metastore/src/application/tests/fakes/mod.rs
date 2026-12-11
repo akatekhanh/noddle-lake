@@ -19,8 +19,8 @@ use crate::domain::{
 };
 use crate::ports::*;
 pub use ports::{
-    Call, FakeTokens, FakeVendor, FixedClock, MemFiles, MemQueue, NoopRelay, RecordingAuthorizer,
-    SeqIds,
+    Call, FakeAgents, FakeTokens, FakeVendor, FixedClock, MemFiles, MemQueue, NoopRelay,
+    RecordingAuthorizer, SeqIds,
 };
 
 #[derive(Clone, Default)]
@@ -29,12 +29,15 @@ pub struct Mem {
     pub catalogs: Vec<Catalog>,
     pub schemas: Vec<Schema>,
     pub tables: Vec<Table>,
-    pub grants: Vec<(SecurableKind, Uuid, Grant)>,
+    /// (kind, id, grant, stored subject)
+    pub grants: Vec<(SecurableKind, Uuid, Grant, String)>,
     pub jobs: Vec<Job>,
-    pub acl: Vec<(Uuid, String, AclLevel)>,
+    /// (job, principal, level, stored subject)
+    pub acl: Vec<(Uuid, String, AclLevel, String)>,
     pub outbox: Vec<TupleOp>,
     pub workspaces: Vec<Workspace>,
-    pub members: Vec<(Uuid, String, AdminLevel)>,
+    /// (workspace, principal, role, stored subject)
+    pub members: Vec<(Uuid, String, AdminLevel, String)>,
     pub groups: Vec<Group>,
     pub marts: Vec<Mart>,
     pub bindings: Vec<(Uuid, CatalogBinding)>,
@@ -44,7 +47,9 @@ pub struct Mem {
     pub instances: Vec<crate::domain::DatabaseInstance>,
     pub synced: Vec<crate::domain::SyncedTable>,
     pub feeds: Vec<crate::domain::ChangeFeed>,
-    pub instance_acl: Vec<(Uuid, String, crate::domain::InstanceLevel)>,
+    /// (instance, principal, level, stored subject)
+    pub instance_acl: Vec<(Uuid, String, crate::domain::InstanceLevel, String)>,
+    pub cleanups: Vec<crate::domain::OltpCleanup>,
 }
 
 pub struct MemUowFactory(pub Arc<Mutex<Mem>>);
@@ -120,12 +125,14 @@ pub struct Harness {
     pub authz: Arc<RecordingAuthorizer>,
     pub mem: Arc<Mutex<Mem>>,
     pub clock: Arc<FixedClock>,
+    pub agents: Arc<FakeAgents>,
 }
 
 pub fn harness() -> Harness {
     let mem = Arc::new(Mutex::new(Mem::default()));
     let authz = Arc::new(RecordingAuthorizer::default());
     let clock = Arc::new(FixedClock(Mutex::new(Utc::now())));
+    let agents = Arc::new(FakeAgents::default());
     let services = Services::new(Deps {
         uow: Arc::new(MemUowFactory(mem.clone())),
         relay: Arc::new(NoopRelay),
@@ -136,6 +143,7 @@ pub fn harness() -> Harness {
         tokens: Arc::new(FakeTokens),
         clock: clock.clone(),
         ids: Arc::new(SeqIds(Mutex::new(0))),
+        agents: agents.clone(),
         settings: Settings {
             bucket: "lake".into(),
             list_scan_budget: 3,
@@ -143,6 +151,7 @@ pub fn harness() -> Harness {
             gateway_url: "http://gateway.invalid".into(),
             lease_secs: 30,
             job_token_ttl_secs: 600,
+            deployment_mode: crate::domain::DeploymentMode::Saas,
         },
     });
     Harness {
@@ -150,5 +159,6 @@ pub fn harness() -> Harness {
         authz,
         mem,
         clock,
+        agents,
     }
 }

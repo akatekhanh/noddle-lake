@@ -5,6 +5,9 @@
 //! base64url without padding; the MAC covers the ASCII bytes of the first
 //! segment; the key is the UTF-8 bytes of the environment variable
 //! (LAKE_TOKEN_KEY for job tokens, LAKE_DATA_TOKEN_KEY for data tokens).
+//! Claims carry `typ` (`job` / `data`) and `aud` (`lake-metastore` /
+//! `lake-query-gateway`), checked on every verify, so one kind of token is
+//! never accepted as the other even if the keys were mixed up.
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -38,6 +41,30 @@ impl HmacTokens {
     pub fn signs_job_tokens(&self) -> bool {
         self.job_key.is_some()
     }
+}
+
+/// Shortest accepted signing key, in bytes (security review 2026-12-11).
+pub const MIN_KEY_BYTES: usize = 32;
+
+/// Startup rule for the two signing keys: each one set is at least
+/// MIN_KEY_BYTES long, and they differ. Returns what is wrong; never the keys.
+pub fn check_keys(job_key: Option<&str>, data_key: Option<&str>) -> Result<(), String> {
+    let job_key = job_key.filter(|k| !k.is_empty());
+    let data_key = data_key.filter(|k| !k.is_empty());
+    for (var, key) in [
+        ("LAKE_TOKEN_KEY", job_key),
+        ("LAKE_DATA_TOKEN_KEY", data_key),
+    ] {
+        if key.is_some_and(|k| k.len() < MIN_KEY_BYTES) {
+            return Err(format!("{var} must be at least {MIN_KEY_BYTES} bytes"));
+        }
+    }
+    if let (Some(a), Some(b)) = (job_key, data_key)
+        && a == b
+    {
+        return Err("LAKE_TOKEN_KEY and LAKE_DATA_TOKEN_KEY must differ".into());
+    }
+    Ok(())
 }
 
 fn mac(key: &[u8], body: &str) -> AppResult<HmacSha256> {
@@ -84,6 +111,9 @@ impl TokenSigner for HmacTokens {
             ));
         };
         let claims: JobTokenClaims = verify(key, token)?;
+        if !claims.is_job_token() {
+            return Err(AppError::Unauthenticated("invalid token".into()));
+        }
         if claims.exp <= now.timestamp() {
             return Err(AppError::Unauthenticated("token expired".into()));
         }
@@ -101,6 +131,9 @@ impl TokenSigner for HmacTokens {
             ));
         };
         let claims: DataTokenClaims = verify(key, token)?;
+        if !claims.is_data_token() {
+            return Err(AppError::Unauthenticated("invalid token".into()));
+        }
         if claims.exp <= now.timestamp() {
             return Err(AppError::Unauthenticated("token expired".into()));
         }
@@ -111,61 +144,84 @@ impl TokenSigner for HmacTokens {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::Tenant;
     use uuid::Uuid;
 
+    const K1: &str = "test-job-key-0123456789abcdef0123";
+    const K2: &str = "test-data-key-0123456789abcdef012";
+
     fn claims(exp: i64) -> JobTokenClaims {
-        JobTokenClaims {
-            sub: "alice".into(),
-            acc: Uuid::nil(),
-            ws: Uuid::nil(),
-            job: Uuid::nil(),
-            exp,
-        }
+        JobTokenClaims::new("alice", Tenant::dev(), Uuid::nil(), exp)
     }
 
     #[test]
     fn job_tokens_round_trip_and_reject_tampering() {
-        let t = HmacTokens::new(Some("k1"), None);
+        let t = HmacTokens::new(Some(K1), None);
         let now = Utc::now();
         let token = t.sign_job(&claims(now.timestamp() + 60)).unwrap();
         assert_eq!(t.verify_job(&token, now).unwrap().sub, "alice");
-        let other = HmacTokens::new(Some("k2"), None);
+        let other = HmacTokens::new(Some(K2), None);
         assert!(other.verify_job(&token, now).is_err(), "wrong key");
         let (body, _) = token.split_once('.').unwrap();
         assert!(t.verify_job(&format!("{body}.AAAA"), now).is_err());
         let old = t.sign_job(&claims(now.timestamp() - 1)).unwrap();
         assert!(t.verify_job(&old, now).is_err(), "expired");
-        assert!(
-            t.sign_data(&DataTokenClaims {
-                sub: Uuid::nil(),
-                ws: Uuid::nil(),
-                exp: 0
-            })
-            .is_err()
-        );
+        let data = DataTokenClaims::new(Uuid::nil(), Uuid::nil(), 0);
+        assert!(t.sign_data(&data).is_err());
     }
 
     #[test]
     fn data_token_claims_have_the_gateway_shape() {
-        let t = HmacTokens::new(None, Some("d"));
+        let t = HmacTokens::new(None, Some(K2));
         let token = t
-            .sign_data(&DataTokenClaims {
-                sub: Uuid::nil(),
-                ws: Uuid::nil(),
-                exp: 7,
-            })
+            .sign_data(&DataTokenClaims::new(Uuid::nil(), Uuid::nil(), 7))
             .unwrap();
-        let v: serde_json::Value = verify(b"d", &token).unwrap();
+        let v: serde_json::Value = verify(K2.as_bytes(), &token).unwrap();
         assert_eq!(v["exp"], 7);
-        assert_eq!(v.as_object().unwrap().len(), 3, "exactly sub, ws, exp");
+        assert_eq!(
+            (v["typ"].as_str(), v["aud"].as_str()),
+            (Some("data"), Some("lake-query-gateway"))
+        );
+        assert_eq!(v.as_object().unwrap().len(), 5, "sub, ws, exp, typ, aud");
         let now = chrono::DateTime::from_timestamp(5, 0).unwrap();
         assert_eq!(t.verify_data(&token, now).unwrap().exp, 7);
         let later = chrono::DateTime::from_timestamp(7, 0).unwrap();
         assert!(t.verify_data(&token, later).is_err(), "expired");
         assert!(
-            HmacTokens::new(None, Some("e"))
+            HmacTokens::new(None, Some(K1))
                 .verify_data(&token, now)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn a_token_of_one_type_is_refused_as_the_other_even_with_one_key() {
+        let now = Utc::now();
+        let exp = now.timestamp() + 60;
+        // Two kinds signed with the same bytes: only typ/aud tell them apart.
+        let t = HmacTokens::new(Some(K1), Some(K1));
+        let data = t
+            .sign_data(&DataTokenClaims::new(Uuid::nil(), Uuid::nil(), exp))
+            .unwrap();
+        assert!(t.verify_job(&data, now).is_err());
+        let job = t.sign_job(&claims(exp)).unwrap();
+        assert!(t.verify_data(&job, now).is_err());
+        let mut forged = claims(exp);
+        forged.aud = "lake-query-gateway".into();
+        let forged = sign(K1.as_bytes(), &forged).unwrap();
+        assert!(t.verify_job(&forged, now).is_err(), "wrong audience");
+        let untyped = sign(K1.as_bytes(), &serde_json::json!({"sub": "alice", "acc": Uuid::nil(), "ws": Uuid::nil(), "job": Uuid::nil(), "exp": exp})).unwrap();
+        assert!(t.verify_job(&untyped, now).is_err(), "no typ claim");
+    }
+
+    #[test]
+    fn keys_must_be_long_and_distinct() {
+        assert!(check_keys(Some(K1), Some(K2)).is_ok());
+        assert!(check_keys(None, None).is_ok());
+        assert!(check_keys(Some(K1), None).is_ok());
+        assert!(check_keys(Some("short"), Some(K2)).is_err());
+        assert!(check_keys(Some(K1), Some("short")).is_err());
+        let err = check_keys(Some(K1), Some(K1)).unwrap_err();
+        assert!(err.contains("differ") && !err.contains(K1), "{err}");
     }
 }

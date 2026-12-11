@@ -128,6 +128,10 @@ Deleting a feed forgets it; its slot and publication are dropped with the instan
 - There is no endpoint yet to grant `CAN_USE` or `CAN_MANAGE` on an instance; its owner is the only holder.
 - One development Postgres server stands in for CloudNativePG until packaging (ADR-017) is decided.
 
+## In the console
+
+Open a database instance in the **Databases** area. The **Synced tables** tab creates, refreshes and deletes synced tables; the **Change feeds** tab does the same for change feeds and shows each feed's last applied LSN. A feed with no applied LSN yet is shown as backfilling. See [Databases in the tour](/get-started/tour-of-the-web-console/#databases).
+
 ## Next steps
 
 - [Operational Postgres](/guides/oltp/operational-postgres/) - database instances and their ACLs.

@@ -61,5 +61,5 @@ See [Run in hybrid mode](/guides/admin/deployment-modes/#run-in-hybrid-mode) and
 
 - [Privileges and ownership](/guides/governance/privileges-and-ownership/#row-filters-and-column-masks) - write row filters and column masks.
 - [Synced tables](/guides/oltp/synced-tables/) - synced tables and change feeds.
-- [Quickstart (local stack)](/get-started/quickstart-local-stack/#14-optional-try-a-row-filter) - try a row filter.
+- [Quickstart (local stack)](/get-started/quickstart-local-stack/#7-optional-try-a-row-filter) - try a row filter.
 - [Deployment modes](/guides/admin/deployment-modes/#run-in-hybrid-mode) - run the local stack in hybrid mode.

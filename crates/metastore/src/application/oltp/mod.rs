@@ -28,7 +28,8 @@ use super::paging::PageCursor;
 use super::{AppError, AppResult, Core, Missing};
 use crate::domain::tuple::object;
 use crate::domain::{
-    AuthzKind, DatabaseInstance, InstanceState, JobKind, Principal, RelationTuple, Table, TupleOp,
+    AuthzKind, CleanupTarget, DatabaseInstance, InstanceState, JobKind, OltpCleanup, Principal,
+    RelationTuple, Table, TupleOp,
 };
 use crate::ports::UnitOfWork;
 
@@ -90,6 +91,26 @@ async fn queue(
 ) -> AppResult<Uuid> {
     let new = (job.0, job.1, DEFAULT_MAX_ATTEMPTS);
     Ok(enqueue_as(core, uow, p, Some(run_as), new).await?.id)
+}
+
+/// Queue the cleanup job of a deleted record, run as the caller, with the
+/// row its agent spec is rebuilt from (claims::rebuild): the payload is
+/// kept for display only.
+async fn queue_cleanup(
+    core: &Core,
+    uow: &mut dyn UnitOfWork,
+    p: &Principal,
+    target: CleanupTarget,
+    payload: Value,
+) -> AppResult<Uuid> {
+    let job = queue(core, uow, p, &p.name, (target.kind(), payload)).await?;
+    let cleanup = OltpCleanup {
+        job_id: job,
+        workspace_id: p.tenant.workspace_id,
+        target,
+    };
+    uow.oltp().insert_cleanup(&cleanup).await?;
+    Ok(job)
 }
 
 fn provision_payload(i: &DatabaseInstance, drop: bool) -> Value {
@@ -215,14 +236,10 @@ impl OltpService {
             )));
         }
         let payload = provision_payload(&instance, true);
-        queue(
-            &self.core,
-            uow.as_mut(),
-            p,
-            &p.name,
-            (JobKind::OltpProvision, payload),
-        )
-        .await?;
+        let target = CleanupTarget::Instance {
+            instance_id: instance.id,
+        };
+        queue_cleanup(&self.core, uow.as_mut(), p, target, payload).await?;
         let mut ops = acl::revoke_all(uow.as_mut(), instance.id).await?;
         uow.oltp().delete_instance(instance.id).await?;
         let on = object(AuthzKind::DatabaseInstance, instance.id);

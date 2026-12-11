@@ -48,6 +48,10 @@ A workspace name is unique in the account and is also the `@<workspace>` suffix 
 
 Each request resolves the tenant once, from the authenticated token, never from forwarded headers. The metastore's tenant tables carry the account and workspace ids under forced Postgres row-level security, keyed on per-transaction settings, so isolation holds in the database and not only in handlers (P-TENANT-01). Object ids are UUIDs, so authorization tuples cannot collide across tenants.
 
+## In the console
+
+Sign in as an account admin (on the local stack, `admin`) to land in the account console. Its **Workspaces** area lists every workspace with member counts, creates workspaces, and manages members in a slide-over. Inside a workspace, **Settings** lists its members for everyone and lets workspace admins change them. See [Workspaces in the tour](/get-started/tour-of-the-web-console/#workspaces).
+
 ## Next steps
 
 - [Workspaces and bindings](/guides/governance/workspaces-and-bindings/) - isolate catalogs to workspaces.

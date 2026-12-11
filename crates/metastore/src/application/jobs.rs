@@ -7,12 +7,15 @@ use std::sync::Arc;
 use serde_json::Value;
 use uuid::Uuid;
 
+use super::authz::{Guard, Question};
+use super::catalogs::PageRequest;
+use super::paging::PageCursor;
 use super::permissions::RawChange;
 use super::{AppError, AppResult, Core, Missing, subjects};
 use crate::domain::tuple::object;
 use crate::domain::{
-    AclLevel, AuthzKind, Grant, Job, JobKind, NewJob, PermissionsChange, Principal,
-    PrivilegeAssignment, RelationTuple, TupleOp,
+    AclLevel, AuthzKind, Grant, Held, Job, JobKey, JobKind, JobQuery, JobStatus, JobView, NewJob,
+    PermissionsChange, Principal, PrivilegeAssignment, RelationTuple, TupleOp,
 };
 use crate::ports::UnitOfWork;
 
@@ -24,6 +27,16 @@ pub struct SubmitJob {
 }
 
 pub const DEFAULT_MAX_ATTEMPTS: i32 = 3;
+
+/// Server maximum page size of listJobs (payloads can carry SQL text).
+pub const MAX_JOBS: usize = 100;
+
+/// listJobs: an optional state and the page.
+#[derive(Clone, Debug, Default)]
+pub struct ListJobs {
+    pub state: Option<String>,
+    pub page: PageRequest,
+}
 
 #[derive(Clone)]
 pub struct JobService {
@@ -66,12 +79,16 @@ pub(super) async fn enqueue_as(
         job.run_as = run_as.to_string();
     }
     uow.jobs().insert(&job).await?;
+    // The workspace link lets its WORKSPACE_ADMIN manage the job (authz/model.fga).
     uow.outbox()
-        .enqueue(&[TupleOp::Write(RelationTuple::owner(
-            &p.name,
-            AuthzKind::Job,
-            job.id,
-        ))])
+        .enqueue(&[
+            TupleOp::Write(RelationTuple::owner(&p.name, AuthzKind::Job, job.id)),
+            TupleOp::Write(RelationTuple::workspace(
+                AuthzKind::Job,
+                job.id,
+                job.workspace_id,
+            )),
+        ])
         .await?;
     Ok(job)
 }
@@ -81,14 +98,67 @@ impl JobService {
         JobService { core }
     }
 
-    pub async fn submit(&self, p: &Principal, req: SubmitJob) -> AppResult<Job> {
+    /// The submitter owns the job, so its level is IS_OWNER. Internal kinds
+    /// are refused: only the service owning their record queues them.
+    pub async fn submit(&self, p: &Principal, req: SubmitJob) -> AppResult<JobView> {
         self.core.guard("submitJob", p).await?.authenticated()?;
         let kind = JobKind::parse(&req.kind)?;
+        if kind.is_internal() {
+            return Err(AppError::invalid(format!(
+                "INVALID_PARAMETER_VALUE: {} jobs are queued by the service that owns their record, not by submitJob",
+                kind.as_str()
+            )));
+        }
         let attempts = req.max_attempts.unwrap_or(DEFAULT_MAX_ATTEMPTS);
         let mut uow = self.core.begin(p.tenant).await?;
         let job = enqueue(&self.core, uow.as_mut(), p, (kind, req.payload, attempts)).await?;
         self.core.commit(uow, p.tenant).await?;
-        Ok(job)
+        Ok(JobView {
+            job,
+            caller_level: Some(AclLevel::IsOwner),
+        })
+    }
+
+    /// Jobs of the calling workspace the caller may view, newest first:
+    /// search-then-BatchCheck (R-09), never ListObjects. A WORKSPACE_ADMIN
+    /// sees every job of the workspace because the model gives it CAN_MANAGE
+    /// on each, so CAN_VIEW alone decides.
+    pub async fn list(
+        &self,
+        p: &Principal,
+        req: ListJobs,
+    ) -> AppResult<(Vec<JobView>, Option<String>)> {
+        let g = self.core.guard("listJobs", p).await?;
+        let status = match req.state.as_deref().filter(|s| !s.is_empty()) {
+            Some(raw) => Some(JobStatus::parse(raw)?),
+            None => None,
+        };
+        let ws = p.tenant.workspace_id;
+        let mut uow = self.core.begin(p.tenant).await?;
+        let mut cur = PageCursor::new(
+            req.page.page_token.as_deref(),
+            req.page.max_results,
+            MAX_JOBS,
+            self.core.deps.settings.list_scan_budget,
+        )?;
+        while let Some(n) = cur.next_fetch() {
+            let after = cur.after().map(JobKey::decode).transpose()?;
+            let q = JobQuery {
+                status,
+                after,
+                limit: n,
+            };
+            let batch = uow.jobs().list(ws, &q).await?;
+            let ids: Vec<Uuid> = batch.iter().map(|j| j.id).collect();
+            let view = g
+                .filter("filter job CAN_VIEW", AuthzKind::Job, &ids)
+                .await?;
+            let shown = view.clone();
+            let rows: Vec<(Job, bool)> = batch.into_iter().zip(view).collect();
+            cur.absorb(rows, shown, n, |(j, _)| JobKey::of(j).encode());
+        }
+        let (rows, next) = cur.finish();
+        Ok((with_levels(&g, rows).await?, next))
     }
 
     async fn load(uow: &mut dyn UnitOfWork, id: &str) -> AppResult<Job> {
@@ -99,16 +169,16 @@ impl JobService {
             .ok_or_else(|| AppError::not_found(Missing::Job, id))
     }
 
-    pub async fn get(&self, p: &Principal, id: &str) -> AppResult<Job> {
+    pub async fn get(&self, p: &Principal, id: &str) -> AppResult<JobView> {
         let g = self.core.guard("getJob", p).await?;
         let mut uow = self.core.begin(p.tenant).await?;
         let job = Self::load(uow.as_mut(), id).await?;
         g.check("check job CAN_VIEW", AuthzKind::Job, job.id)
             .await?;
-        Ok(job)
+        view_of(&g, job).await
     }
 
-    pub async fn cancel(&self, p: &Principal, id: &str) -> AppResult<Job> {
+    pub async fn cancel(&self, p: &Principal, id: &str) -> AppResult<JobView> {
         let g = self.core.guard("cancelJob", p).await?;
         let mut uow = self.core.begin(p.tenant).await?;
         let mut job = Self::load(uow.as_mut(), id).await?;
@@ -117,7 +187,7 @@ impl JobService {
         job.cancel(self.core.now())?;
         uow.jobs().update(&job).await?;
         uow.commit().await?;
-        Ok(job)
+        view_of(&g, job).await
     }
 
     pub async fn get_permissions(
@@ -160,7 +230,51 @@ impl JobService {
     }
 }
 
-/// Record ACL rows and return the tuple operations they derive.
+/// One job the caller passed a CAN_VIEW (or stronger) check on.
+async fn view_of(g: &Guard<'_>, job: Job) -> AppResult<JobView> {
+    let mut views = with_levels(g, vec![(job, true)]).await?;
+    views
+        .pop()
+        .ok_or_else(|| AppError::internal("job view lost its job"))
+}
+
+/// Attach the caller's level to each (job, holds CAN_VIEW) row. The levels
+/// above CAN_VIEW are asked of the authorizer, so group grants count; they
+/// describe the job and decide nothing (Guard::explain).
+async fn with_levels(g: &Guard<'_>, rows: Vec<(Job, bool)>) -> AppResult<Vec<JobView>> {
+    const ASKED: [AclLevel; 2] = [AclLevel::CanManage, AclLevel::CanManageRun];
+    let p = g.principal();
+    let questions: Vec<Question> = rows
+        .iter()
+        .flat_map(|(job, _)| {
+            ASKED.map(|level| Question::new(level.check_relation(), AuthzKind::Job, job.id))
+        })
+        .collect();
+    let answers = g.explain(&p.name, &questions).await?;
+    if answers.len() != questions.len() {
+        return Err(AppError::internal("authorizer answered a different count"));
+    }
+    let views = rows
+        .into_iter()
+        .zip(answers.chunks(ASKED.len()))
+        .map(|((job, view), a)| {
+            let held = Held {
+                owner: job.owner == p.name,
+                manage: a.first().copied().unwrap_or(false),
+                manage_run: a.get(1).copied().unwrap_or(false),
+                view,
+            };
+            JobView {
+                caller_level: held.highest(),
+                job,
+            }
+        })
+        .collect();
+    Ok(views)
+}
+
+/// Record ACL rows and return the tuple operations they derive; a revoke
+/// deletes the tuple of the subject its row stored.
 async fn acl_changes(
     uow: &mut dyn UnitOfWork,
     job: Uuid,
@@ -169,15 +283,24 @@ async fn acl_changes(
     let on = object(AuthzKind::Job, job);
     let mut ops = Vec::new();
     for c in parsed {
-        let subject = subjects::subject(uow, &c.principal).await?;
         for level in &c.remove {
-            if uow.jobs().acl_remove(job, &c.principal, *level).await? {
-                let t = RelationTuple::new(subject.clone(), level.grant_relation()?, on.clone());
-                ops.push(TupleOp::Delete(t));
-            }
+            let Some(stored) = uow.jobs().acl_remove(job, &c.principal, *level).await? else {
+                continue;
+            };
+            let subject = subjects::of_row(uow, &c.principal, stored).await?;
+            let t = RelationTuple::new(subject, level.grant_relation()?, on.clone());
+            ops.push(TupleOp::Delete(t));
         }
+        if c.add.is_empty() {
+            continue;
+        }
+        let subject = subjects::subject(uow, &c.principal).await?;
         for level in &c.add {
-            if uow.jobs().acl_add(job, &c.principal, *level).await? {
+            if uow
+                .jobs()
+                .acl_add(job, &c.principal, *level, &subject)
+                .await?
+            {
                 let t = RelationTuple::new(subject.clone(), level.grant_relation()?, on.clone());
                 ops.push(TupleOp::Write(t));
             }

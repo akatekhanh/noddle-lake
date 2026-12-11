@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use crate::application::AppResult;
 use crate::domain::RelationTuple;
-use crate::ports::{Authorizer, Consistency, TupleWriter};
+use crate::ports::{Authorizer, Consistency, TupleWriter, TuplesRejected};
 
 pub const STORE_NAME: &str = "noddle-lake";
 pub const MODEL_JSON: &str = include_str!(concat!(
@@ -286,6 +286,9 @@ impl OpenFga {
         let status = resp.status();
         if !status.is_success() {
             let text = resp.text().await.unwrap_or_default();
+            if is_validation_error(status, &text) {
+                return Err(TuplesRejected(text).into());
+            }
             bail!("OpenFGA write failed ({status}): {text}");
         }
         Ok(())
@@ -323,6 +326,16 @@ impl TupleWriter for OpenFga {
     async fn apply(&self, writes: &[RelationTuple], deletes: &[RelationTuple]) -> Result<()> {
         self.write(writes, deletes).await
     }
+}
+
+/// OpenFGA refused the tuples themselves (a malformed id, a type or wildcard
+/// the model does not allow): 400 with code `validation_error`. Other 400s
+/// (an unknown model or store) are configuration errors and keep retrying.
+fn is_validation_error(status: reqwest::StatusCode, body: &str) -> bool {
+    status == reqwest::StatusCode::BAD_REQUEST
+        && serde_json::from_str::<Value>(body)
+            .ok()
+            .is_some_and(|v| v["code"] == "validation_error")
 }
 
 /// Every (type, relation) the model defines.
@@ -366,5 +379,24 @@ fn is_empty(v: &Value) -> bool {
         Value::Object(m) => m.is_empty(),
         Value::Array(a) => a.is_empty(),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use reqwest::StatusCode;
+
+    #[test]
+    fn only_validation_errors_are_final() {
+        let invalid = r#"{"code":"validation_error","message":"the 'user' field is malformed"}"#;
+        assert!(is_validation_error(StatusCode::BAD_REQUEST, invalid));
+        let model = r#"{"code":"authorization_model_not_found","message":"not found"}"#;
+        assert!(!is_validation_error(StatusCode::BAD_REQUEST, model));
+        assert!(!is_validation_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            invalid
+        ));
+        assert!(!is_validation_error(StatusCode::BAD_REQUEST, "not json"));
     }
 }

@@ -140,4 +140,26 @@ impl GroupRepository for PgUnitOfWork {
         .map_err(db_err)?;
         Ok(found)
     }
+
+    async fn held_by_user(&mut self, name: &str) -> AppResult<bool> {
+        // A NULL subject predates migration 0007 and was resolved then; it
+        // counts as a user, which only makes the refusal stricter. Jobs and
+        // instances are workspace rows: RLS limits them to the calling one.
+        let (held,): (bool,) = sqlx::query_as(
+            "SELECT EXISTS (SELECT 1 FROM grants WHERE principal = $1 AND coalesce(subject, 'user:') LIKE 'user:%') \
+             OR EXISTS (SELECT 1 FROM workspace_members WHERE principal = $1 AND coalesce(subject, 'user:') LIKE 'user:%') \
+             OR EXISTS (SELECT 1 FROM catalogs WHERE owner = $1 AND coalesce(owner_subject, 'user:') LIKE 'user:%') \
+             OR EXISTS (SELECT 1 FROM schemas WHERE owner = $1) \
+             OR EXISTS (SELECT 1 FROM tables WHERE owner = $1) \
+             OR EXISTS (SELECT 1 FROM jobs WHERE owner = $1) \
+             OR EXISTS (SELECT 1 FROM job_acl WHERE principal = $1 AND coalesce(subject, 'user:') LIKE 'user:%') \
+             OR EXISTS (SELECT 1 FROM database_instances WHERE owner = $1) \
+             OR EXISTS (SELECT 1 FROM database_instance_acl WHERE principal = $1 AND coalesce(subject, 'user:') LIKE 'user:%')",
+        )
+        .bind(name)
+        .fetch_one(&mut *self.tx)
+        .await
+        .map_err(db_err)?;
+        Ok(held)
+    }
 }

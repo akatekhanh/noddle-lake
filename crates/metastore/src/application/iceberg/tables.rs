@@ -279,10 +279,11 @@ impl IcebergService {
     }
 }
 
-/// Remove a table's grants and list the tuples that must go with it.
+/// Remove a table's grants and list the tuples that must go with it: each
+/// grant's stored subject, and the owner as the user its tuple was written
+/// for (RelationTuple::owner at create time).
 async fn drop_ops(uow: &mut dyn UnitOfWork, t: &Table) -> AppResult<Vec<TupleOp>> {
     let grants = uow.grants().remove_all(SecurableKind::Table, t.id).await?;
-    let owner = subjects::subject(uow, &t.audit.owner).await?;
     let table_object = crate::domain::tuple::object(AuthzKind::Table, t.id);
     let mut ops = vec![
         TupleOp::Delete(RelationTuple::parent(
@@ -291,13 +292,13 @@ async fn drop_ops(uow: &mut dyn UnitOfWork, t: &Table) -> AppResult<Vec<TupleOp>
             AuthzKind::Schema,
             t.schema_id,
         )),
-        TupleOp::Delete(RelationTuple::new(owner, "owner", table_object.clone())),
+        TupleOp::Delete(RelationTuple::owner(&t.audit.owner, AuthzKind::Table, t.id)),
     ];
-    for gr in grants {
+    for (gr, stored) in grants {
         let Ok(privilege) = crate::domain::Privilege::parse(&gr.privilege) else {
             continue;
         };
-        let subject = subjects::subject(uow, &gr.principal).await?;
+        let subject = subjects::of_row(uow, &gr.principal, stored).await?;
         ops.push(TupleOp::Delete(RelationTuple::new(
             subject,
             privilege.grant_relation(),

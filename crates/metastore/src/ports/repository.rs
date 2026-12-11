@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use crate::application::AppResult;
 use crate::domain::{
-    AclLevel, AdminLevel, BindingType, Catalog, CatalogBinding, Grant, Group, Job, Mart,
+    AclLevel, AdminLevel, BindingType, Catalog, CatalogBinding, Grant, Group, Job, JobQuery, Mart,
     MembershipDiff, Metastore, Policy, Schema, SecurableKind, Table, TablePolicies, Tenant,
     TupleOp, Workspace,
 };
@@ -111,31 +111,65 @@ pub struct PointerSwap<'a> {
     pub updated_by: &'a str,
 }
 
+/// The tuple subject stored with a grant, ACL or member row (migration
+/// 0007): `user:<id>` or `group:<id>#member`, exactly as its tuple was
+/// written. None only for a row written before 0007 that the startup
+/// backfill has not reached yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredSubject(pub Option<String>);
+
+/// A grant row to record, with the subject its tuple is written with.
+#[derive(Clone, Copy, Debug)]
+pub struct NewGrant<'a> {
+    pub grant: &'a Grant,
+    pub subject: &'a str,
+    pub granted_by: &'a str,
+}
+
 /// Direct grants on securables; the source of truth for g_* tuples (P-SOT-02).
 #[async_trait]
 pub trait GrantRepository: Send {
     async fn list(&mut self, kind: SecurableKind, id: Uuid) -> AppResult<Vec<Grant>>;
     /// Returns true when the grant is new.
-    async fn add(
+    async fn add(&mut self, kind: SecurableKind, id: Uuid, row: NewGrant<'_>) -> AppResult<bool>;
+    /// The removed row's subject, or None when there was no such grant.
+    async fn remove(
         &mut self,
         kind: SecurableKind,
         id: Uuid,
         grant: &Grant,
-        granted_by: &str,
-    ) -> AppResult<bool>;
-    /// Returns true when a grant was removed.
-    async fn remove(&mut self, kind: SecurableKind, id: Uuid, grant: &Grant) -> AppResult<bool>;
-    async fn remove_all(&mut self, kind: SecurableKind, id: Uuid) -> AppResult<Vec<Grant>>;
+    ) -> AppResult<Option<StoredSubject>>;
+    async fn remove_all(
+        &mut self,
+        kind: SecurableKind,
+        id: Uuid,
+    ) -> AppResult<Vec<(Grant, StoredSubject)>>;
 }
 
 #[async_trait]
 pub trait JobRepository: Send {
     async fn insert(&mut self, job: &Job) -> AppResult<()>;
     async fn get(&mut self, id: Uuid) -> AppResult<Option<Job>>;
+    /// Jobs of `workspace` in listing order (created_at, id descending),
+    /// strictly after `q.after`, at most `q.limit`.
+    async fn list(&mut self, workspace: Uuid, q: &JobQuery) -> AppResult<Vec<Job>>;
     async fn update(&mut self, job: &Job) -> AppResult<()>;
     async fn acl(&mut self, job: Uuid) -> AppResult<Vec<(String, AclLevel)>>;
-    async fn acl_add(&mut self, job: Uuid, principal: &str, level: AclLevel) -> AppResult<bool>;
-    async fn acl_remove(&mut self, job: Uuid, principal: &str, level: AclLevel) -> AppResult<bool>;
+    /// Returns true when the row is new; `subject` is its tuple's subject.
+    async fn acl_add(
+        &mut self,
+        job: Uuid,
+        principal: &str,
+        level: AclLevel,
+        subject: &str,
+    ) -> AppResult<bool>;
+    /// The removed row's subject, or None when there was no such row.
+    async fn acl_remove(
+        &mut self,
+        job: Uuid,
+        principal: &str,
+        level: AclLevel,
+    ) -> AppResult<Option<StoredSubject>>;
 }
 
 /// Workspaces of the account and their members (admin_scopes.workspace).
@@ -149,20 +183,21 @@ pub trait WorkspaceRepository: Send {
     async fn list(&mut self, after: Option<&str>, limit: usize) -> AppResult<Vec<Workspace>>;
     /// (principal, role) rows, ordered by principal.
     async fn members(&mut self, workspace: Uuid) -> AppResult<Vec<(String, AdminLevel)>>;
-    /// Returns true when the row is new.
+    /// Returns true when the row is new; `subject` is its tuple's subject.
     async fn add_member(
         &mut self,
         workspace: Uuid,
         principal: &str,
         role: AdminLevel,
+        subject: &str,
     ) -> AppResult<bool>;
-    /// Returns true when a row was removed.
+    /// The removed row's subject, or None when there was no such row.
     async fn remove_member(
         &mut self,
         workspace: Uuid,
         principal: &str,
         role: AdminLevel,
-    ) -> AppResult<bool>;
+    ) -> AppResult<Option<StoredSubject>>;
 }
 
 /// Account-level groups, the membership source of truth (identity.membership_ssot).
@@ -180,6 +215,10 @@ pub trait GroupRepository: Send {
     async fn delete(&mut self, id: Uuid) -> AppResult<()>;
     /// Whether `principal` is a direct or nested member of group `group`.
     async fn is_member(&mut self, principal: &str, group: Uuid) -> AppResult<bool>;
+    /// Whether `name` holds a grant, an ACL level, a workspace role or an
+    /// ownership as a user: in the account, and among the calling
+    /// workspace's jobs and database instances.
+    async fn held_by_user(&mut self, name: &str) -> AppResult<bool>;
 }
 
 /// Serving marts of the calling workspace.

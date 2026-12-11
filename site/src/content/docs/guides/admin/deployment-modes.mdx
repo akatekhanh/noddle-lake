@@ -62,6 +62,8 @@ Where credentials and metadata I/O happen, per mode:
 
 Start from the [local stack quickstart](/get-started/quickstart-local-stack/) with the dev stack up, `dev/bootstrap.sh --write` run and the services built. The variables are listed in `.env.example`.
 
+`dev/up.sh --hybrid` does all of the steps below for you (and `dev/up.sh --restart --hybrid` switches a running saas stack). The manual steps show what it sets up.
+
 1. Create the dev CA and the grant key pair. Besides the certificates, `dev/pki.sh` writes `dev/pki/grant-signing-key.pem` (Ed25519, PKCS#8 PEM) and `dev/pki/grant-public-key.pem`, and prints the `LAKE_GRANT_SIGNING_KEY` and `LAKE_GRANT_PUBLIC_KEY` lines with the TLS lines:
 
    ```sh
@@ -89,6 +91,10 @@ Start from the [local stack quickstart](/get-started/quickstart-local-stack/) wi
    The catalog proxy binds to `127.0.0.1:8492`; `LAKE_AGENT_CATALOG_PROXY` takes a port or `127.0.0.1:port` and refuses any non-loopback address.
 
 Jobs, marts and gateway queries then work as in the quickstart, while the metastore holds no storage credential. `crates/e2e/tests/phase3_hybrid.rs` runs this layout end to end.
+
+## In the console
+
+The **Data planes** area of the account console shows the deployment mode the metastore runs in and every connected data-plane agent with its capabilities, heartbeat, free slots and running jobs. See [Data planes in the tour](/get-started/tour-of-the-web-console/#data-planes).
 
 ## Next steps
 

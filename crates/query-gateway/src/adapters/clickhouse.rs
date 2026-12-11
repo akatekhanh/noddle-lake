@@ -11,6 +11,18 @@ use std::path::PathBuf;
 /// Server-side limits on every serving query.
 const MAX_EXECUTION_SECONDS: &str = "30";
 
+/// Sent with every query so a policy rewrite is a barrier (R-04): no outer
+/// predicate is pushed into the derived table or moved to PREWHERE, where
+/// it would run on rows the row filter hides and leak them through an
+/// error or a delay. The agent pins the same values as CONST constraints in
+/// the reader users' settings profile; sending an equal value is allowed.
+pub const BARRIER_SETTINGS: [(&str, &str); 4] = [
+    ("enable_optimize_predicate_expression", "0"),
+    ("query_plan_filter_push_down", "0"),
+    ("optimize_move_to_prewhere", "0"),
+    ("short_circuit_function_evaluation", "force_enable"),
+];
+
 pub struct ClickHouse {
     http: reqwest::Client,
     url: String,
@@ -53,6 +65,9 @@ impl ClickHouse {
             ("default_format", "JSONCompact".into()),
             ("max_execution_time", MAX_EXECUTION_SECONDS.into()),
         ];
+        for (name, value) in BARRIER_SETTINGS {
+            params.push((name, value.to_string()));
+        }
         params.extend(settings.iter().cloned());
         let response = self
             .http

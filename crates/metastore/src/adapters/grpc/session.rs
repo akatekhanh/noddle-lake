@@ -17,6 +17,7 @@ use super::proto::{
     self, AgentMessage, CancelJob, ClaimJob, ClaimResult, CompleteJob, ControlMessage, FailJob,
     Heartbeat, Hello, JobOffer, LeaseRenewed, Welcome,
 };
+use super::registry::{AgentRegistry, Introduction};
 use crate::application::AppResult;
 use crate::application::scheduler::{Claim, JobSpec, SchedulerService, parse_ids};
 use crate::domain::JobKind;
@@ -36,6 +37,9 @@ pub(super) struct Session {
     /// agent offered the relay in Hello.
     relay: Option<Arc<AgentRelay>>,
     relay_slot: Option<u64>,
+    /// Where this stream reports its health (getDataPlanes).
+    registry: Option<Arc<AgentRegistry>>,
+    registry_slot: Option<u64>,
 }
 
 fn message(body: Out) -> ControlMessage {
@@ -133,7 +137,15 @@ impl Session {
             held: HashSet::new(),
             relay: None,
             relay_slot: None,
+            registry: None,
+            registry_slot: None,
         }
+    }
+
+    /// Report this stream's health to the registry.
+    pub(super) fn with_registry(mut self, registry: Arc<AgentRegistry>) -> Self {
+        self.registry = Some(registry);
+        self
     }
 
     /// Hybrid: lets this stream carry relayed metadata requests.
@@ -151,6 +163,9 @@ impl Session {
         while self.step(&mut inbound, &mut ticker).await {}
         if let (Some(relay), Some(slot)) = (&self.relay, self.relay_slot) {
             relay.unregister(slot);
+        }
+        if let (Some(registry), Some(slot)) = (&self.registry, self.registry_slot) {
+            registry.leave(slot);
         }
         tracing::info!(agent = %self.agent, held = self.held.len(), "agent stream ended");
     }
@@ -205,6 +220,28 @@ impl Session {
     fn on_hello(&mut self, hello: Hello) {
         self.kinds = kinds_for(&hello.capabilities);
         self.free_slots = usize::try_from(hello.free_slots).unwrap_or(0);
+        let Some(registry) = &self.registry else {
+            return;
+        };
+        let intro = Introduction {
+            agent_id: &self.agent,
+            version: &hello.agent_version,
+            capabilities: &hello.capabilities,
+            free_slots: hello.free_slots,
+        };
+        match self.registry_slot {
+            Some(slot) => registry.reintroduce(slot, &intro),
+            None => self.registry_slot = Some(registry.join(&intro)),
+        }
+    }
+
+    /// Publish free slots and held jobs; `heartbeat` stamps the heartbeat time.
+    fn report(&self, heartbeat: bool) {
+        if let (Some(registry), Some(slot)) = (&self.registry, self.registry_slot) {
+            let free = u32::try_from(self.free_slots).unwrap_or(u32::MAX);
+            let running = u32::try_from(self.held.len()).unwrap_or(u32::MAX);
+            registry.report(slot, free, running, heartbeat);
+        }
     }
 
     async fn send(&self, body: Out) {
@@ -219,7 +256,14 @@ impl Session {
     }
 
     async fn on_message(&mut self, msg: AgentMessage) {
-        let result = match msg.body {
+        let heartbeat = matches!(msg.body, Some(In::Heartbeat(_)));
+        let result = self.dispatch(msg.body).await;
+        self.log("agent message", result);
+        self.report(heartbeat);
+    }
+
+    async fn dispatch(&mut self, body: Option<In>) -> AppResult<()> {
+        match body {
             Some(In::Heartbeat(h)) => self.on_heartbeat(h).await,
             Some(In::Claim(c)) => self.on_claim(c).await,
             Some(In::Complete(c)) => self.on_complete(c).await,
@@ -245,8 +289,7 @@ impl Session {
                 Ok(())
             }
             None => Ok(()),
-        };
-        self.log("agent message", result);
+        }
     }
 
     async fn on_heartbeat(&mut self, h: Heartbeat) -> AppResult<()> {

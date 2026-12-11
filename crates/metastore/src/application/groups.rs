@@ -36,6 +36,19 @@ fn diff_ops(group: Uuid, diff: &MembershipDiff) -> Vec<TupleOp> {
     removed.chain(added).collect()
 }
 
+/// A group cannot take the name of a user who holds a grant, an ACL level,
+/// a workspace role or an ownership: grants name principals by display name,
+/// and a later grant or revoke under that name would be ambiguous
+/// (security review 2026-12-11, finding 5).
+async fn refuse_user_name(uow: &mut dyn UnitOfWork, name: &str) -> AppResult<()> {
+    if !uow.groups().held_by_user(name).await? {
+        return Ok(());
+    }
+    Err(AppError::invalid(format!(
+        "INVALID_PARAMETER_VALUE: {name:?} is a user that holds grants or ownership; a group cannot take that name"
+    )))
+}
+
 async fn load(uow: &mut dyn UnitOfWork, id: &str) -> AppResult<Group> {
     let missing = || AppError::not_found(Missing::Group, id);
     let uuid = Uuid::parse_str(id).map_err(|_| missing())?;
@@ -81,6 +94,7 @@ impl GroupService {
         };
         let diff = group.apply(&[GroupChange::AddMembers(members)])?;
         let mut uow = self.core.begin(p.tenant).await?;
+        refuse_user_name(uow.as_mut(), &group.display_name).await?;
         uow.groups().insert(&group).await?;
         uow.groups().save(&group, &diff).await?;
         uow.outbox().enqueue(&diff_ops(group.id, &diff)).await?;
@@ -104,7 +118,11 @@ impl GroupService {
         .await?;
         let mut uow = self.core.begin(p.tenant).await?;
         let mut group = load(uow.as_mut(), id).await?;
+        let before = group.display_name.clone();
         let diff = group.apply(&changes)?;
+        if group.display_name != before {
+            refuse_user_name(uow.as_mut(), &group.display_name).await?;
+        }
         uow.groups().save(&group, &diff).await?;
         uow.outbox().enqueue(&diff_ops(group.id, &diff)).await?;
         self.core.commit(uow, p.tenant).await?;

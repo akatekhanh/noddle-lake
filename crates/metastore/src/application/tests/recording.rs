@@ -81,6 +81,12 @@ async fn drive_uc(h: &Harness, op: &str, p: &Principal) -> Outcome {
                 .update(p, table_ref("c.s.t"), grant("bob", "SELECT"));
             r.await.map(drop)
         }
+        "getSchema" => s.catalogs.get_schema(p, "c.s").await.map(drop),
+        "getEffectivePermissions" => s
+            .permissions
+            .effective(p, table_ref("c.s.t"), Some("bob"))
+            .await
+            .map(drop),
         "generateTemporaryTableCredentials" => s
             .credentials
             .temporary_table_credentials(p, &table_id(h), TableOperation::ReadWrite)
@@ -127,6 +133,7 @@ async fn drive_jobs(h: &Harness, op: &str, p: &Principal, job: &str) -> Outcome 
             };
             s.submit(p, req).await.map(drop)
         }
+        "listJobs" => s.list(p, Default::default()).await.map(drop),
         "getJob" => s.get(p, job).await.map(drop),
         "cancelJob" => s.cancel(p, job).await.map(drop),
         "getJobPermissions" => s.get_permissions(p, job).await.map(drop),
@@ -159,6 +166,10 @@ async fn drive_governance(h: &Harness, op: &str, p: &Principal, ids: &Seeded) ->
             s.bindings.update(p, "catalog", "c", req).await.map(drop)
         }
         "listWorkspaces" => s.workspaces.list(p, pg()).await.map(drop),
+        "getCurrentPrincipal" => s.account.me(p).await.map(drop),
+        "listAccountWorkspaces" => s.account.workspaces(p).await.map(drop),
+        "listAccountWorkspaceMembers" => s.account.members(p, ws).await.map(drop),
+        "getDataPlanes" => s.account.data_planes(p).await.map(drop),
         "createWorkspace" => s.workspaces.create(p, "w9").await.map(drop),
         "getWorkspace" => s.workspaces.get(p, ws).await.map(drop),
         "listWorkspaceMembers" => s.workspaces.members(p, ws).await.map(drop),

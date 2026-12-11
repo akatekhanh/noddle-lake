@@ -80,6 +80,10 @@ Operational Postgres holds table data, so it stays in the data plane, and only t
 
 <ModeSwitcher components={['oltp_postgres', 'sync_worker', 'data_plane_agent']} />
 
+## In the console
+
+The **Databases** area of the workspace console lists the instances you hold `CAN_USE` on. Create one (provisioning runs as an `oltp_provision` job), then open it in a slide-over for its synced tables, change feeds and permissions. Only the owner can delete it. See [Databases in the tour](/get-started/tour-of-the-web-console/#databases).
+
 ## Next steps
 
 - [Synced tables](/guides/oltp/synced-tables/) - copy lake tables into an instance, and feed changes back.

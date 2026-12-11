@@ -1,0 +1,49 @@
+@import "tailwindcss";
+/* Colour tokens: generated from contracts/architecture.yaml ui.palette by
+   scripts/generate-contract-data.mjs. They are the only colours that exist. */
+@import "../generated/theme.css";
+
+@theme {
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  --shadow-*: initial;
+  --shadow-pop: 0 4px 16px color-mix(in srgb, var(--color-ink) 12%, transparent);
+  --shadow-panel: 0 12px 32px color-mix(in srgb, var(--color-ink) 18%, transparent);
+}
+
+@layer base {
+  html,
+  body {
+    height: 100%;
+  }
+  body {
+    background-color: var(--color-background);
+    color: var(--color-foreground);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    -webkit-font-smoothing: antialiased;
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-ochre);
+    outline-offset: 1px;
+  }
+  ::selection {
+    background-color: color-mix(in srgb, var(--color-ochre) 35%, transparent);
+  }
+  code,
+  kbd,
+  samp,
+  pre {
+    font-family: var(--font-mono);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use super::{DomainError, Name};
+use super::{DomainError, Name, PrincipalName};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Group {
@@ -34,14 +34,16 @@ pub struct MembershipDiff {
     pub removed: Vec<String>,
 }
 
-/// Group names follow the securable name rules, so a name in a grant is unambiguous.
+/// Group names follow the securable name rules, so a name in a grant is
+/// unambiguous, and the principal rule, so a grant can name the group.
 pub fn validate_group_name(raw: &str) -> Result<String, DomainError> {
-    Ok(Name::parse(raw)?.to_string())
+    Name::parse(raw)?;
+    Ok(PrincipalName::parse(raw)?.into_string())
 }
 
 fn validate_member(raw: &str) -> Result<String, DomainError> {
-    Name::parse(raw)
-        .map(|n| n.to_string())
+    PrincipalName::parse(raw)
+        .map(PrincipalName::into_string)
         .map_err(|_| DomainError::Invalid(format!("invalid member {raw:?}")))
 }
 
@@ -120,6 +122,11 @@ mod tests {
     fn invalid_names_are_refused() {
         let mut g = group();
         assert!(g.apply(&[GroupChange::Rename("a.b".into())]).is_err());
+        assert!(g.apply(&[GroupChange::Rename("data eng".into())]).is_err());
+        assert!(
+            g.apply(&[GroupChange::AddMembers(vec!["*".into()])])
+                .is_err()
+        );
         assert!(
             g.apply(&[GroupChange::AddMembers(vec![String::new()])])
                 .is_err()

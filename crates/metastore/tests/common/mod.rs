@@ -81,11 +81,19 @@ fn server_vars(
         ("LAKE_ACCOUNT_ADMINS".into(), ADMIN.into()),
         (
             "LAKE_TOKEN_KEY".into(),
-            setting(env, "LAKE_TOKEN_KEY", "test-only-job-token-key"),
+            setting(
+                env,
+                "LAKE_TOKEN_KEY",
+                "test-only-job-token-key-at-least-32-bytes",
+            ),
         ),
         (
             "LAKE_DATA_TOKEN_KEY".into(),
-            setting(env, "LAKE_DATA_TOKEN_KEY", "test-only-data-token-key"),
+            setting(
+                env,
+                "LAKE_DATA_TOKEN_KEY",
+                "test-only-data-token-key-at-least-32-bytes",
+            ),
         ),
         ("LAKE_GATEWAY_URL".into(), GATEWAY_URL.into()),
         ("LAKE_LIST_SCAN_BUDGET".into(), "4".into()),

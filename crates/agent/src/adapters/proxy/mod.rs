@@ -152,15 +152,20 @@ impl CatalogProxy {
                 "the catalog response was cut short",
             )
         })?;
-        let bytes = self.swap_grants(bytes).await?;
+        let bytes = if rewrite::carries_credentials(&parts.method, parts.uri.path()) {
+            self.swap_grants(bytes).await?
+        } else {
+            bytes
+        };
         let mut response = Response::new(Full::new(bytes));
         *response.status_mut() = status;
         copy_headers(&upstream_headers, RESPONSE_SKIPPED, response.headers_mut());
         Ok(response)
     }
 
-    /// The response with every signed grant replaced by minted credentials;
-    /// unchanged when it carries none.
+    /// A loadTable / createTable response with every signed grant in its
+    /// credential fields replaced by minted credentials; unchanged when it
+    /// carries none.
     pub async fn swap_grants(&self, body: Bytes) -> Result<Bytes, ProxyFailure> {
         let marker = rewrite::STORAGE_GRANT_KEY.as_bytes();
         if !body.windows(marker.len()).any(|w| w == marker) {

@@ -1,9 +1,14 @@
 //! Grants on securables (flows.grant, data_paths.grant_change).
 
+mod effective;
+
+pub use effective::EffectivePermissions;
+
 use std::sync::Arc;
 
 use uuid::Uuid;
 
+use super::authz::{Guard, Question};
 use super::{AppError, AppResult, Core, Missing, resolve, subjects};
 use crate::domain::privilege::assignments;
 use crate::domain::tuple::object;
@@ -11,7 +16,7 @@ use crate::domain::{
     AuthzKind, Catalog, Grant, Name, PermissionsChange, Principal, Privilege, PrivilegeAssignment,
     RelationTuple, SchemaFullName, SecurableKind, TableFullName, TupleOp,
 };
-use crate::ports::{Authorizer, UnitOfWork};
+use crate::ports::{Authorizer, NewGrant, UnitOfWork};
 
 /// One requested change as it arrives (privileges still unparsed).
 #[derive(Clone, Debug, Default)]
@@ -46,7 +51,8 @@ impl PermissionService {
         PermissionService { core }
     }
 
-    /// Callers holding MANAGE see every assignment; others see only their own.
+    /// Callers holding MANAGE see every assignment; others see only their
+    /// own. A securable the caller cannot see answers NOT_FOUND (`visible`).
     pub async fn get(
         &self,
         p: &Principal,
@@ -59,6 +65,10 @@ impl PermissionService {
         let r = securable(uow.as_mut(), kind, target.full_name).await?;
         let manage = g.filter_one("filter any MANAGE", r.authz, r.id).await?;
         let grants = uow.grants().list(kind, r.id).await?;
+        let own = grants.iter().any(|gr| gr.principal == p.name);
+        if !(manage || own || sees(&g, &r).await?) {
+            return Err(hidden(kind, target.full_name));
+        }
         Ok(assignments(
             grants
                 .into_iter()
@@ -87,6 +97,43 @@ impl PermissionService {
         self.core.commit(uow, p.tenant).await?;
         Ok(assignments(grants))
     }
+}
+
+/// The privilege a securable's get* operation checks (getCatalog BROWSE,
+/// getSchema USE SCHEMA, getTable SELECT); None when everyone may see it.
+fn visibility(authz: AuthzKind) -> Option<Privilege> {
+    match authz {
+        AuthzKind::Catalog => Some(Privilege::Browse),
+        AuthzKind::Schema => Some(Privilege::UseSchema),
+        AuthzKind::Table => Some(Privilege::Select),
+        _ => None,
+    }
+}
+
+/// Whether the caller holds the securable's get* privilege (security review
+/// 2026-12-11, finding 9: the permissions endpoints were an existence
+/// oracle). It only hides existence and grants nothing, so it is asked about
+/// the caller through `explain`; the operations' own x-authz checks (MANAGE)
+/// still decide what is shown.
+pub(super) async fn sees(g: &Guard<'_>, r: &Resolved) -> AppResult<bool> {
+    let Some(relation) = visibility(r.authz).and_then(|p| p.check_relation()) else {
+        return Ok(true);
+    };
+    let question = Question::new(relation, r.authz, r.id);
+    let caller = g.principal().name.clone();
+    let answers = g.explain(&caller, &[question]).await?;
+    Ok(answers.first().copied().unwrap_or(false))
+}
+
+/// The NOT_FOUND a hidden securable answers, as its get* operation would.
+pub(super) fn hidden(kind: SecurableKind, full_name: &str) -> AppError {
+    let missing = match kind {
+        SecurableKind::Catalog => Missing::Catalog,
+        SecurableKind::Schema => Missing::Schema,
+        SecurableKind::Table => Missing::Table,
+        _ => Missing::Metastore,
+    };
+    AppError::not_found(missing, full_name)
 }
 
 fn parse_changes(
@@ -128,7 +175,8 @@ fn ensure_supported(
 
 /// business-spec privileges[EXTERNAL USE SCHEMA].granted_by: only the owner
 /// of the catalog (a user, or a member of the owning group) may grant or
-/// revoke it, even when the caller holds MANAGE.
+/// revoke it, even when the caller holds MANAGE. The owner is compared by
+/// its tuple subject, never by display name (finding 5).
 async fn external_use_granted_by_owner(
     uow: &mut dyn UnitOfWork,
     p: &Principal,
@@ -144,7 +192,11 @@ async fn external_use_granted_by_owner(
     let Some(catalog) = r.catalog.as_ref().filter(|_| touches) else {
         return Ok(());
     };
-    if subjects::is_or_in(uow, &p.name, &catalog.audit.owner).await? {
+    let owner = match &catalog.owner_subject {
+        Some(subject) => subject.clone(),
+        None => subjects::subject(uow, &catalog.audit.owner).await?,
+    };
+    if subjects::holds(uow, &p.name, &owner).await? {
         return Ok(());
     }
     Err(AppError::PermissionDenied(
@@ -152,7 +204,9 @@ async fn external_use_granted_by_owner(
     ))
 }
 
-/// Record grant rows and return the tuple operations they derive.
+/// Record grant rows and return the tuple operations they derive. A new row
+/// stores the subject its tuple is written with; a revoke deletes the tuple
+/// of the subject its row stored.
 async fn apply_changes(
     uow: &mut dyn UnitOfWork,
     p: &Principal,
@@ -163,26 +217,32 @@ async fn apply_changes(
     let on = object(r.authz, r.id);
     let mut ops = Vec::new();
     for c in parsed {
-        let subject = subjects::subject(uow, &c.principal).await?;
-        let tuple = |privilege: &Privilege| {
-            RelationTuple::new(subject.clone(), privilege.grant_relation(), on.clone())
-        };
         for privilege in &c.remove {
-            if uow
+            let Some(stored) = uow
                 .grants()
                 .remove(kind, r.id, &grant(c, privilege))
                 .await?
-            {
-                ops.push(TupleOp::Delete(tuple(privilege)));
-            }
+            else {
+                continue;
+            };
+            let subject = subjects::of_row(uow, &c.principal, stored).await?;
+            let t = RelationTuple::new(subject, privilege.grant_relation(), on.clone());
+            ops.push(TupleOp::Delete(t));
         }
+        if c.add.is_empty() {
+            continue;
+        }
+        let subject = subjects::subject(uow, &c.principal).await?;
         for privilege in &c.add {
-            if uow
-                .grants()
-                .add(kind, r.id, &grant(c, privilege), &p.name)
-                .await?
-            {
-                ops.push(TupleOp::Write(tuple(privilege)));
+            let new = grant(c, privilege);
+            let row = NewGrant {
+                grant: &new,
+                subject: &subject,
+                granted_by: &p.name,
+            };
+            if uow.grants().add(kind, r.id, row).await? {
+                let t = RelationTuple::new(subject.clone(), privilege.grant_relation(), on.clone());
+                ops.push(TupleOp::Write(t));
             }
         }
     }

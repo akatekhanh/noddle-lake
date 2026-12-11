@@ -22,6 +22,7 @@ async fn sql_job(h: &Harness) -> String {
         .submit(&int("alice"), req)
         .await
         .unwrap()
+        .job
         .id
         .to_string()
 }

@@ -1,0 +1,72 @@
+"use client";
+
+import { Plus } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { Button, Card, DataTable, EmptyState, Toolbar, type Column } from "@/components/kit";
+import { formatTimestamp, includesText } from "@/lib/format";
+import type { SchemaInfo } from "@/lib/api/types";
+import { useUrlState } from "@/lib/url-state";
+import { useCatalogHref } from "../use-catalog-href";
+import { useSchemas } from "../queries";
+import { QueryFailure } from "../shared/query-state";
+
+const columns: Column<SchemaInfo>[] = [
+  {
+    id: "name",
+    header: "Name",
+    cell: (row) => <span className="font-medium text-ink">{row.name}</span>,
+    sortValue: (row) => row.name,
+    flags: (row) => (row.browse_only ? ["browse only"] : []),
+  },
+  { id: "owner", header: "Owner", cell: (row) => row.owner, sortValue: (row) => row.owner, hideBelow: "sm" },
+  { id: "comment", header: "Comment", flex: true, cell: (row) => row.comment ?? <span className="text-muted">-</span> },
+  { id: "created", header: "Created", numeric: true, cell: (row) => formatTimestamp(row.created_at), sortValue: (row) => row.created_at, hideBelow: "md" },
+];
+
+type Props = { catalog: string; canCreate: boolean; onCreate: () => void };
+
+export function SchemasList({ catalog, canCreate, onCreate }: Props) {
+  const schemas = useSchemas(catalog);
+  const router = useRouter();
+  const catalogHref = useCatalogHref();
+  const { get, patch } = useUrlState();
+  const filter = get("q") ?? "";
+  const rows = schemas.data?.filter((s) => includesText(s.name, filter));
+
+  if (schemas.isError) {
+    return <QueryFailure error={schemas.error} onRetry={() => void schemas.refetch()} what="catalog's schemas" privilege="USE CATALOG" />;
+  }
+  return (
+    <>
+      <Toolbar search={{ value: filter, onChange: (value) => patch({ q: value, page: null }), placeholder: "Filter schemas" }} />
+      <Card flush>
+        <DataTable
+          aria-label={`Schemas in ${catalog}`}
+          columns={columns}
+          rows={rows}
+          rowKey={(row) => row.name}
+          onRowClick={(row) => router.push(catalogHref(catalog, row.name))}
+          defaultSort={{ id: "name", desc: false }}
+          empty={
+            filter ? (
+              <EmptyState kind="no-matches" description={`No schema name contains "${filter}".`} />
+            ) : (
+              <EmptyState
+                kind="no-data"
+                title="No schemas you can use"
+                description={canCreate ? "Create the first schema of this catalog." : "Schemas appear here once you hold USE SCHEMA on them."}
+                action={
+                  canCreate ? (
+                    <Button icon={Plus} onClick={onCreate}>
+                      Create schema
+                    </Button>
+                  ) : null
+                }
+              />
+            )
+          }
+        />
+      </Card>
+    </>
+  );
+}

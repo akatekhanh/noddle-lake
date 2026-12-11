@@ -10,22 +10,27 @@ points at it and never restates it.
 
 ## Status
 
-Phases 1 and 2 shipped (2026-12-11): Rust metastore (UC subset + Iceberg
-REST + OpenFGA + STS vending, workspaces, bindings, SCIM groups, scheduler and
-agent stream), DuckDB worker, data-plane agent, ClickHouse serve-copy, query
-gateway, end-to-end tests. Phase 3 is `architecture.yaml#rollout.phase_3`.
-Open ADRs keep their `default_if_unresolved`.
+Phases 1-3 shipped (2026-12-11): Rust metastore (UC subset + Iceberg REST +
+OpenFGA + STS vending, workspaces, bindings, SCIM groups, scheduler and agent
+stream), DuckDB worker, data-plane agent, ClickHouse serve-copy, query gateway,
+row filters and masks, operational Postgres, hybrid mode, end-to-end tests.
+The web console (`web/`, Next.js) has separate account and workspace consoles
+(`architecture.yaml#web_app.consoles`). The security review of 2026-12-11 is
+fixed; what remains is risks R-11 and R-12. Open ADRs keep their
+`default_if_unresolved`.
 
-- **Run locally:** `cp .env.example .env`, then
-  `docker compose -f dev/compose.yaml --env-file .env up -d`, then
-  `dev/bootstrap.sh --write` (bucket, STS identities, LAKE_* lines into .env)
-  and `dev/pki.sh` (dev CA for the agent stream; per-process TLS lines).
-  Metastore: `set -a; . ./.env; set +a; cargo run -p lake-metastore`.
+- **Run locally:** `dev/up.sh [--saas|--hybrid] [--no-web] [--restart]` starts
+  everything (compose, bootstrap/pki when missing, one build into `target/b`,
+  metastore, agent-1, gateway, web console on 3470; pids `.local/run/`, logs
+  `.local/logs/`). `dev/smoke.sh` runs a job + mart + gateway query;
+  `dev/status.sh`; `dev/down.sh [--all]`. Manual steps: the quickstart appendix.
 - **Gate before commit:**
   - `uv run --with pytest --with pyyaml --with jsonschema pytest tests/test_spec.py -q`
   - `docker run --rm -v "$PWD/authz:/authz" openfga/cli model test --tests /authz/model.fga.yaml`
   - `cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings`
   - `set -a; . ./.env; set +a; cargo test --workspace` (needs the dev stack)
+  - `cd web && npm run lint && npm run typecheck && npm test && npm run build`;
+    `E2E_BASE_URL=http://localhost:3470 npx playwright test` against `dev/up.sh`
 - **Diagrams:** `assets/diagrams/*.svg`, with editable `.excalidraw` files, are generated from
   the contracts by local tooling in `.local/diagrams/` (`uv run --with
   playwright==1.64.0 --with pyyaml python .local/diagrams/build.py`).
@@ -137,4 +142,4 @@ This repository is **public**.
 All bound to 127.0.0.1 (values in `.env.example`): Postgres 5442, OpenFGA
 8090 (HTTP) / 8091 (gRPC), RustFS 9100 (S3 + STS) / 9101 (console),
 ClickHouse 8123, OLTP Postgres 5443, metastore 8480, agent stream 8490 (gRPC + mTLS), agent catalog proxy 8492 (loopback, hybrid), query
-gateway 8485. The e2e harness starts its own copies on 8481, 8491 and 8486.
+gateway 8485, web console 3470. The e2e harness starts its own copies on 8481, 8491 and 8486.

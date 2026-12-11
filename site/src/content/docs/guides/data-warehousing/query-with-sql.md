@@ -47,6 +47,10 @@ What the gateway accepts:
 
 The statement is parsed, checked, and re-rendered from its syntax tree, so the SQL that runs is the SQL that was checked. Errors: a malformed or non-`SELECT` statement is `INVALID_PARAMETER_VALUE` (400); a bad or expired token is `UNAUTHENTICATED` (401); a mart whose source table you may not `SELECT` is `PERMISSION_DENIED` (403).
 
+## In the console
+
+The **SQL** area of the workspace console runs queries over marts through the query gateway, with the same data token flow as above, and shows the rows in a data table you can copy. Pick a mart in the marts pane to start from a `SELECT` on it. Lake tables are not queried here; use DuckDB or a SQL job. See [SQL in the tour](/get-started/tour-of-the-web-console/#sql).
+
 ## Next steps
 
 - [Serving marts](/guides/data-warehousing/serving-marts/) - create and refresh the marts you query.

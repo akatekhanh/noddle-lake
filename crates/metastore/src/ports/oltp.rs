@@ -6,8 +6,9 @@
 use async_trait::async_trait;
 use uuid::Uuid;
 
+use super::StoredSubject;
 use crate::application::AppResult;
-use crate::domain::{ChangeFeed, DatabaseInstance, InstanceLevel, SyncedTable};
+use crate::domain::{ChangeFeed, DatabaseInstance, InstanceLevel, OltpCleanup, SyncedTable};
 
 #[async_trait]
 pub trait OltpRepository: Send {
@@ -27,20 +28,26 @@ pub trait OltpRepository: Send {
 
     /// The instance's granted ACL rows (CAN_USE, CAN_MANAGE), by principal.
     async fn instance_acl(&mut self, instance: Uuid) -> AppResult<Vec<(String, InstanceLevel)>>;
-    /// True when the row was new.
+    /// True when the row was new; `subject` is its tuple's subject.
     async fn instance_acl_add(
         &mut self,
         instance: Uuid,
         principal: &str,
         level: InstanceLevel,
+        subject: &str,
     ) -> AppResult<bool>;
-    /// True when a row was removed.
+    /// The removed row's subject, or None when there was no such row.
     async fn instance_acl_remove(
         &mut self,
         instance: Uuid,
         principal: &str,
         level: InstanceLevel,
-    ) -> AppResult<bool>;
+    ) -> AppResult<Option<StoredSubject>>;
+
+    /// Record what a cleanup job drops, with the job (migration 0007).
+    async fn insert_cleanup(&mut self, c: &OltpCleanup) -> AppResult<()>;
+    /// The cleanup recorded for `job` in the calling workspace, if any.
+    async fn cleanup(&mut self, job: Uuid) -> AppResult<Option<OltpCleanup>>;
 
     /// Fails with AlreadyExists on a duplicate target in the instance.
     async fn insert_synced(&mut self, t: &SyncedTable) -> AppResult<()>;

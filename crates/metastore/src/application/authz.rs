@@ -78,6 +78,7 @@ pub const OPERATION_CHECKS: &[(&str, &[&str])] = &[
     ("icebergCommitTable", &["check table MODIFY"]),
     ("icebergDropTable", &["check table MANAGE"]),
     ("icebergCommitTransaction", &["check table MODIFY"]),
+    ("listJobs", &["filter job CAN_VIEW"]),
     ("submitJob", &["authenticated"]),
     ("getJob", &["check job CAN_VIEW"]),
     ("cancelJob", &["check job CAN_MANAGE_RUN"]),
@@ -149,6 +150,15 @@ pub const OPERATION_CHECKS: &[(&str, &[&str])] = &[
     ("getChangeFeed", &["check database_instance CAN_USE"]),
     ("deleteChangeFeed", &["check database_instance CAN_MANAGE"]),
     ("refreshChangeFeed", &["check database_instance CAN_MANAGE"]),
+    ("getCurrentPrincipal", &["authenticated"]),
+    ("getEffectivePermissions", &["check any MANAGE"]),
+    ("getSchema", &["check schema USE SCHEMA"]),
+    ("listAccountWorkspaces", &["check account ACCOUNT_ADMIN"]),
+    (
+        "listAccountWorkspaceMembers",
+        &["check account ACCOUNT_ADMIN"],
+    ),
+    ("getDataPlanes", &["check account ACCOUNT_ADMIN"]),
 ];
 
 /// The gate every guarded call passes first (AC-WS-01).
@@ -255,6 +265,24 @@ impl Freshness {
         {
             Some(t) if self.clock.now() - t < self.window => Consistency::HigherConsistency,
             _ => Consistency::MinimizeLatency,
+        }
+    }
+}
+
+/// One explain question: does the subject hold `relation` on `kind:id`?
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Question {
+    pub relation: String,
+    pub kind: AuthzKind,
+    pub id: Uuid,
+}
+
+impl Question {
+    pub fn new(relation: impl Into<String>, kind: AuthzKind, id: Uuid) -> Self {
+        Question {
+            relation: relation.into(),
+            kind,
+            id,
         }
     }
 }
@@ -410,6 +438,26 @@ impl<'a> Guard<'a> {
         let tuples: Vec<RelationTuple> = ids.iter().map(|id| self.tuple(&s, kind, *id)).collect();
         self.authorizer
             .batch_check(&tuples, &self.context, self.freshness.consistency())
+            .await
+    }
+
+    /// Ask what `subject` holds, to describe access, never to decide this
+    /// request (Authorizer::explain). The subject is placed in the calling
+    /// workspace, as if it called from there, so bindings apply to it.
+    pub async fn explain(&self, subject: &str, questions: &[Question]) -> AppResult<Vec<bool>> {
+        if questions.is_empty() {
+            return Ok(vec![]);
+        }
+        let context = [RelationTuple::caller(
+            subject,
+            self.principal.tenant.workspace_id,
+        )];
+        let tuples: Vec<RelationTuple> = questions
+            .iter()
+            .map(|q| RelationTuple::new(user(subject), q.relation.clone(), object(q.kind, q.id)))
+            .collect();
+        self.authorizer
+            .explain(&tuples, &context, self.freshness.consistency())
             .await
     }
 

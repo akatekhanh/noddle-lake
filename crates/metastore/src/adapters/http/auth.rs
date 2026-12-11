@@ -23,7 +23,7 @@ use axum::response::Response;
 use super::AppState;
 use super::error::{internal_response, unauthenticated};
 use crate::application::AppError;
-use crate::domain::{Name, Principal, Tenant};
+use crate::domain::{Name, Principal, PrincipalName, Tenant};
 
 /// A bearer token, parsed but not yet resolved.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,7 +59,7 @@ pub fn parse_token(header: Option<&str>) -> Result<Token, &'static str> {
         Some((n, w)) => (n, Some(w)),
         None => (rest, None),
     };
-    let name = Name::parse(name).map_err(|_| "invalid principal name in token")?;
+    let name = PrincipalName::parse(name).map_err(|_| "invalid principal name in token")?;
     let workspace = workspace
         .map(|w| Name::parse(w).map(|w| w.to_string()))
         .transpose()
@@ -222,5 +222,7 @@ mod tests {
         assert!(parse_token(None).is_err());
         assert!(parse_token(Some("Bearer dev:")).is_err());
         assert!(parse_token(Some("Bearer dev:alice@")).is_err());
+        assert!(parse_token(Some("Bearer dev:*")).is_err());
+        assert!(parse_token(Some("Bearer dev:a#member")).is_err());
     }
 }

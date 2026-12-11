@@ -32,10 +32,30 @@ pub trait Authorizer: Send + Sync {
         context: &[RelationTuple],
         consistency: Consistency,
     ) -> AppResult<Vec<bool>>;
+    /// Like batch_check, but asked to describe what a subject holds
+    /// (getCurrentPrincipal, getEffectivePermissions), never to decide
+    /// whether a request proceeds. Kept apart from checks so the P-AUTHZ-02
+    /// recording tests see only the declared checks.
+    async fn explain(
+        &self,
+        tuples: &[RelationTuple],
+        context: &[RelationTuple],
+        consistency: Consistency,
+    ) -> AppResult<Vec<bool>> {
+        self.batch_check(tuples, context, consistency).await
+    }
     /// Whether the model defines `relation` on `object_type` (grants of a
     /// privilege the model does not carry yet are refused).
     fn has_relation(&self, object_type: &str, relation: &str) -> bool;
 }
+
+/// The authorization store refused a write as invalid (OpenFGA
+/// `validation_error`): retrying cannot succeed. A TupleWriter returns it
+/// inside its error so the relay can dead-letter the batch; any other error
+/// (transport, outage) is retried.
+#[derive(Debug, thiserror::Error)]
+#[error("the authorization store refused the tuples: {0}")]
+pub struct TuplesRejected(pub String);
 
 /// Applies tuple operations to the authorization store. Must be idempotent.
 #[async_trait]

@@ -7,6 +7,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use super::DomainError;
+use super::names::PrincipalName;
 use super::privilege::PermissionsChange;
 
 /// workspace_objects.database_instance ladder; each level includes the ones before it.
@@ -68,9 +69,7 @@ impl PermissionsChange<InstanceLevel> {
         add: &[String],
         remove: &[String],
     ) -> Result<Self, DomainError> {
-        if principal.trim().is_empty() {
-            return Err(DomainError::Invalid("principal must not be empty".into()));
-        }
+        let principal = PrincipalName::parse(principal)?.into_string();
         let parse = |v: &[String]| -> Result<Vec<InstanceLevel>, DomainError> {
             v.iter()
                 .map(|s| {
@@ -81,7 +80,7 @@ impl PermissionsChange<InstanceLevel> {
                 .collect()
         };
         Ok(PermissionsChange {
-            principal: principal.to_string(),
+            principal,
             add: parse(add)?,
             remove: parse(remove)?,
         })
@@ -161,7 +160,65 @@ impl DatabaseInstance {
     /// Derived from the id, not the name, because one server holds the
     /// instances of every workspace and names are unique per workspace only.
     pub fn database(&self) -> String {
-        format!("db_{}", self.id.simple())
+        database_of(self.id)
+    }
+}
+
+/// `db_<instance id without dashes>` (DatabaseInstance::database).
+pub fn database_of(instance: Uuid) -> String {
+    format!("db_{}", instance.simple())
+}
+
+/// `noddle_feed_<feed id without dashes>`: the logical replication slot and
+/// the publication of a change feed.
+pub fn slot_of(feed: Uuid) -> String {
+    format!("noddle_feed_{}", feed.simple())
+}
+
+/// What a cleanup job drops, recorded by the service that deleted the record
+/// in the same unit of work as the job (migration 0007). The scheduler builds
+/// a drop's agent spec from this, never from the job payload.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OltpCleanup {
+    pub job_id: Uuid,
+    pub workspace_id: Uuid,
+    pub target: CleanupTarget,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CleanupTarget {
+    /// Drop the synced table's Postgres table (`schema.table`).
+    SyncedTable {
+        synced_table_id: Uuid,
+        instance_id: Uuid,
+        target_table: String,
+    },
+    /// Drop the feed's slot and publication on its source table.
+    ChangeFeed {
+        change_feed_id: Uuid,
+        instance_id: Uuid,
+        source_table: String,
+    },
+    /// Drop the instance's database.
+    Instance { instance_id: Uuid },
+}
+
+impl CleanupTarget {
+    pub fn instance_id(&self) -> Uuid {
+        match self {
+            CleanupTarget::SyncedTable { instance_id, .. }
+            | CleanupTarget::ChangeFeed { instance_id, .. }
+            | CleanupTarget::Instance { instance_id } => *instance_id,
+        }
+    }
+
+    /// The job kind that runs this cleanup.
+    pub fn kind(&self) -> super::JobKind {
+        match self {
+            CleanupTarget::SyncedTable { .. } => super::JobKind::SyncTable,
+            CleanupTarget::ChangeFeed { .. } => super::JobKind::ChangeFeed,
+            CleanupTarget::Instance { .. } => super::JobKind::OltpProvision,
+        }
     }
 }
 
@@ -237,7 +294,7 @@ pub struct ChangeFeed {
 impl ChangeFeed {
     /// The logical replication slot and publication of the feed.
     pub fn slot_name(&self) -> String {
-        format!("noddle_feed_{}", self.id.simple())
+        slot_of(self.id)
     }
 }
 

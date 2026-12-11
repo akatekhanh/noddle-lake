@@ -10,7 +10,7 @@
 .local/
 
 # Rust
-target/
+/target
 
 # Web
 node_modules/
@@ -45,3 +45,6 @@ web/test-results/
 web/playwright-report/
 web/src/lib/api/schema.d.ts
 web/next-env.d.ts
+
+# Web console: files generated from contracts/ by web/scripts/generate-contract-data.mjs
+web/src/generated/

@@ -111,6 +111,13 @@ fn privilege_matrix_matches_the_business_spec() {
             .map(|r| r.name().to_string())
             .collect();
         assert_eq!(requires, ours_requires, "{name}.requires");
+        let excludes: BTreeSet<String> = strings(&p["excludes"]).into_iter().collect();
+        let ours_excludes: BTreeSet<String> = ours
+            .excludes()
+            .iter()
+            .map(|r| r.name().to_string())
+            .collect();
+        assert_eq!(excludes, ours_excludes, "{name}.excludes");
     }
     let types: BTreeSet<String> = spec["securables"]
         .as_sequence()
@@ -190,6 +197,33 @@ fn job_kinds_match_the_api() {
         .map(|k| k.as_str().to_string())
         .collect();
     assert_eq!(kinds, ours);
+}
+
+/// listJobs' state filter is the job state machine; Job.caller_level is the
+/// job ACL ladder (plus null).
+#[test]
+fn job_listing_enums_match_the_domain() {
+    let api = contract("openapi.yaml");
+    let states: Vec<String> = JobStatus::ALL
+        .iter()
+        .map(|s| s.as_str().to_string())
+        .collect();
+    let list = &api["paths"]["/1.0/lake/jobs"]["get"];
+    let param = list["parameters"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "state")
+        .unwrap();
+    assert_eq!(strings(&param["schema"]["enum"]), states, "state filter");
+    let level = &api["components"]["schemas"]["Job"]["properties"]["caller_level"];
+    let levels: Vec<String> = AclLevel::ALL.iter().map(|l| l.name().to_string()).collect();
+    assert_eq!(strings(&level["enum"]), levels, "caller_level");
+    let payload = &api["components"]["schemas"]["JobPayload"]["properties"];
+    assert!(
+        payload.as_mapping().is_some_and(|m| !m.is_empty()),
+        "JobPayload names its fields"
+    );
 }
 
 /// P-AGENT-01: the control plane never dials an agent. The metastore builds

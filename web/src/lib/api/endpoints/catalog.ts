@@ -1,0 +1,82 @@
+import { fetchAllPages, http, unwrap } from "../client";
+import type {
+  CatalogInfo,
+  CreateCatalog,
+  CreateSchema,
+  SchemaInfo,
+  TableInfo,
+  UpdateCatalog,
+  UpdateWorkspaceBindings,
+  WorkspaceBindings,
+} from "../types";
+
+// Unity Catalog surface: catalogs, schemas, tables, bindings.
+
+export function listCatalogs(): Promise<CatalogInfo[]> {
+  return fetchAllPages(async (page_token) => {
+    const data = unwrap(await http().GET("/2.1/unity-catalog/catalogs", { params: { query: { page_token } } }));
+    return { items: data.catalogs, next: data.next_page_token };
+  });
+}
+
+export async function getCatalog(name: string): Promise<CatalogInfo> {
+  return unwrap(await http().GET("/2.1/unity-catalog/catalogs/{name}", { params: { path: { name } } }));
+}
+
+export async function createCatalog(body: CreateCatalog): Promise<CatalogInfo> {
+  return unwrap(await http().POST("/2.1/unity-catalog/catalogs", { body }));
+}
+
+export async function updateCatalog(name: string, body: UpdateCatalog): Promise<CatalogInfo> {
+  return unwrap(await http().PATCH("/2.1/unity-catalog/catalogs/{name}", { params: { path: { name } }, body }));
+}
+
+export async function getBindings(catalog: string): Promise<WorkspaceBindings> {
+  return unwrap(
+    await http().GET("/2.1/unity-catalog/bindings/{securable_type}/{securable_name}", {
+      params: { path: { securable_type: "catalog", securable_name: catalog } },
+    }),
+  );
+}
+
+export async function updateBindings(catalog: string, body: UpdateWorkspaceBindings): Promise<WorkspaceBindings> {
+  return unwrap(
+    await http().PATCH("/2.1/unity-catalog/bindings/{securable_type}/{securable_name}", {
+      params: { path: { securable_type: "catalog", securable_name: catalog } },
+      body,
+    }),
+  );
+}
+
+export function listSchemas(catalog: string): Promise<SchemaInfo[]> {
+  return fetchAllPages(async (page_token) => {
+    const data = unwrap(
+      await http().GET("/2.1/unity-catalog/schemas", { params: { query: { catalog_name: catalog, page_token } } }),
+    );
+    return { items: data.schemas, next: data.next_page_token };
+  });
+}
+
+export async function createSchema(body: CreateSchema): Promise<SchemaInfo> {
+  return unwrap(await http().POST("/2.1/unity-catalog/schemas", { body }));
+}
+
+export function listTables(catalog: string, schema: string): Promise<TableInfo[]> {
+  return fetchAllPages(async (page_token) => {
+    const data = unwrap(
+      await http().GET("/2.1/unity-catalog/tables", {
+        params: { query: { catalog_name: catalog, schema_name: schema, page_token } },
+      }),
+    );
+    return { items: data.tables, next: data.next_page_token };
+  });
+}
+
+export async function getTable(fullName: string): Promise<TableInfo> {
+  return unwrap(await http().GET("/2.1/unity-catalog/tables/{full_name}", { params: { path: { full_name: fullName } } }));
+}
+
+/** One schema by catalog.schema, visible exactly when listSchemas would list it. */
+export async function getSchema(fullName: string): Promise<SchemaInfo> {
+  return unwrap(await http().GET("/2.1/unity-catalog/schemas/{full_name}", { params: { path: { full_name: fullName } } }));
+}

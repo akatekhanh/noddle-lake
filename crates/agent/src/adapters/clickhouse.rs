@@ -12,11 +12,27 @@ use crate::ports::{MartLoad, ServingError, ServingStore};
 const STAGING_DATABASE: &str = "lake_staging";
 /// Deny rows when no row policy matches (only in versions that have it).
 const ROW_POLICY_SETTING: &str = "throw_on_unmatched_row_policies";
+/// The settings profile of every workspace reader user.
+const READER_PROFILE: &str = "lake_serving_reader";
+/// Read-only, and the optimisations that would run a caller's predicate
+/// below a policy rewrite's row filter (on rows it hides, leaking them
+/// through an error or a delay) pinned off with CONST constraints, so a
+/// reader can never turn them back on (R-04). The query gateway sends the
+/// same values with every query (its BARRIER_SETTINGS).
+const READER_SETTINGS: &str = "readonly = 2, \
+    enable_optimize_predicate_expression = 0 CONST, \
+    query_plan_filter_push_down = 0 CONST, \
+    optimize_move_to_prewhere = 0 CONST, \
+    short_circuit_function_evaluation = 'force_enable' CONST";
+/// Names of workspace reader users (`ws_<uuid simple>_ro`).
+const READER_NAME_PATTERN: &str = "^ws_[0-9a-f]{32}_ro$";
 
 pub struct ClickHouse {
     http: reqwest::Client,
     config: ClickHouseConfig,
     passwords: ReaderPasswords,
+    /// Set once the profile is current and every existing reader uses it.
+    readers_migrated: tokio::sync::OnceCell<()>,
 }
 
 /// A backtick-quoted identifier.
@@ -39,6 +55,7 @@ impl ClickHouse {
             http,
             config,
             passwords,
+            readers_migrated: tokio::sync::OnceCell::new(),
         }
     }
 
@@ -74,28 +91,61 @@ impl ClickHouse {
         Ok(self.exec(&sql, None).await?.trim() == "1")
     }
 
+    /// Creates or updates the reader profile, then puts every reader user
+    /// that already exists on it (users created before the profile existed
+    /// carried their settings inline). Idempotent; runs once per process.
+    async fn migrate_readers(&self) -> Result<(), ServingError> {
+        let mut settings = READER_SETTINGS.to_string();
+        if self.has_setting(ROW_POLICY_SETTING).await? {
+            settings.push_str(&format!(", {ROW_POLICY_SETTING} = 1 CONST"));
+        }
+        let profile = ident(READER_PROFILE);
+        self.exec(
+            &format!("CREATE SETTINGS PROFILE IF NOT EXISTS {profile} SETTINGS {settings}"),
+            None,
+        )
+        .await?;
+        // ALTER keeps the profile's id, so users that name it stay on it.
+        self.exec(
+            &format!("ALTER SETTINGS PROFILE {profile} SETTINGS {settings}"),
+            None,
+        )
+        .await?;
+        let list = format!(
+            "SELECT name FROM system.users WHERE match(name, {}) ORDER BY name",
+            literal(READER_NAME_PATTERN)
+        );
+        for user in self.exec(&list, None).await?.lines() {
+            let alter = format!("ALTER USER {} {}", ident(user.trim()), profile_clause());
+            self.exec(&alter, None).await?;
+        }
+        tracing::info!(
+            profile = READER_PROFILE,
+            "workspace reader users are on the barrier profile"
+        );
+        Ok(())
+    }
+
     async fn ensure_reader(&self, workspace: &WorkspaceDatabase) -> Result<(), ServingError> {
+        self.readers_migrated
+            .get_or_try_init(|| self.migrate_readers())
+            .await?;
         let password = self
             .passwords
             .get_or_create(&workspace.reader)
             .map_err(|e| ServingError(format!("reader password store: {e}")))?;
-        let mut settings = "readonly = 2".to_string();
-        if self.has_setting(ROW_POLICY_SETTING).await? {
-            settings.push_str(&format!(", {ROW_POLICY_SETTING} = 1 CONST"));
-        }
         let user = ident(&workspace.reader);
         let auth = format!("IDENTIFIED WITH sha256_password BY {}", literal(&password));
+        let profile = profile_clause();
         self.exec(
-            &format!("CREATE USER IF NOT EXISTS {user} {auth} SETTINGS {settings}"),
+            &format!("CREATE USER IF NOT EXISTS {user} {auth} {profile}"),
             None,
         )
         .await?;
-        // The stored password is authoritative, also for a user created earlier.
-        self.exec(
-            &format!("ALTER USER {user} {auth} SETTINGS {settings}"),
-            None,
-        )
-        .await?;
+        // The stored password is authoritative, also for a user created
+        // earlier; the profile replaces any settings it carried inline.
+        self.exec(&format!("ALTER USER {user} {auth} {profile}"), None)
+            .await?;
         let grant = format!("GRANT SELECT ON {}.* TO {user}", ident(&workspace.database));
         self.exec(&grant, None).await?;
         Ok(())
@@ -144,6 +194,11 @@ impl ClickHouse {
     }
 }
 
+/// A reader user's whole settings list: the barrier profile only.
+fn profile_clause() -> String {
+    format!("SETTINGS PROFILE {}", literal(READER_PROFILE))
+}
+
 fn column_list(columns: &[ServingColumn]) -> String {
     let mut parts = Vec::with_capacity(columns.len());
     for column in columns {
@@ -189,6 +244,20 @@ impl ServingStore for ClickHouse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reader_profile_pins_every_barrier_setting_as_const() {
+        for name in [
+            "enable_optimize_predicate_expression = 0 CONST",
+            "query_plan_filter_push_down = 0 CONST",
+            "optimize_move_to_prewhere = 0 CONST",
+            "short_circuit_function_evaluation = 'force_enable' CONST",
+            "readonly = 2",
+        ] {
+            assert!(READER_SETTINGS.contains(name), "{name}");
+        }
+        assert_eq!(profile_clause(), "SETTINGS PROFILE 'lake_serving_reader'");
+    }
 
     #[test]
     fn quotes_identifiers_and_literals() {

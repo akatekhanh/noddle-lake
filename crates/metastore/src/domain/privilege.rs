@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{DomainError, SecurableKind};
+use super::{DomainError, PrincipalName, SecurableKind};
 use SecurableKind as K;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -168,6 +168,28 @@ impl Privilege {
         }
     }
 
+    /// business-spec privileges[ALL PRIVILEGES].excludes: what one ALL
+    /// PRIVILEGES grant never expands to.
+    pub fn excludes(self) -> &'static [Privilege] {
+        match self {
+            Privilege::AllPrivileges => &[
+                Privilege::Manage,
+                Privilege::ExternalUseSchema,
+                Privilege::ExternalUseLocation,
+            ],
+            _ => &[],
+        }
+    }
+
+    /// Never implied by ownership or ALL PRIVILEGES: only an explicit grant
+    /// confers it (business-spec EXTERNAL USE SCHEMA / LOCATION notes).
+    pub fn explicit_only(self) -> bool {
+        matches!(
+            self,
+            Privilege::ExternalUseSchema | Privilege::ExternalUseLocation
+        )
+    }
+
     pub fn validate_on(self, kind: SecurableKind) -> Result<(), DomainError> {
         if self.applies_to().contains(&kind) {
             Ok(())
@@ -275,9 +297,7 @@ impl PermissionsChange<Privilege> {
         remove: &[String],
         on: SecurableKind,
     ) -> Result<Self, DomainError> {
-        if principal.trim().is_empty() {
-            return Err(DomainError::Invalid("principal must not be empty".into()));
-        }
+        let principal = PrincipalName::parse(principal)?.into_string();
         let parse = |v: &[String]| -> Result<Vec<Privilege>, DomainError> {
             v.iter()
                 .map(|s| {
@@ -288,7 +308,7 @@ impl PermissionsChange<Privilege> {
                 .collect()
         };
         Ok(PermissionsChange {
-            principal: principal.to_string(),
+            principal,
             add: parse(add)?,
             remove: parse(remove)?,
         })
@@ -301,9 +321,7 @@ impl PermissionsChange<AclLevel> {
         add: &[String],
         remove: &[String],
     ) -> Result<Self, DomainError> {
-        if principal.trim().is_empty() {
-            return Err(DomainError::Invalid("principal must not be empty".into()));
-        }
+        let principal = PrincipalName::parse(principal)?.into_string();
         let parse = |v: &[String]| -> Result<Vec<AclLevel>, DomainError> {
             v.iter()
                 .map(|s| {
@@ -314,7 +332,7 @@ impl PermissionsChange<AclLevel> {
                 .collect()
         };
         Ok(PermissionsChange {
-            principal: principal.to_string(),
+            principal,
             add: parse(add)?,
             remove: parse(remove)?,
         })
@@ -393,5 +411,21 @@ mod tests {
                 .unwrap_err();
         assert!(matches!(err, DomainError::PrivilegeNotApplicable { .. }));
         assert!(PermissionsChange::parse_acl("bob", &["IS_OWNER".into()], &[]).is_err());
+    }
+
+    #[test]
+    fn principals_that_cannot_be_tuple_ids_are_refused() {
+        for bad in ["a b", "*", "user:x", "g#member", ""] {
+            let grant =
+                PermissionsChange::parse(bad, &["SELECT".into()], &[], SecurableKind::Table);
+            assert!(
+                matches!(grant, Err(DomainError::InvalidName(..))),
+                "{bad:?}"
+            );
+            assert!(PermissionsChange::parse_acl(bad, &["CAN_VIEW".into()], &[]).is_err());
+        }
+        assert!(
+            PermissionsChange::parse_acl("alice@example.com", &["CAN_VIEW".into()], &[]).is_ok()
+        );
     }
 }

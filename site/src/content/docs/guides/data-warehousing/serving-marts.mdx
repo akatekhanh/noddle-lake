@@ -51,6 +51,10 @@ The copy never leaves the data plane: the agent's worker reads the lake with ven
 - Refreshable materialized views for small marts and ad-hoc `DataLakeCatalog` reads (ADR-007).
 - Registration of marts as foreign catalogs in the metastore (ADR-004).
 
+## In the console
+
+The marts pane of the **SQL** area lists the marts whose source table you may `SELECT`. From it you query a mart, refresh it to the source table's current snapshot, or create one with **Create mart** (a lake table and a name); the copy runs as a job that shows up in **Jobs**. See [SQL in the tour](/get-started/tour-of-the-web-console/#sql).
+
 ## Next steps
 
 - [Dashboards and the query gateway](/guides/data-warehousing/dashboards-and-the-query-gateway/) - query a mart from a client.

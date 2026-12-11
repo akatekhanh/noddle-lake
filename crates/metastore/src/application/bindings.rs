@@ -11,8 +11,8 @@ use uuid::Uuid;
 use super::{AppError, AppResult, Core, Missing, resolve, subjects};
 use crate::domain::tuple::object;
 use crate::domain::{
-    AuthzKind, BindingType, Catalog, CatalogBinding, IsolationMode, Name, Principal, RelationTuple,
-    TupleOp,
+    AuthzKind, BindingType, Catalog, CatalogBinding, IsolationMode, Principal, PrincipalName,
+    RelationTuple, TupleOp,
 };
 use crate::ports::UnitOfWork;
 
@@ -219,19 +219,25 @@ async fn unbind(
 }
 
 /// ownership_rules: the owner tuple moves in the same commit as the row.
+/// The old tuple is the one stored with the catalog (its subject), so a
+/// group created since under the old owner's name cannot keep it alive.
 async fn transfer_owner(
     uow: &mut dyn UnitOfWork,
     c: &mut Catalog,
     owner: &str,
 ) -> AppResult<Vec<TupleOp>> {
-    let owner = Name::parse(owner)?.to_string();
+    let owner = PrincipalName::parse(owner)?.into_string();
     if owner == c.audit.owner {
         return Ok(vec![]);
     }
     let on = object(AuthzKind::Catalog, c.id);
-    let old = subjects::subject(uow, &c.audit.owner).await?;
+    let old = match c.owner_subject.take() {
+        Some(subject) => subject,
+        None => subjects::subject(uow, &c.audit.owner).await?,
+    };
     let new = subjects::subject(uow, &owner).await?;
     c.audit.owner = owner;
+    c.owner_subject = Some(new.clone());
     Ok(vec![
         TupleOp::Delete(RelationTuple::new(old, "owner", on.clone())),
         TupleOp::Write(RelationTuple::new(new, "owner", on)),

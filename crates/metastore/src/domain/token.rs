@@ -11,10 +11,24 @@ use super::DomainError;
 /// Longest life of a data token (architecture data_paths.dashboard_query).
 pub const DATA_TOKEN_MAX_SECS: i64 = 15 * 60;
 
+/// `typ` of a job token (security review 2026-12-11, finding 11).
+pub const JOB_TOKEN_TYPE: &str = "job";
+/// `aud` of a job token: only the metastore accepts it.
+pub const JOB_TOKEN_AUDIENCE: &str = "lake-metastore";
+/// `typ` of a data token.
+pub const DATA_TOKEN_TYPE: &str = "data";
+/// `aud` of a data token: the query gateway (the metastore reads it only in
+/// resolvePolicies, on the gateway's behalf).
+pub const DATA_TOKEN_AUDIENCE: &str = "lake-query-gateway";
+
 /// `job:<token>` claims. Unknown claims (such as group lists) are ignored:
 /// membership is read from the directory (P-AUTHZ-03).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JobTokenClaims {
+    /// Token type, always `job`.
+    pub typ: String,
+    /// Audience, always `lake-metastore`.
+    pub aud: String,
     /// Run-as principal name.
     pub sub: String,
     /// Account id.
@@ -27,15 +41,57 @@ pub struct JobTokenClaims {
     pub exp: i64,
 }
 
-/// Data token claims, the exact shape the query gateway verifies.
+impl JobTokenClaims {
+    /// Claims of a job token for `job` in `tenant`, acting as `sub`.
+    pub fn new(sub: &str, tenant: super::Tenant, job: Uuid, exp: i64) -> Self {
+        JobTokenClaims {
+            typ: JOB_TOKEN_TYPE.to_string(),
+            aud: JOB_TOKEN_AUDIENCE.to_string(),
+            sub: sub.to_string(),
+            acc: tenant.account_id,
+            ws: tenant.workspace_id,
+            job,
+            exp,
+        }
+    }
+
+    /// Whether the token was minted as a job token for the metastore.
+    pub fn is_job_token(&self) -> bool {
+        self.typ == JOB_TOKEN_TYPE && self.aud == JOB_TOKEN_AUDIENCE
+    }
+}
+
+/// Data token claims, the shape the query gateway verifies (it reads sub,
+/// ws and exp, and ignores the rest until it checks typ and aud as well).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DataTokenClaims {
+    /// Token type, always `data`.
+    pub typ: String,
+    /// Audience, always `lake-query-gateway`.
+    pub aud: String,
     /// Principal id (`user:<sub>` in the authorization model).
     pub sub: Uuid,
     /// Workspace id.
     pub ws: Uuid,
     /// Expiry, unix seconds.
     pub exp: i64,
+}
+
+impl DataTokenClaims {
+    pub fn new(sub: Uuid, ws: Uuid, exp: i64) -> Self {
+        DataTokenClaims {
+            typ: DATA_TOKEN_TYPE.to_string(),
+            aud: DATA_TOKEN_AUDIENCE.to_string(),
+            sub,
+            ws,
+            exp,
+        }
+    }
+
+    /// Whether the token was minted as a data token for the query gateway.
+    pub fn is_data_token(&self) -> bool {
+        self.typ == DATA_TOKEN_TYPE && self.aud == DATA_TOKEN_AUDIENCE
+    }
 }
 
 /// Expiry of a data token asked to live `ttl_secs` (default and cap: 15 minutes).
@@ -55,6 +111,17 @@ pub fn data_token_expiry(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claims_carry_their_type_and_audience() {
+        let job = JobTokenClaims::new("alice", crate::domain::Tenant::dev(), Uuid::nil(), 1);
+        assert!(job.is_job_token());
+        let data = DataTokenClaims::new(Uuid::nil(), Uuid::nil(), 1);
+        assert!(data.is_data_token());
+        let mut swapped = data.clone();
+        swapped.typ = JOB_TOKEN_TYPE.into();
+        assert!(!swapped.is_data_token());
+    }
 
     #[test]
     fn data_tokens_live_at_most_fifteen_minutes() {

@@ -7,6 +7,7 @@
 //! (tests/contract_guards.rs guards it).
 
 pub mod agent_relay;
+mod registry;
 mod session;
 
 use std::net::SocketAddr;
@@ -21,6 +22,7 @@ use tonic::{Request, Response, Status, Streaming};
 
 use crate::application::scheduler::SchedulerService;
 pub use agent_relay::AgentRelay;
+pub use registry::AgentRegistry;
 
 /// Generated server half of agent.proto.
 #[allow(
@@ -63,6 +65,7 @@ struct AgentService {
     tick: Duration,
     /// Hybrid only: Iceberg metadata relayed over agent streams.
     relay: Option<Arc<AgentRelay>>,
+    registry: Arc<AgentRegistry>,
 }
 
 /// The agent's identity: CN of the verified client certificate.
@@ -97,7 +100,8 @@ impl AgentControl for AgentService {
         let inbound = request.into_inner();
         let (out, rx) = mpsc::channel(64);
         let session = session::Session::new(agent, self.scheduler.clone(), out, self.tick)
-            .with_relay(self.relay.clone());
+            .with_relay(self.relay.clone())
+            .with_registry(self.registry.clone());
         tokio::spawn(session.run(inbound));
         Ok(Response::new(ReceiverStream::new(rx)))
     }
@@ -108,6 +112,8 @@ impl AgentControl for AgentService {
 pub struct StreamServices {
     pub scheduler: SchedulerService,
     pub relay: Option<Arc<AgentRelay>>,
+    /// Open streams, for getDataPlanes.
+    pub registry: Arc<AgentRegistry>,
 }
 
 /// Bind the listener now (so a bad address fails at startup) and serve in
@@ -133,6 +139,7 @@ pub async fn spawn(
             scheduler: services.scheduler,
             tick,
             relay: services.relay,
+            registry: services.registry,
         }));
     tokio::spawn(async move {
         if let Err(e) = server

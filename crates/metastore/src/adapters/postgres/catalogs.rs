@@ -23,6 +23,7 @@ struct CatalogRow {
     storage_root: String,
     isolation_mode: String,
     owner: String,
+    owner_subject: Option<String>,
     created_at: DateTime<Utc>,
     created_by: String,
     updated_at: Option<DateTime<Utc>>,
@@ -41,6 +42,7 @@ impl From<CatalogRow> for Catalog {
             // The column's CHECK admits only the two spellings.
             isolation_mode: IsolationMode::parse(&r.isolation_mode)
                 .unwrap_or(IsolationMode::Isolated),
+            owner_subject: r.owner_subject,
             audit: Audit {
                 owner: r.owner,
                 created_at: r.created_at,
@@ -87,7 +89,7 @@ impl From<SchemaRow> for Schema {
     }
 }
 
-const CATALOG_COLS: &str = "id, metastore_id, name, comment, properties, storage_root, isolation_mode, owner, created_at, created_by, updated_at, updated_by";
+const CATALOG_COLS: &str = "id, metastore_id, name, comment, properties, storage_root, isolation_mode, owner, owner_subject, created_at, created_by, updated_at, updated_by";
 const SCHEMA_SELECT: &str = "SELECT s.id, s.catalog_id, c.name AS catalog_name, s.name, s.comment, s.properties, s.owner, \
      s.created_at, s.created_by, s.updated_at, s.updated_by FROM schemas s JOIN catalogs c ON c.id = s.catalog_id";
 
@@ -157,8 +159,8 @@ impl CatalogRepository for PgUnitOfWork {
 
     async fn insert_catalog(&mut self, c: &Catalog) -> AppResult<()> {
         sqlx::query(
-            "INSERT INTO catalogs (id, account_id, metastore_id, name, comment, properties, storage_root, owner, created_at, created_by, isolation_mode) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+            "INSERT INTO catalogs (id, account_id, metastore_id, name, comment, properties, storage_root, owner, created_at, created_by, isolation_mode, owner_subject) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
         )
         .bind(c.id)
         .bind(self.tenant.account_id)
@@ -171,6 +173,7 @@ impl CatalogRepository for PgUnitOfWork {
         .bind(c.audit.created_at)
         .bind(&c.audit.created_by)
         .bind(c.isolation_mode.as_str())
+        .bind(&c.owner_subject)
         .execute(&mut *self.tx)
         .await
         .map_err(db_err)?;
@@ -231,7 +234,7 @@ impl CatalogRepository for PgUnitOfWork {
     async fn update_catalog(&mut self, c: &Catalog) -> AppResult<()> {
         sqlx::query(
             "UPDATE catalogs SET comment = $2, properties = $3, owner = $4, isolation_mode = $5, \
-             updated_at = $6, updated_by = $7 WHERE id = $1",
+             updated_at = $6, updated_by = $7, owner_subject = $8 WHERE id = $1",
         )
         .bind(c.id)
         .bind(&c.comment)
@@ -240,6 +243,7 @@ impl CatalogRepository for PgUnitOfWork {
         .bind(c.isolation_mode.as_str())
         .bind(c.audit.updated_at)
         .bind(&c.audit.updated_by)
+        .bind(&c.owner_subject)
         .execute(&mut *self.tx)
         .await
         .map_err(db_err)?;

@@ -7,8 +7,8 @@ use super::paging::PageCursor;
 use super::{AppError, AppResult, Core, Missing, resolve};
 use crate::domain::securable::Audit;
 use crate::domain::{
-    AuthzKind, Catalog, IsolationMode, Metastore, Name, Principal, RelationTuple, Schema, Table,
-    TableFullName, TupleOp,
+    AuthzKind, Catalog, IsolationMode, Metastore, Name, Principal, RelationTuple, Schema,
+    SchemaFullName, Table, TableFullName, TupleOp,
 };
 
 pub const MAX_CATALOGS: usize = 1000;
@@ -116,6 +116,8 @@ impl CatalogService {
             properties: req.properties,
             storage_root: self.core.layout.catalog_root(id),
             isolation_mode: IsolationMode::Open,
+            // RelationTuple::owner below writes the creator as a user.
+            owner_subject: Some(crate::domain::tuple::user(&p.name)),
             audit: Audit::new(&p.name, self.core.deps.clock.now()),
         };
         uow.catalogs().insert_catalog(&catalog).await?;
@@ -186,6 +188,18 @@ impl CatalogService {
             cur.absorb(batch, ok, n, |s| s.name.clone());
         }
         Ok(cur.finish())
+    }
+
+    /// One schema; visible exactly when listSchemas would list it (USE
+    /// SCHEMA, which requires USE CATALOG on the catalog).
+    pub async fn get_schema(&self, p: &Principal, full_name: &str) -> AppResult<Schema> {
+        let g = self.core.guard("getSchema", p).await?;
+        let n = SchemaFullName::parse(full_name)?;
+        let mut uow = self.core.begin(p.tenant).await?;
+        let (_, s) = resolve::schema(uow.as_mut(), n.catalog.as_str(), n.schema.as_str()).await?;
+        g.check("check schema USE SCHEMA", AuthzKind::Schema, s.id)
+            .await?;
+        Ok(s)
     }
 
     pub async fn create_schema(&self, p: &Principal, req: CreateSchema) -> AppResult<Schema> {

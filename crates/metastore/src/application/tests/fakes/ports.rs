@@ -28,7 +28,11 @@ pub struct Call {
 #[derive(Default)]
 pub struct RecordingAuthorizer {
     pub calls: Mutex<Vec<Call>>,
+    /// Explain questions (not checks), with the subject asked about.
+    pub explained: Mutex<Vec<(String, Call)>>,
     pub denied: Mutex<Vec<String>>,
+    /// (relation, object) pairs denied on one object only.
+    pub denied_on: Mutex<Vec<(String, String)>>,
     pub consistency: Mutex<Vec<Consistency>>,
 }
 
@@ -53,7 +57,13 @@ impl RecordingAuthorizer {
             relation: t.relation.clone(),
         });
         self.consistency.lock().unwrap().push(c);
+        self.grants(t)
+    }
+    /// Whether the fake grants `t`: not denied by relation nor on its object.
+    fn grants(&self, t: &RelationTuple) -> bool {
+        let on = (t.relation.clone(), t.object.clone());
         !self.denied.lock().unwrap().contains(&t.relation)
+            && !self.denied_on.lock().unwrap().contains(&on)
     }
     pub fn take(&self) -> Vec<Call> {
         std::mem::take(&mut *self.calls.lock().unwrap())
@@ -77,6 +87,33 @@ impl Authorizer for RecordingAuthorizer {
         c: Consistency,
     ) -> AppResult<Vec<bool>> {
         Ok(ts.iter().map(|t| self.record(t, ctx, true, c)).collect())
+    }
+    async fn explain(
+        &self,
+        ts: &[RelationTuple],
+        ctx: &[RelationTuple],
+        _c: Consistency,
+    ) -> AppResult<Vec<bool>> {
+        assert!(
+            matches!(ctx, [c] if c.relation == "caller" && ts.iter().all(|t| t.subject == c.subject)),
+            "explain context must place the subject in the calling workspace: {ctx:?}"
+        );
+        Ok(ts
+            .iter()
+            .map(|t| {
+                let call = Call {
+                    filter: true,
+                    object_type: t.object.split(':').next().unwrap_or_default().to_string(),
+                    object: t.object.clone(),
+                    relation: t.relation.clone(),
+                };
+                self.explained
+                    .lock()
+                    .unwrap()
+                    .push((t.subject.clone(), call));
+                self.grants(t)
+            })
+            .collect())
     }
     fn has_relation(&self, object_type: &str, relation: &str) -> bool {
         // The fake reads the same model file the real authorizer serves.
@@ -191,16 +228,21 @@ impl JobLock for MemLock {
         if let Some(x) = mem.jobs.iter_mut().find(|x| x.id == job.id) {
             *x = job.clone();
         }
+        let ws = job.workspace_id;
         let effect = match effect {
             Some(Completion::Served(s)) => Some(s),
             Some(other) => {
-                apply_oltp(&mut mem, other);
+                apply_oltp(&mut mem, ws, other);
                 None
             }
             None => None,
         };
+        // Like the Postgres queue: only a record of the job's own workspace.
         if let Some(s) = effect
-            && let Some(m) = mem.marts.iter_mut().find(|m| m.id == s.mart_id)
+            && let Some(m) = mem
+                .marts
+                .iter_mut()
+                .find(|m| m.id == s.mart_id && m.workspace_id == ws)
         {
             m.served_snapshot_id = Some(s.snapshot_id);
             m.refreshed_at = Some(Utc::now());
@@ -322,20 +364,28 @@ impl TokenSigner for FakeTokens {
     }
 }
 
-/// OLTP completion effects on the in-memory records.
-fn apply_oltp(mem: &mut Mem, effect: Completion) {
+/// OLTP completion effects on the in-memory records of workspace `ws`.
+fn apply_oltp(mem: &mut Mem, ws: Uuid, effect: Completion) {
     match effect {
         Completion::Synced {
             synced_table_id,
             snapshot_id,
         } => {
-            if let Some(t) = mem.synced.iter_mut().find(|t| t.id == synced_table_id) {
+            if let Some(t) = mem
+                .synced
+                .iter_mut()
+                .find(|t| t.id == synced_table_id && t.workspace_id == ws)
+            {
                 t.synced_snapshot_id = Some(snapshot_id);
                 t.synced_at = Some(Utc::now());
             }
         }
         Completion::Provisioned { instance_id } => {
-            if let Some(i) = mem.instances.iter_mut().find(|i| i.id == instance_id) {
+            if let Some(i) = mem
+                .instances
+                .iter_mut()
+                .find(|i| i.id == instance_id && i.workspace_id == ws)
+            {
                 i.state = crate::domain::InstanceState::Available;
             }
         }
@@ -343,10 +393,24 @@ fn apply_oltp(mem: &mut Mem, effect: Completion) {
             change_feed_id,
             lsn,
         } => {
-            if let Some(f) = mem.feeds.iter_mut().find(|f| f.id == change_feed_id) {
+            if let Some(f) = mem
+                .feeds
+                .iter_mut()
+                .find(|f| f.id == change_feed_id && f.workspace_id == ws)
+            {
                 f.applied_lsn = Some(lsn);
             }
         }
         Completion::Served(_) => {}
+    }
+}
+
+/// A fixed list of connected agents.
+#[derive(Default)]
+pub struct FakeAgents(pub Mutex<Vec<crate::domain::ConnectedAgent>>);
+
+impl AgentDirectory for FakeAgents {
+    fn connected(&self) -> Vec<crate::domain::ConnectedAgent> {
+        self.0.lock().unwrap().clone()
     }
 }

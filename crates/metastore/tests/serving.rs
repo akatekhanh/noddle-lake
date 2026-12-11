@@ -154,7 +154,11 @@ async fn data_tokens_bind_the_caller_and_workspace_for_at_most_fifteen_minutes()
     assert_eq!(claims["ws"], dev.workspace_id.to_string());
     let left = claims["exp"].as_i64().unwrap() - Utc::now().timestamp();
     assert!((890..=900).contains(&left), "{left}");
-    assert_eq!(claims.as_object().unwrap().len(), 3);
+    assert_eq!(
+        (claims["typ"].as_str(), claims["aud"].as_str()),
+        (Some("data"), Some("lake-query-gateway"))
+    );
+    assert_eq!(claims.as_object().unwrap().len(), 5);
     let (s, _) = srv
         .post(
             &ext(&bob),

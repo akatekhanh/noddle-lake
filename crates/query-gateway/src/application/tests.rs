@@ -153,7 +153,10 @@ fn fixture() -> Fixture {
 
 fn request(f: &Fixture, who: Uuid, sql: &str) -> QueryRequest {
     QueryRequest {
-        token: sign_for_tests(KEY, &json!({"sub": who, "ws": f.ws, "exp": 2000})),
+        token: sign_for_tests(
+            KEY,
+            &json!({"sub": who, "ws": f.ws, "exp": 2000, "typ": "data", "aud": "lake-query-gateway"}),
+        ),
         sql: sql.into(),
         max_rows: None,
     }

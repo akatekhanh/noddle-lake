@@ -5,12 +5,13 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use super::{PgUnitOfWork, db_err};
+use super::{PgUnitOfWork, cleanups, db_err};
 use crate::application::{AppError, AppResult};
 use crate::domain::{
-    ChangeFeed, DatabaseInstance, DomainError, InstanceLevel, InstanceState, SyncMode, SyncedTable,
+    ChangeFeed, DatabaseInstance, DomainError, InstanceLevel, InstanceState, OltpCleanup, SyncMode,
+    SyncedTable,
 };
-use crate::ports::OltpRepository;
+use crate::ports::{OltpRepository, StoredSubject};
 
 fn corrupt(e: DomainError) -> AppError {
     AppError::internal(format!("stored OLTP row is invalid: {e}"))
@@ -229,16 +230,18 @@ impl OltpRepository for PgUnitOfWork {
         instance: Uuid,
         principal: &str,
         level: InstanceLevel,
+        subject: &str,
     ) -> AppResult<bool> {
         let done = sqlx::query(
             "INSERT INTO database_instance_acl (account_id, workspace_id, instance_id, principal, \
-             level) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING",
+             level, subject) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING",
         )
         .bind(self.tenant.account_id)
         .bind(self.tenant.workspace_id)
         .bind(instance)
         .bind(principal)
         .bind(level.name())
+        .bind(subject)
         .execute(&mut *self.tx)
         .await
         .map_err(db_err)?;
@@ -250,18 +253,26 @@ impl OltpRepository for PgUnitOfWork {
         instance: Uuid,
         principal: &str,
         level: InstanceLevel,
-    ) -> AppResult<bool> {
-        let done = sqlx::query(
+    ) -> AppResult<Option<StoredSubject>> {
+        let row: Option<(Option<String>,)> = sqlx::query_as(
             "DELETE FROM database_instance_acl \
-             WHERE instance_id = $1 AND principal = $2 AND level = $3",
+             WHERE instance_id = $1 AND principal = $2 AND level = $3 RETURNING subject",
         )
         .bind(instance)
         .bind(principal)
         .bind(level.name())
-        .execute(&mut *self.tx)
+        .fetch_optional(&mut *self.tx)
         .await
         .map_err(db_err)?;
-        Ok(done.rows_affected() == 1)
+        Ok(row.map(|(subject,)| StoredSubject(subject)))
+    }
+
+    async fn insert_cleanup(&mut self, c: &OltpCleanup) -> AppResult<()> {
+        cleanups::insert(&mut self.tx, self.tenant.account_id, c).await
+    }
+
+    async fn cleanup(&mut self, job: Uuid) -> AppResult<Option<OltpCleanup>> {
+        cleanups::get(&mut self.tx, job).await
     }
 
     async fn insert_synced(&mut self, t: &SyncedTable) -> AppResult<()> {

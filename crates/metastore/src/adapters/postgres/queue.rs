@@ -116,44 +116,58 @@ impl JobLock for PgJobLock {
     async fn save(mut self: Box<Self>, job: &Job, effect: Option<Completion>) -> AppResult<()> {
         update_job(&mut self.tx, job).await?;
         if let Some(effect) = effect {
-            apply(&mut self.tx, effect).await?;
+            let changed = apply(&mut self.tx, job.workspace_id, effect).await?;
+            if changed == 0 {
+                tracing::debug!(job = %job.id, "completion changed no record of the job's workspace");
+            }
         }
         self.tx.commit().await.map_err(db_err)
     }
 }
 
 /// The row a completed job changes; the guards keep a late, older result
-/// from overwriting a newer one.
-async fn apply(tx: &mut Transaction<'static, Postgres>, effect: Completion) -> AppResult<()> {
+/// from overwriting a newer one. lake_scheduler sees every tenant's rows, so
+/// each update is pinned to the job's own workspace (P-TENANT-01): a job can
+/// only ever touch the record of its workspace that it names.
+async fn apply(
+    tx: &mut Transaction<'static, Postgres>,
+    workspace: Uuid,
+    effect: Completion,
+) -> AppResult<u64> {
     let query = match effect {
         Completion::Served(s) => sqlx::query(
-            "UPDATE marts SET served_snapshot_id = $2, refreshed_at = now() \
-             WHERE id = $1 AND (served_snapshot_id IS DISTINCT FROM $2)",
+            "UPDATE marts SET served_snapshot_id = $3, refreshed_at = now() \
+             WHERE id = $1 AND workspace_id = $2 AND (served_snapshot_id IS DISTINCT FROM $3)",
         )
         .bind(s.mart_id)
+        .bind(workspace)
         .bind(s.snapshot_id),
         Completion::Synced {
             synced_table_id,
             snapshot_id,
         } => sqlx::query(
-            "UPDATE synced_tables SET synced_snapshot_id = $2, synced_at = now() WHERE id = $1",
+            "UPDATE synced_tables SET synced_snapshot_id = $3, synced_at = now() \
+             WHERE id = $1 AND workspace_id = $2",
         )
         .bind(synced_table_id)
+        .bind(workspace)
         .bind(snapshot_id),
-        Completion::Provisioned { instance_id } => {
-            sqlx::query("UPDATE database_instances SET state = 'AVAILABLE' WHERE id = $1")
-                .bind(instance_id)
-        }
+        Completion::Provisioned { instance_id } => sqlx::query(
+            "UPDATE database_instances SET state = 'AVAILABLE' WHERE id = $1 AND workspace_id = $2",
+        )
+        .bind(instance_id)
+        .bind(workspace),
         Completion::FeedApplied {
             change_feed_id,
             lsn,
         } => sqlx::query(
-            "UPDATE change_feeds SET applied_lsn = $2 WHERE id = $1 \
-             AND (applied_lsn IS NULL OR applied_lsn::pg_lsn <= $2::pg_lsn)",
+            "UPDATE change_feeds SET applied_lsn = $3 WHERE id = $1 AND workspace_id = $2 \
+             AND (applied_lsn IS NULL OR applied_lsn::pg_lsn <= $3::pg_lsn)",
         )
         .bind(change_feed_id)
+        .bind(workspace)
         .bind(lsn),
     };
-    query.execute(&mut **tx).await.map_err(db_err)?;
-    Ok(())
+    let done = query.execute(&mut **tx).await.map_err(db_err)?;
+    Ok(done.rows_affected())
 }

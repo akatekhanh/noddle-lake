@@ -57,6 +57,10 @@ Each claimed job gets a short-lived catalog token (`job:<token>`, an HMAC over t
 
 The scheduler component runs inside the metastore process in phase 2 and handles offers, claims, leases and the sweeper. Cron and dependency triggers, catch-up and a schedule store (`CAP-SCHEDULE`) are not built and are not in a rollout phase yet; trigger jobs from your own scheduler by calling `submitJob`.
 
+## In the console
+
+The **Jobs** area of the workspace console lists the runs you can view, newest first, with a state filter and paging. **Submit SQL job** picks a catalog and attaches it as `lake`. A run opens in a slide-over with its state timeline, attempts and result summary, a **Cancel** button while it is active, and a permissions tab for `CAN_MANAGE` holders. See [Jobs in the tour](/get-started/tour-of-the-web-console/#jobs).
+
 ## Next steps
 
 - [Transform with SQL](/guides/data-engineering/transform-with-sql/) - what a `sql` job can do.

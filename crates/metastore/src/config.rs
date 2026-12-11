@@ -46,11 +46,7 @@ pub struct SchedulerConfig {
 }
 
 /// Where the planes run (ADR-002); LAKE_DEPLOYMENT_MODE, default saas.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DeploymentMode {
-    Saas,
-    Hybrid,
-}
+pub use crate::domain::DeploymentMode;
 
 /// How the metastore reaches table storage.
 #[derive(Clone, Debug)]
@@ -278,6 +274,11 @@ impl Config {
                 "hybrid relays metadata over the agent stream: set LAKE_AGENT_SERVER_TLS_CERT, _KEY and _CA"
             );
         }
+        crate::adapters::tokens::check_keys(
+            self.scheduler.token_key.as_deref(),
+            self.scheduler.data_token_key.as_deref(),
+        )
+        .map_err(anyhow::Error::msg)?;
         if self.scheduler.agent.is_some() && self.scheduler.token_key.is_none() {
             bail!("the agent server needs LAKE_TOKEN_KEY to sign job catalog tokens");
         }

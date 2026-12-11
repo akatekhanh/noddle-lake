@@ -17,6 +17,14 @@ pub enum JobStatus {
 }
 
 impl JobStatus {
+    pub const ALL: [JobStatus; 5] = [
+        JobStatus::Pending,
+        JobStatus::Running,
+        JobStatus::Succeeded,
+        JobStatus::Failed,
+        JobStatus::Cancelled,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             JobStatus::Pending => "pending",
@@ -28,16 +36,10 @@ impl JobStatus {
     }
 
     pub fn parse(raw: &str) -> Result<Self, DomainError> {
-        [
-            JobStatus::Pending,
-            JobStatus::Running,
-            JobStatus::Succeeded,
-            JobStatus::Failed,
-            JobStatus::Cancelled,
-        ]
-        .into_iter()
-        .find(|s| s.as_str() == raw)
-        .ok_or_else(|| DomainError::Invalid(format!("unknown job status {raw:?}")))
+        JobStatus::ALL
+            .into_iter()
+            .find(|s| s.as_str() == raw)
+            .ok_or_else(|| DomainError::Invalid(format!("unknown job status {raw:?}")))
     }
 
     pub fn is_terminal(self) -> bool {
@@ -89,6 +91,17 @@ impl JobKind {
         JobKind::ChangeFeed,
         JobKind::OltpProvision,
     ];
+
+    /// Kinds only the service owning their record queues (createMart and
+    /// refreshMart, the oltp operations), after its own checks; submitJob
+    /// refuses them (contracts/openapi.yaml submitJob, security review
+    /// 2026-12-11 finding 1).
+    pub fn is_internal(self) -> bool {
+        matches!(
+            self,
+            JobKind::ServeCopy | JobKind::SyncTable | JobKind::ChangeFeed | JobKind::OltpProvision
+        )
+    }
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -386,6 +399,19 @@ mod tests {
         assert!(Job::submit(new.clone(), Utc::now()).is_err());
         new.payload = serde_json::json!({ "catalog": "c", "sql": "SELECT 1" });
         assert!(Job::submit(new, Utc::now()).is_ok());
+    }
+
+    #[test]
+    fn internal_kinds_are_the_record_owned_ones() {
+        let internal: Vec<_> = JobKind::ALL
+            .into_iter()
+            .filter(|k| k.is_internal())
+            .map(JobKind::as_str)
+            .collect();
+        assert_eq!(
+            internal,
+            ["serve_copy", "sync_table", "change_feed", "oltp_provision"]
+        );
     }
 
     #[test]

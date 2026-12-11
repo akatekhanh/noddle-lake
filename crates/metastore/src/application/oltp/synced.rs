@@ -6,14 +6,15 @@ use uuid::Uuid;
 
 use super::{
     MAX_OLTP_ITEMS, OltpService, current_snapshot, instance_by_id, instance_by_name, parse_id,
-    queue,
+    queue, queue_cleanup,
 };
 use crate::application::catalogs::PageRequest;
 use crate::application::paging::PageCursor;
 use crate::application::{AppError, AppResult, Missing, resolve};
 use crate::domain::oltp::pg_table;
 use crate::domain::{
-    AuthzKind, DatabaseInstance, JobKind, Principal, SyncMode, SyncedTable, Table, TableFullName,
+    AuthzKind, CleanupTarget, DatabaseInstance, JobKind, Principal, SyncMode, SyncedTable, Table,
+    TableFullName,
 };
 use crate::ports::UnitOfWork;
 
@@ -191,14 +192,12 @@ impl OltpService {
         .await?;
         let instance = instance_by_id(uow.as_mut(), synced.instance_id).await?;
         let payload = drop_payload(&synced, &instance);
-        let job = queue(
-            &self.core,
-            uow.as_mut(),
-            p,
-            &p.name,
-            (JobKind::SyncTable, payload),
-        )
-        .await?;
+        let target = CleanupTarget::SyncedTable {
+            synced_table_id: synced.id,
+            instance_id: instance.id,
+            target_table: synced.target_table.clone(),
+        };
+        let job = queue_cleanup(&self.core, uow.as_mut(), p, target, payload).await?;
         uow.oltp().delete_synced(synced.id).await?;
         self.core.commit(uow, p.tenant).await?;
         Ok(job)

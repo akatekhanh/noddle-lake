@@ -12,10 +12,10 @@ use chrono::{DateTime, Duration, Utc};
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::oltp::claims;
-pub use super::oltp::claims::{ChangeFeedSpec, OltpProvisionSpec, SyncTableSpec};
+use super::oltp::claims::{self, InternalSpec, Rebuilt};
+pub use super::oltp::claims::{ChangeFeedSpec, OltpProvisionSpec, ServeCopySpec, SyncTableSpec};
 use super::{AppResult, Core};
-use crate::domain::{Job, JobKind, JobStatus, JobTokenClaims};
+use crate::domain::{Job, JobKind, JobStatus, JobTokenClaims, Tenant};
 use crate::ports::{Completion, LockWait, ServedSnapshot};
 
 /// Answer to Hello.
@@ -24,15 +24,6 @@ pub struct Welcome {
     pub agent_id: String,
     pub heartbeat_secs: u32,
     pub lease_secs: u32,
-}
-
-/// A serve_copy job's pinned copy (ADR-007).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ServeCopySpec {
-    pub mart_id: String,
-    pub source_table: String,
-    pub snapshot_id: i64,
-    pub target_table: String,
 }
 
 /// What a granted claim hands the agent. `catalog_token` is secret.
@@ -83,29 +74,17 @@ fn text(payload: &Value, key: &str) -> String {
         .to_string()
 }
 
-fn serve_copy_spec(job: &Job) -> Option<ServeCopySpec> {
-    (job.kind == JobKind::ServeCopy).then(|| ServeCopySpec {
-        mart_id: text(&job.payload, "mart_id"),
-        source_table: text(&job.payload, "source_table"),
-        snapshot_id: job
-            .payload
-            .get("snapshot_id")
-            .and_then(Value::as_i64)
-            .unwrap_or(-1),
-        target_table: text(&job.payload, "target_table"),
-    })
-}
-
-/// What a completed job changes: the mart a serve_copy job now serves, or
-/// an OLTP record (`oltp::claims::completion`).
+/// What a completed job changes: the mart a serve_copy job now serves (the
+/// job's own mart and pinned snapshot), or an OLTP record
+/// (`oltp::claims::completion`).
 fn completion(job: &Job) -> Option<Completion> {
     if job.kind != JobKind::ServeCopy {
         return claims::completion(job);
     }
-    let spec = serve_copy_spec(job)?;
+    let mart_id = Uuid::parse_str(job.payload.get("mart_id")?.as_str()?).ok()?;
     Some(Completion::Served(ServedSnapshot {
-        mart_id: Uuid::parse_str(&spec.mart_id).ok()?,
-        snapshot_id: spec.snapshot_id,
+        mart_id,
+        snapshot_id: job.payload.get("snapshot_id")?.as_i64()?,
     }))
 }
 
@@ -160,13 +139,20 @@ impl SchedulerService {
         {
             return Ok(Claim::refused());
         }
-        if let Some(why) = claims::refusal(&self.core, &job).await? {
-            // Final: retrying cannot bring the permission back.
-            job.fail(&why, now)?;
-            lock.save(&job, None).await?;
-            return Ok(Claim::refused());
-        }
-        let spec = self.spec(&job, now)?;
+        let internal = if job.kind.is_internal() {
+            match claims::rebuild(&self.core, &job).await? {
+                Rebuilt::Granted(spec) => *spec,
+                Rebuilt::Refused(why) => {
+                    // Final: retrying cannot bring the record or the permission back.
+                    job.fail(&why, now)?;
+                    lock.save(&job, None).await?;
+                    return Ok(Claim::refused());
+                }
+            }
+        } else {
+            InternalSpec::default()
+        };
+        let spec = self.spec(&job, now, internal)?;
         lock.save(&job, None).await?;
         Ok(Claim {
             granted: true,
@@ -176,27 +162,33 @@ impl SchedulerService {
         })
     }
 
-    fn spec(&self, job: &Job, now: DateTime<Utc>) -> AppResult<JobSpec> {
+    /// The spec a granted claim hands the agent. Only a user kind (sql)
+    /// reads its statement from the payload; an internal kind's spec was
+    /// rebuilt from its record (`claims::rebuild`).
+    fn spec(&self, job: &Job, now: DateTime<Utc>, internal: InternalSpec) -> AppResult<JobSpec> {
         let ttl = Duration::seconds(self.core.deps.settings.job_token_ttl_secs.max(60));
-        let claims = JobTokenClaims {
-            sub: job.run_as.clone(),
-            acc: crate::domain::Tenant::dev().account_id,
-            ws: job.workspace_id,
-            job: job.id,
-            exp: (now + ttl).timestamp(),
+        let tenant = Tenant {
+            account_id: Tenant::dev().account_id,
+            workspace_id: job.workspace_id,
         };
+        let claims = JobTokenClaims::new(&job.run_as, tenant, job.id, (now + ttl).timestamp());
         let token = self.core.deps.tokens.sign_job(&claims)?;
+        let (catalog, sql) = if job.kind.is_internal() {
+            (internal.catalog, String::new())
+        } else {
+            (text(&job.payload, "catalog"), text(&job.payload, "sql"))
+        };
         Ok(JobSpec {
             kind: job.kind,
             run_as: job.run_as.clone(),
             workspace_id: job.workspace_id,
-            catalog: text(&job.payload, "catalog"),
-            sql: text(&job.payload, "sql"),
-            serve_copy: serve_copy_spec(job),
+            catalog,
+            sql,
+            serve_copy: internal.serve_copy,
             catalog_token: format!("job:{token}"),
-            sync_table: claims::sync_table_spec(job),
-            change_feed: claims::change_feed_spec(job),
-            oltp_provision: claims::provision_spec(job),
+            sync_table: internal.sync_table,
+            change_feed: internal.change_feed,
+            oltp_provision: internal.oltp_provision,
         })
     }
 

@@ -28,19 +28,30 @@ fn parse(changes: &[RawChange]) -> AppResult<Vec<PermissionsChange<InstanceLevel
     Ok(parsed)
 }
 
-/// The tuple a granted ACL row derives.
-async fn tuple(
-    uow: &mut dyn UnitOfWork,
-    instance: Uuid,
-    principal: &str,
-    level: InstanceLevel,
-) -> AppResult<RelationTuple> {
-    let subject = subjects::subject(uow, principal).await?;
+fn tuple(instance: Uuid, subject: String, level: InstanceLevel) -> AppResult<RelationTuple> {
     Ok(RelationTuple::new(
         subject,
         level.grant_relation()?,
         object(AuthzKind::DatabaseInstance, instance),
     ))
+}
+
+/// Remove one row; the tuple of the subject it stored, if it existed.
+async fn remove(
+    uow: &mut dyn UnitOfWork,
+    instance: Uuid,
+    principal: &str,
+    level: InstanceLevel,
+) -> AppResult<Option<TupleOp>> {
+    let removed = uow
+        .oltp()
+        .instance_acl_remove(instance, principal, level)
+        .await?;
+    let Some(stored) = removed else {
+        return Ok(None);
+    };
+    let subject = subjects::of_row(uow, principal, stored).await?;
+    Ok(Some(TupleOp::Delete(tuple(instance, subject, level)?)))
 }
 
 /// Record ACL rows and return the tuple operations they derive.
@@ -52,23 +63,19 @@ async fn apply(
     let mut ops = Vec::new();
     for c in parsed {
         for level in &c.remove {
-            if uow
-                .oltp()
-                .instance_acl_remove(instance, &c.principal, *level)
-                .await?
-            {
-                let t = tuple(uow, instance, &c.principal, *level).await?;
-                ops.push(TupleOp::Delete(t));
-            }
+            ops.extend(remove(uow, instance, &c.principal, *level).await?);
         }
+        if c.add.is_empty() {
+            continue;
+        }
+        let subject = subjects::subject(uow, &c.principal).await?;
         for level in &c.add {
             if uow
                 .oltp()
-                .instance_acl_add(instance, &c.principal, *level)
+                .instance_acl_add(instance, &c.principal, *level, &subject)
                 .await?
             {
-                let t = tuple(uow, instance, &c.principal, *level).await?;
-                ops.push(TupleOp::Write(t));
+                ops.push(TupleOp::Write(tuple(instance, subject.clone(), *level)?));
             }
         }
     }
@@ -98,12 +105,7 @@ pub(super) async fn revoke_all(
     let rows = uow.oltp().instance_acl(instance).await?;
     let mut ops = Vec::with_capacity(rows.len());
     for (principal, level) in rows {
-        uow.oltp()
-            .instance_acl_remove(instance, &principal, level)
-            .await?;
-        ops.push(TupleOp::Delete(
-            tuple(uow, instance, &principal, level).await?,
-        ));
+        ops.extend(remove(uow, instance, &principal, level).await?);
     }
     Ok(ops)
 }

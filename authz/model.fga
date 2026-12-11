@@ -130,13 +130,18 @@ type table
     define can_select: (g_select or g_all or owner or i_select from parent) and can_use_schema from parent
     define can_modify: (g_modify or g_all or owner or i_modify from parent) and can_select and reach_write from parent
 
+# workspace_objects.job: CAN_VIEW < CAN_MANAGE_RUN < CAN_MANAGE < IS_OWNER.
+# A WORKSPACE_ADMIN of the job's workspace (or an ACCOUNT_ADMIN of its
+# account) holds CAN_MANAGE on it (admin_scopes.workspace); no data access
+# follows, the job still runs as its run_as.
 type job
   relations
+    define workspace: [workspace]
     define owner: [user]
     define g_can_manage: [user, group#member]
     define g_can_manage_run: [user, group#member]
     define g_can_view: [user, group#member]
-    define can_manage: g_can_manage or owner
+    define can_manage: g_can_manage or owner or can_workspace_admin from workspace
     define can_manage_run: g_can_manage_run or can_manage
     define can_view: g_can_view or can_manage_run
 

@@ -5,12 +5,16 @@
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{MAX_OLTP_ITEMS, OltpService, instance_by_id, instance_by_name, parse_id, queue};
+use super::{
+    MAX_OLTP_ITEMS, OltpService, instance_by_id, instance_by_name, parse_id, queue, queue_cleanup,
+};
 use crate::application::catalogs::PageRequest;
 use crate::application::paging::PageCursor;
 use crate::application::{AppError, AppResult, Missing, resolve};
 use crate::domain::oltp::pg_table;
-use crate::domain::{AuthzKind, ChangeFeed, DatabaseInstance, JobKind, Principal, TableFullName};
+use crate::domain::{
+    AuthzKind, ChangeFeed, CleanupTarget, DatabaseInstance, JobKind, Principal, TableFullName,
+};
 use crate::ports::UnitOfWork;
 
 #[derive(Clone, Debug)]
@@ -176,14 +180,12 @@ impl OltpService {
         let instance = instance_by_id(uow.as_mut(), feed.instance_id).await?;
         let catalog = catalog_of(&feed.target_table);
         let payload = feed_payload(&feed, &instance, catalog, FeedRun::Drop);
-        let job = queue(
-            &self.core,
-            uow.as_mut(),
-            p,
-            &p.name,
-            (JobKind::ChangeFeed, payload),
-        )
-        .await?;
+        let target = CleanupTarget::ChangeFeed {
+            change_feed_id: feed.id,
+            instance_id: instance.id,
+            source_table: feed.source_table.clone(),
+        };
+        let job = queue_cleanup(&self.core, uow.as_mut(), p, target, payload).await?;
         uow.oltp().delete_feed(feed.id).await?;
         self.core.commit(uow, p.tenant).await?;
         Ok(job)

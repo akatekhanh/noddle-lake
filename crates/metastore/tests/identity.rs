@@ -18,6 +18,8 @@ const ERROR_SCHEMA: &str = "urn:ietf:params:scim:api:messages:2.0:Error";
 fn job_token_claiming(srv: &Server, who: &str, group: &str) -> String {
     let dev = Tenant::dev();
     let claims = json!({
+        "typ": "job",
+        "aud": "lake-metastore",
         "sub": who,
         "acc": dev.account_id,
         "ws": dev.workspace_id,

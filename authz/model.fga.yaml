@@ -407,6 +407,44 @@ tests:
         object: job:j
         assertions: { can_view: false }
 
+  - name: a workspace admin manages every job of that workspace only, and no data follows (AC-WS-01)
+    tuples:
+      - { user: account:jacc, relation: account, object: workspace:wa }
+      - { user: account:jacc, relation: account, object: workspace:wb }
+      - { user: workspace:wa, relation: workspace, object: job:ja }
+      - { user: workspace:wb, relation: workspace, object: job:jb }
+      - { user: user:ja_owner, relation: owner, object: job:ja }
+      - { user: user:jb_owner, relation: owner, object: job:jb }
+      - { user: user:wa_admin, relation: admin, object: workspace:wa }
+      - { user: user:wa_admin, relation: caller, object: workspace:wa }
+      - { user: user:wa_member, relation: member, object: workspace:wa }
+      - { user: user:wa_member, relation: caller, object: workspace:wa }
+      - { user: user:jacc_admin, relation: admin, object: account:jacc }
+    check:
+      - user: user:wa_admin
+        object: job:ja
+        assertions: { owner: false, can_manage: true, can_manage_run: true, can_view: true }
+      - user: user:wa_admin
+        object: job:jb
+        assertions: { can_manage: false, can_manage_run: false, can_view: false }
+      - user: user:wa_admin
+        object: table:t
+        assertions: { can_select: false, can_modify: false, can_manage: false }
+      - user: user:wa_member
+        object: job:ja
+        assertions: { can_manage: false, can_manage_run: false, can_view: false }
+      - user: user:jacc_admin
+        object: job:jb
+        assertions: { owner: false, can_manage: true, can_view: true }
+      - user: user:ja_owner
+        object: job:ja
+        assertions: { owner: true, can_manage: true }
+    list_objects:
+      - user: user:wa_admin
+        type: job
+        assertions:
+          can_view: [job:ja]
+
   - name: list objects follows the same rules (AC-LIST-01 at the model level)
     tuples:
       - { user: user:lister, relation: g_use_catalog, object: catalog:c }

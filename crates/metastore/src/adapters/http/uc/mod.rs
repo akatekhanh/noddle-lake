@@ -2,6 +2,7 @@
 
 pub mod bindings;
 pub mod dto;
+pub mod effective;
 pub mod grants;
 
 use axum::Json;
@@ -93,6 +94,16 @@ pub async fn list_schemas(
         schemas: items.into_iter().map(Into::into).collect(),
         next_page_token: next,
     }))
+}
+
+pub async fn get_schema(
+    State(s): State<AppState>,
+    Caller(p): Caller,
+    Path(full_name): Path<String>,
+) -> Res<SchemaInfo> {
+    Ok(Json(
+        s.services.catalogs.get_schema(&p, &full_name).await?.into(),
+    ))
 }
 
 pub async fn create_schema(

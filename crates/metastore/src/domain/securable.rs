@@ -169,6 +169,10 @@ pub struct Catalog {
     pub properties: BTreeMap<String, String>,
     pub storage_root: String,
     pub isolation_mode: IsolationMode,
+    /// The owner tuple's subject (`user:<id>` or `group:<id>#member`), so
+    /// a transfer deletes exactly that tuple and the owner is compared by
+    /// subject (migration 0007). None only before the startup backfill.
+    pub owner_subject: Option<String>,
     pub audit: Audit,
 }
 

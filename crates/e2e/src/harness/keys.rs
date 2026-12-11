@@ -66,6 +66,24 @@ fn ensure_pki() -> Result<PathBuf> {
 }
 
 /// Read-only serving users' passwords: written by agents, read by the gateway.
+///
+/// The e2e metastore has its own database, so workspaces it creates get new
+/// ids and ClickHouse databases of their own. The default workspace does
+/// not: its id is the fixed dev tenant's, so `ws_<default>` and its reader
+/// user are the same in ClickHouse for the dev stack and the e2e harness.
+/// Use the dev stack's directory when it is configured; two directories
+/// would make each side reset the other's password for that reader.
 pub fn serving_secret_dir() -> Result<PathBuf> {
-    Ok(target_dir()?.join("e2e-serving-secrets"))
+    match Env::load().opt("LAKE_SERVING_SECRET_DIR") {
+        Some(dir) => Ok(absolute(PathBuf::from(dir))),
+        None => Ok(target_dir()?.join("e2e-serving-secrets")),
+    }
+}
+
+fn absolute(path: PathBuf) -> PathBuf {
+    if path.is_absolute() {
+        path
+    } else {
+        repo_root().join(path)
+    }
 }

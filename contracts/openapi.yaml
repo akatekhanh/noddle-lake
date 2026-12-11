@@ -269,6 +269,8 @@ paths:
       tags: [permissions]
       x-authz: [filter any MANAGE]
       description: >-
+        Answers NOT_FOUND, as get* does, unless the caller can see the
+        securable (BROWSE, USE SCHEMA, SELECT, MANAGE or a grant on it).
         Callers holding MANAGE see every direct grant; others see only their
         own. Phase 1 serves securable types metastore (full_name = id or
         name), catalog, schema and table.
@@ -579,6 +581,38 @@ paths:
         "204": { description: Committed. }
         default: { $ref: "#/components/responses/IcebergError" }
   /1.0/lake/jobs:
+    get:
+      operationId: listJobs
+      tags: [jobs]
+      x-authz: [filter job CAN_VIEW]
+      description: >-
+        Jobs of the calling workspace the caller has CAN_VIEW on, newest
+        first (created_at, then id, descending), optionally only those in one
+        state. A WORKSPACE_ADMIN of the calling workspace holds CAN_MANAGE on
+        every job in it (business-spec admin_scopes; the authorization model
+        links each job to its workspace), so it sees them all. Candidates are searched in the workspace and
+        then batch-checked (R-09), so a page may be empty yet carry a
+        next_page_token; paging on returns every visible job exactly once
+        (AC-LIST-01). Jobs of other workspaces never appear (AC-WS-01).
+      parameters:
+        - name: state
+          in: query
+          schema: { type: string, enum: [pending, running, succeeded, failed, cancelled] }
+          description: Only jobs in this state; absent = every state.
+        - $ref: "#/components/parameters/MaxResults"
+        - $ref: "#/components/parameters/PageToken"
+      responses:
+        "200":
+          description: One page of jobs, newest first.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [jobs]
+                properties:
+                  jobs: { type: array, items: { $ref: "#/components/schemas/Job" } }
+                  next_page_token: { type: string, description: Absent on the last page. }
+        default: { $ref: "#/components/responses/Error" }
     post:
       operationId: submitJob
       tags: [jobs]
@@ -592,7 +626,16 @@ paths:
               type: object
               required: [kind]
               properties:
-                kind: { type: string, enum: [ingest, transform, quality_scan, sync, export, sql, serve_copy, sync_table, change_feed, oltp_provision] }
+                kind:
+                  type: string
+                  enum: [ingest, transform, quality_scan, sync, export, sql]
+                  description: >-
+                    User kinds only. serve_copy, sync_table, change_feed and
+                    oltp_provision are internal: only the service that owns
+                    the record queues them (createMart/refreshMart, the oltp
+                    operations), after its own checks; submitJob refuses them
+                    with INVALID_PARAMETER_VALUE (security review 2026-12-11,
+                    finding 1).
                 max_attempts: { type: integer, minimum: 1, maximum: 100, default: 3 }
                 payload: { type: object }
       responses:
@@ -1401,13 +1444,134 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/ChangeFeed" }
         default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/me:
+    get:
+      operationId: getCurrentPrincipal
+      tags: [workspaces]
+      x-authz: [authenticated]
+      description: >-
+        The caller - principal id and name, whether it is an ACCOUNT_ADMIN,
+        and the workspaces it is a MEMBER of with its level in each. Lets a
+        console pick a landing page without probing. Roles are read from the
+        authorization store and groups from the directory, never from token
+        claims (business-spec identity.rules). Tagged workspaces, not
+        identity: it is not a SCIM operation and uses ErrorResponse.
+      responses:
+        "200":
+          description: The caller.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CurrentPrincipal" }
+        default: { $ref: "#/components/responses/Error" }
+  /2.1/unity-catalog/effective-permissions/{securable_type}/{full_name}:
+    get:
+      operationId: getEffectivePermissions
+      tags: [permissions]
+      x-authz: [check any MANAGE]
+      description: >-
+        Answers NOT_FOUND, as get* does, unless the caller can see the
+        securable (BROWSE, USE SCHEMA, SELECT, MANAGE or a grant on it).
+        Effective privileges on a securable for one principal (query
+        parameter `principal`, default the caller), each with its sources
+        (direct grant, a group, an ancestor's inherited grant, ownership, the
+        metastore admin role). MANAGE is required only when asking about a
+        principal other than the caller. A privilege is listed only when the
+        authorization store's effective relation holds for the principal
+        placed in the calling workspace, so ALL PRIVILEGES expansion and its
+        exclusions, the USE CATALOG / USE SCHEMA requirements and catalog
+        bindings all apply; sources only explain it (an empty list means none
+        was found). Served for metastore, catalog, schema and table.
+      parameters:
+        - $ref: "#/components/parameters/SecurableType"
+        - $ref: "#/components/parameters/FullName"
+        - { name: principal, in: query, schema: { type: string }, description: A user name; absent = the caller. }
+      responses:
+        "200":
+          description: Effective privileges, in privilege-matrix order.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EffectivePermissions" }
+        default: { $ref: "#/components/responses/Error" }
+  /2.1/unity-catalog/schemas/{full_name}:
+    get:
+      operationId: getSchema
+      tags: [catalog]
+      x-authz: [check schema USE SCHEMA]
+      description: >-
+        One schema by full name (catalog.schema), visible exactly when
+        listSchemas would list it (USE SCHEMA takes effect only with USE
+        CATALOG on the catalog).
+      parameters:
+        - { name: full_name, in: path, required: true, schema: { type: string }, description: catalog.schema }
+      responses:
+        "200":
+          description: The schema.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SchemaInfo" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/account/workspaces:
+    get:
+      operationId: listAccountWorkspaces
+      tags: [workspaces]
+      x-authz: [check account ACCOUNT_ADMIN]
+      description: >-
+        Every workspace of the account with member counts, for the account
+        console. Counts are explicit member rows; the default workspace is
+        also open to every principal.
+      responses:
+        "200":
+          description: Every workspace, by name.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [workspaces]
+                properties:
+                  workspaces: { type: array, items: { $ref: "#/components/schemas/AccountWorkspace" } }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/account/workspaces/{id}/members:
+    get:
+      operationId: listAccountWorkspaceMembers
+      tags: [workspaces]
+      x-authz: [check account ACCOUNT_ADMIN]
+      description: >-
+        Members of any workspace of the account, for the account console.
+        Same shape as listWorkspaceMembers. An account admin is not a member
+        of every workspace (admin_scopes), so the workspace-scoped operation
+        stays MEMBER-only; this is the account view.
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+      responses:
+        "200":
+          description: Members ordered by principal.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkspaceMembers" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/account/data-planes:
+    get:
+      operationId: getDataPlanes
+      tags: [workspaces]
+      x-authz: [check account ACCOUNT_ADMIN]
+      description: >-
+        The deployment mode and the data-plane agents currently connected
+        (agent id from its certificate, version, capabilities, connected
+        since, last heartbeat, free slots, running job count). Health only -
+        offerings.hybrid.may_leave: no table data, no job SQL.
+      responses:
+        "200":
+          description: The data planes.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DataPlanes" }
+        default: { $ref: "#/components/responses/Error" }
 x-planned-operations: {}
   # Specified, not implemented. A PR that implements one moves the whole
   # block into `paths`; the guard then requires a real route for it.
   # x-served-by names the component that serves an operation when it is not
   # the metastore (architecture.yaml#components), in either section; the
   # metastore's route guard skips those.
-  # Phase 3 (architecture.yaml#rollout.phase_3): policies, OLTP.
   # Later phases: volumes, functions, models, credentials, external
   # locations, staging tables and the UC Delta API (read-only Delta); the
   # /iceberg-rest alias; tags, connections and foreign catalogs, lineage.
@@ -1681,7 +1845,7 @@ components:
               config: { type: object, additionalProperties: { type: string } }
     Job:
       type: object
-      required: [id, workspace_id, kind, status, attempt, max_attempts, created_at]
+      required: [id, workspace_id, kind, status, attempt, max_attempts, created_at, payload, caller_level]
       properties:
         id: { type: string, format: uuid }
         workspace_id: { type: string, format: uuid }
@@ -1692,7 +1856,11 @@ components:
             Data-plane agents run sql (payload {catalog, sql}), serve_copy
             (queued by createMart/refreshMart), and sync_table, change_feed and
             oltp_provision (queued by the oltp operations); other kinds wait
-            for their runner.
+            for their runner. For internal kinds the agent spec is rebuilt
+            at claim time from the owning record (instance, synced table,
+            feed, mart) - database, table names and slot - never from the
+            stored payload, and completion updates only that record in the
+            job's workspace.
         status:
           type: string
           enum: [pending, running, succeeded, failed, cancelled]
@@ -1706,6 +1874,46 @@ components:
         result: { type: [object, "null"], description: Small summary the agent reported on completion; never table data. }
         created_at: { type: integer }
         finished_at: { type: [integer, "null"] }
+        payload: { $ref: "#/components/schemas/JobPayload" }
+        caller_level:
+          type: [string, "null"]
+          enum: [CAN_VIEW, CAN_MANAGE_RUN, CAN_MANAGE, IS_OWNER, null]
+          description: >-
+            The caller's highest ACL level on the job (business-spec
+            workspace_objects job), group grants included; a
+            WORKSPACE_ADMIN of the job's workspace holds CAN_MANAGE. null
+            only if the caller holds no level on the job.
+    JobPayload:
+      type: object
+      description: >-
+        The kind-specific spec the job was submitted with, as CAN_VIEW holders
+        see it. For the kinds data-plane agents run, only the fields below
+        that belong to the kind appear (sql - catalog, sql; serve_copy -
+        mart_id, catalog, source_table, snapshot_id, target_table,
+        target_database; sync_table - synced_table_id, catalog, source_table,
+        source_table_id, snapshot_id, database, target_table, drop;
+        change_feed - change_feed_id, catalog, database, source_table,
+        target_table, slot_name, drop, backfill; oltp_provision -
+        instance_id, database, drop). Other kinds return the object they were
+        submitted with ({} when none). Never carries a token or a credential:
+        a claimed job's catalog token travels only on the agent stream.
+      properties:
+        catalog: { type: string, description: Catalog the job reads or writes through. }
+        sql: { type: string, description: The statement of a sql job. }
+        mart_id: { type: string, format: uuid }
+        source_table: { type: string, description: Three-level lake table name, or a Postgres schema.table for a change feed. }
+        source_table_id: { type: string, format: uuid }
+        snapshot_id: { type: integer, format: int64, description: Iceberg snapshot the copy is pinned to. }
+        target_table: { type: string }
+        target_database: { type: string, description: Serving-engine database of a serve_copy. }
+        synced_table_id: { type: string, format: uuid }
+        change_feed_id: { type: string, format: uuid }
+        instance_id: { type: string, format: uuid }
+        database: { type: string, description: Postgres database of the database instance. }
+        slot_name: { type: string, description: Replication slot of a change feed. }
+        drop: { type: boolean, description: Cleanup run - drop the target instead of filling it. }
+        backfill: { type: boolean, description: The change-feed run first copies the existing rows. }
+      additionalProperties: true
     UpdateCatalog:
       type: object
       properties:
@@ -1754,6 +1962,83 @@ components:
         name: { type: string }
         created_at: { type: integer, description: epoch ms }
         created_by: { type: string }
+    CurrentPrincipal:
+      type: object
+      required: [id, name, account_admin, workspace_id, workspaces, groups]
+      properties:
+        id: { type: string, format: uuid, description: The principal id (also the subject of data tokens). }
+        name: { type: string }
+        account_admin: { type: boolean }
+        workspace_id: { type: string, format: uuid, description: The calling workspace. }
+        workspaces:
+          type: array
+          description: Workspaces the caller is a MEMBER of, by name.
+          items:
+            type: object
+            required: [id, name, level]
+            properties:
+              id: { type: string, format: uuid }
+              name: { type: string }
+              level: { type: string, enum: [MEMBER, WORKSPACE_ADMIN] }
+        groups: { type: array, items: { type: string }, description: Groups the caller belongs to, directly or nested. }
+    EffectivePermissions:
+      type: object
+      required: [principal, securable_type, full_name, privileges]
+      properties:
+        principal: { type: string }
+        securable_type: { type: string }
+        full_name: { type: string }
+        privileges:
+          type: array
+          items:
+            type: object
+            required: [privilege, sources]
+            properties:
+              privilege: { type: string }
+              sources:
+                type: array
+                items:
+                  type: object
+                  required: [kind, securable_type, full_name]
+                  properties:
+                    kind:
+                      type: string
+                      enum: [DIRECT, GROUP, INHERITED, OWNERSHIP, METASTORE_ADMIN]
+                      description: >-
+                        DIRECT and GROUP are grants on the securable itself,
+                        INHERITED a grant on an ancestor, OWNERSHIP owning the
+                        securable (or, for MANAGE, an ancestor).
+                    granted: { type: string, description: "The privilege granted when a grant is the source (e.g. ALL PRIVILEGES)." }
+                    group: { type: string, description: The group the principal holds it through. }
+                    securable_type: { type: string, description: Where the grant, ownership or admin role sits. }
+                    full_name: { type: string }
+    AccountWorkspace:
+      allOf:
+        - $ref: "#/components/schemas/Workspace"
+        - type: object
+          required: [member_count, admin_count]
+          properties:
+            member_count: { type: integer, description: Distinct principals with any role. }
+            admin_count: { type: integer, description: WORKSPACE_ADMIN rows. }
+    DataPlanes:
+      type: object
+      required: [deployment_mode, agents]
+      properties:
+        deployment_mode: { type: string, enum: [saas, hybrid] }
+        agents:
+          type: array
+          description: One entry per open agent stream, by agent id.
+          items:
+            type: object
+            required: [agent_id, version, capabilities, connected_at, free_slots, running_jobs]
+            properties:
+              agent_id: { type: string, description: CN of the agent's client certificate. }
+              version: { type: string }
+              capabilities: { type: array, items: { type: string } }
+              connected_at: { type: integer, description: epoch ms }
+              last_heartbeat_at: { type: [integer, "null"], description: epoch ms }
+              free_slots: { type: integer }
+              running_jobs: { type: integer }
     WorkspaceMembers:
       type: object
       required: [members]

@@ -5,7 +5,9 @@
 //! lake.workspace_id set locally, so forced row-level security scopes every
 //! statement to the tenant (P-TENANT-01).
 
+mod backfill;
 mod catalogs;
+mod cleanups;
 mod grants;
 mod groups;
 mod jobs;
@@ -16,6 +18,8 @@ mod policies;
 mod queue;
 mod tables;
 mod workspaces;
+
+pub use backfill::backfill_subjects;
 
 use std::time::Duration;
 

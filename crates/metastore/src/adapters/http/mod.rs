@@ -187,6 +187,9 @@ pub const ROUTES: &[Route] = &[
         "/2.1/unity-catalog/iceberg/v1/catalogs/{catalog}/transactions/commit",
         |f| on(f, iceberg::tables::commit_transaction),
     ),
+    route("listJobs", "get", "/1.0/lake/jobs", |f| {
+        on(f, lake::list_jobs)
+    }),
     route("submitJob", "post", "/1.0/lake/jobs", |f| {
         on(f, lake::submit_job)
     }),
@@ -345,6 +348,39 @@ pub const ROUTES: &[Route] = &[
         "post",
         "/1.0/lake/change-feeds/{id}/refresh",
         |f| on(f, lake::oltp::refresh_feed),
+    ),
+    route("getCurrentPrincipal", "get", "/1.0/lake/me", |f| {
+        on(f, lake::account::me)
+    }),
+    route(
+        "getEffectivePermissions",
+        "get",
+        "/2.1/unity-catalog/effective-permissions/{securable_type}/{full_name}",
+        |f| on(f, uc::effective::get_effective_permissions),
+    ),
+    route(
+        "getSchema",
+        "get",
+        "/2.1/unity-catalog/schemas/{full_name}",
+        |f| on(f, uc::get_schema),
+    ),
+    route(
+        "listAccountWorkspaces",
+        "get",
+        "/1.0/lake/account/workspaces",
+        |f| on(f, lake::account::list_account_workspaces),
+    ),
+    route(
+        "listAccountWorkspaceMembers",
+        "get",
+        "/1.0/lake/account/workspaces/{id}/members",
+        |f| on(f, lake::account::list_account_workspace_members),
+    ),
+    route(
+        "getDataPlanes",
+        "get",
+        "/1.0/lake/account/data-planes",
+        |f| on(f, lake::account::data_planes),
     ),
 ];
 

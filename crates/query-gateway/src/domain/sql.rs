@@ -1,9 +1,11 @@
 //! The only statements the gateway runs: one SELECT over marts of the
 //! caller's workspace. Parsed with sqlparser (ClickHouse dialect); the
 //! re-rendered AST (after the policy rewrite) is what runs, so what was
-//! checked is what executes.
+//! checked is what executes. Every node is checked by `guard` as well, so
+//! no table is read other than through a FROM or JOIN reference.
 
-use sqlparser::ast::{ObjectName, Query, Statement, TableFactor, Visit, Visitor};
+use super::guard;
+use sqlparser::ast::{Expr, ObjectName, Query, Statement, TableFactor, Visit, Visitor};
 use sqlparser::dialect::ClickHouseDialect;
 use sqlparser::parser::Parser;
 use std::collections::BTreeSet;
@@ -21,6 +23,10 @@ pub enum SqlError {
     Clause(&'static str),
     #[error("table functions are not allowed in a serving query")]
     TableFunction,
+    #[error("the function {0} is not allowed in a serving query")]
+    Function(String),
+    #[error("IN takes a list of values or a subquery; a bare name there reads a table")]
+    TableOperand,
     #[error("{0} is not a mart of this workspace")]
     OutsideWorkspace(String),
     #[error("backslashes are not allowed in a serving query")]
@@ -104,16 +110,20 @@ impl Visitor for References<'_> {
     type Break = SqlError;
 
     fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<SqlError> {
-        if query.settings.is_some() {
-            return ControlFlow::Break(SqlError::Clause("SETTINGS"));
-        }
-        if query.format_clause.is_some() {
-            return ControlFlow::Break(SqlError::Clause("FORMAT"));
+        if let Err(e) = guard::check_query(query) {
+            return ControlFlow::Break(e);
         }
         for cte in query.with.iter().flat_map(|w| &w.cte_tables) {
             self.ctes.insert(cte.alias.name.value.clone());
         }
         ControlFlow::Continue(())
+    }
+
+    fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<SqlError> {
+        match guard::check_expr(expr) {
+            Ok(()) => ControlFlow::Continue(()),
+            Err(e) => ControlFlow::Break(e),
+        }
     }
 
     fn pre_visit_table_factor(&mut self, factor: &TableFactor) -> ControlFlow<SqlError> {

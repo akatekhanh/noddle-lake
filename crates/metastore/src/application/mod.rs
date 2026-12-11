@@ -2,6 +2,7 @@
 //! enforce the operation's declared checks through the Authorizer port, and
 //! talk only to ports (never to adapters or framework crates).
 
+pub mod account;
 pub mod authz;
 pub mod bindings;
 pub mod bootstrap;
@@ -28,10 +29,10 @@ use std::sync::Arc;
 
 pub use error::{AppError, AppResult, Missing};
 
-use crate::domain::{Principal, StorageLayout, Tenant};
+use crate::domain::{DeploymentMode, Principal, StorageLayout, Tenant};
 use crate::ports::{
-    Authorizer, Clock, CredentialVendor, IdGenerator, JobQueue, MetadataStore, OutboxRelay,
-    TokenSigner, UnitOfWork, UnitOfWorkFactory,
+    AgentDirectory, Authorizer, Clock, CredentialVendor, IdGenerator, JobQueue, MetadataStore,
+    OutboxRelay, TokenSigner, UnitOfWork, UnitOfWorkFactory,
 };
 use authz::{Freshness, Guard};
 
@@ -49,6 +50,8 @@ pub struct Settings {
     pub lease_secs: i64,
     /// Lifetime of the catalog token a claimed job carries.
     pub job_token_ttl_secs: i64,
+    /// Reported by getDataPlanes.
+    pub deployment_mode: DeploymentMode,
 }
 
 /// Everything the services depend on, as ports.
@@ -62,6 +65,8 @@ pub struct Deps {
     pub tokens: Arc<dyn TokenSigner>,
     pub clock: Arc<dyn Clock>,
     pub ids: Arc<dyn IdGenerator>,
+    /// Agents connected to the agent stream (getDataPlanes).
+    pub agents: Arc<dyn AgentDirectory>,
     pub settings: Settings,
 }
 
@@ -129,6 +134,7 @@ impl Core {
 /// The application facade the adapters call.
 #[derive(Clone)]
 pub struct Services {
+    pub account: account::AccountService,
     pub catalogs: catalogs::CatalogService,
     pub bindings: bindings::BindingService,
     pub permissions: permissions::PermissionService,
@@ -148,6 +154,7 @@ impl Services {
     pub fn new(deps: Deps) -> Self {
         let core = Arc::new(Core::new(deps));
         Services {
+            account: account::AccountService::new(core.clone()),
             catalogs: catalogs::CatalogService::new(core.clone()),
             bindings: bindings::BindingService::new(core.clone()),
             permissions: permissions::PermissionService::new(core.clone()),

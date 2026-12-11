@@ -36,6 +36,16 @@ impl RelationTuple {
         Self::new(object(parent, parent_id), "parent", object(child, child_id))
     }
 
+    /// `workspace` link from a workspace object (job, database instance) to
+    /// the workspace it lives in.
+    pub fn workspace(kind: AuthzKind, id: Uuid, workspace: Uuid) -> Self {
+        Self::new(
+            object(AuthzKind::Workspace, workspace),
+            "workspace",
+            object(kind, id),
+        )
+    }
+
     /// A direct grant (g_* relation) to a principal.
     pub fn grant(principal: &str, relation: impl Into<String>, kind: AuthzKind, id: Uuid) -> Self {
         Self::new(user(principal), relation, object(kind, id))

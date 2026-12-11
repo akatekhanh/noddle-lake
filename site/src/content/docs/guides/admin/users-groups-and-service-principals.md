@@ -48,6 +48,10 @@ Membership changes reach OpenFGA through the metastore's outbox before the SCIM 
 
 Service principals - identities for applications and automation - are planned with ADR-016, whose recommendation is OAuth client credentials from the same token service as users. They do not exist yet; use a development token name for automation in the meantime.
 
+## In the console
+
+The **Identity** area of the account console creates and deletes groups and adds or removes their members. There is no user directory yet, so you type principal names as free text. See [Identity in the tour](/get-started/tour-of-the-web-console/#identity).
+
 ## Next steps
 
 - [Privileges and ownership](/guides/governance/privileges-and-ownership/) - grant to a group.

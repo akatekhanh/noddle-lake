@@ -2,9 +2,11 @@
 //! one `lake-metastore` per test binary on `LAKE_E2E_PORT` (default 8481),
 //! killed by a shell watchdog when the test process exits. A test binary
 //! that calls `use_hybrid` first gets a hybrid metastore: no S3 or STS
-//! setting reaches it, and its agents hold the storage identities.
+//! setting reaches it, and its agents hold the storage identities. It keeps
+//! its records in its own database (`database`), never the dev metastore's.
 
 use super::build::{Profile, binary, target_dir};
+use super::database;
 use super::env::Env;
 use super::keys;
 use anyhow::{Context, Result, bail};
@@ -14,7 +16,6 @@ use std::time::{Duration, Instant};
 
 /// Env the metastore reads (shared interface); passed through from .env.
 const PASS_THROUGH: &[&str] = &[
-    "LAKE_DATABASE_URL",
     "LAKE_OPENFGA_URL",
     "LAKE_S3_BUCKET",
     "LAKE_METASTORE_ADMINS",
@@ -177,7 +178,9 @@ fn start() -> Result<String> {
         }
     }
     storage_env(&mut cmd, &env)?;
-    cmd.env("LAKE_DEV_AUTH", "1").env("LAKE_LISTEN", &addr);
+    cmd.env("LAKE_DATABASE_URL", database::ensure(&env)?)
+        .env("LAKE_DEV_AUTH", "1")
+        .env("LAKE_LISTEN", &addr);
     phase_two_env(&mut cmd, &env)?;
     cmd.spawn().context("spawn lake-metastore")?;
     let deadline = Instant::now() + Duration::from_secs(60);

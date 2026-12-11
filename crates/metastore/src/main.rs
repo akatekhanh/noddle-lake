@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
-use lake_metastore::adapters::grpc::{self, AgentRelay, AgentTls, StreamServices};
+use lake_metastore::adapters::grpc::{self, AgentRegistry, AgentRelay, AgentTls, StreamServices};
 use lake_metastore::adapters::http::{AppState, router};
 use lake_metastore::adapters::openfga::OpenFga;
 use lake_metastore::adapters::postgres::{self, PgJobQueue, PgOutboxRelay, PgUnitOfWorkFactory};
@@ -31,6 +31,7 @@ fn settings(cfg: &Config) -> Settings {
         gateway_url: cfg.scheduler.gateway_url.clone(),
         lease_secs: cfg.scheduler.lease_secs,
         job_token_ttl_secs: cfg.scheduler.job_token_ttl_secs,
+        deployment_mode: cfg.mode,
     }
 }
 
@@ -100,6 +101,7 @@ async fn start_agent_server(
     cfg: &Config,
     services: &Arc<Services>,
     relay: Option<Arc<AgentRelay>>,
+    registry: Arc<AgentRegistry>,
 ) -> anyhow::Result<()> {
     let Some(agent) = &cfg.scheduler.agent else {
         tracing::info!("agent stream server disabled (LAKE_AGENT_SERVER_TLS_* not set)");
@@ -109,6 +111,7 @@ async fn start_agent_server(
     let stream = StreamServices {
         scheduler: services.scheduler.clone(),
         relay,
+        registry,
     };
     let bound = grpc::spawn(agent.listen, tls, stream, Duration::from_secs(1)).await?;
     tracing::info!(listen = %bound, "agent stream server ready");
@@ -138,6 +141,7 @@ async fn main() -> anyhow::Result<()> {
         cfg.scheduler.data_token_key.as_deref(),
     ));
 
+    let registry = Arc::new(AgentRegistry::new());
     let services = Arc::new(Services::new(Deps {
         uow: Arc::new(PgUnitOfWorkFactory::new(pool.clone())),
         relay: relay.clone(),
@@ -148,6 +152,7 @@ async fn main() -> anyhow::Result<()> {
         tokens: tokens.clone(),
         clock: Arc::new(SystemClock),
         ids: Arc::new(RandomIds),
+        agents: registry.clone(),
         settings: settings(&cfg),
     }));
     let admins = Admins {
@@ -158,12 +163,15 @@ async fn main() -> anyhow::Result<()> {
         .bootstrap
         .ensure_metastore(Tenant::dev(), "dev", &admins)
         .await?;
+    postgres::backfill_subjects(&pool)
+        .await
+        .context("backfilling tuple subjects")?;
     relay.spawn_background(Duration::from_secs(2));
     let sweep_every = u64::try_from(cfg.scheduler.lease_secs / 3)
         .unwrap_or(1)
         .max(1);
     spawn_sweeper(services.clone(), Duration::from_secs(sweep_every));
-    start_agent_server(&cfg, &services, storage.relay).await?;
+    start_agent_server(&cfg, &services, storage.relay, registry).await?;
 
     let app = router(AppState {
         services,

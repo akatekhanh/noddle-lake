@@ -7,8 +7,8 @@ use uuid::Uuid;
 
 use super::{PgUnitOfWork, db_err};
 use crate::application::{AppError, AppResult};
-use crate::domain::{AclLevel, Job, JobKind, JobStatus};
-use crate::ports::JobRepository;
+use crate::domain::{AclLevel, Job, JobKind, JobQuery, JobStatus};
+use crate::ports::{JobRepository, StoredSubject};
 
 pub(super) const JOB_COLS: &str = "id, workspace_id, kind, status, owner, run_as, payload, attempt, max_attempts, \
      claimed_by, lease_expires_at, error, result, created_at, finished_at";
@@ -109,6 +109,27 @@ impl JobRepository for PgUnitOfWork {
         row.map(Job::try_from).transpose()
     }
 
+    async fn list(&mut self, workspace: Uuid, q: &JobQuery) -> AppResult<Vec<Job>> {
+        // Row-level security already confines rows to the tenant's workspace;
+        // the explicit filter keeps the query honest without it.
+        let sql = format!(
+            "SELECT {JOB_COLS} FROM jobs WHERE workspace_id = $1 \
+             AND ($2::text IS NULL OR status = $2) \
+             AND ($3::timestamptz IS NULL OR (created_at, id) < ($3::timestamptz, $4::uuid)) \
+             ORDER BY created_at DESC, id DESC LIMIT $5"
+        );
+        let rows: Vec<JobRow> = sqlx::query_as(&sql)
+            .bind(workspace)
+            .bind(q.status.map(JobStatus::as_str))
+            .bind(q.after.map(|k| k.created_at))
+            .bind(q.after.map(|k| k.id))
+            .bind(i64::try_from(q.limit).unwrap_or(i64::MAX))
+            .fetch_all(&mut *self.tx)
+            .await
+            .map_err(db_err)?;
+        rows.into_iter().map(Job::try_from).collect()
+    }
+
     async fn update(&mut self, j: &Job) -> AppResult<()> {
         update_job(&mut self.tx, j).await
     }
@@ -126,31 +147,44 @@ impl JobRepository for PgUnitOfWork {
             .collect()
     }
 
-    async fn acl_add(&mut self, job: Uuid, principal: &str, level: AclLevel) -> AppResult<bool> {
+    async fn acl_add(
+        &mut self,
+        job: Uuid,
+        principal: &str,
+        level: AclLevel,
+        subject: &str,
+    ) -> AppResult<bool> {
         let done = sqlx::query(
-            "INSERT INTO job_acl (account_id, workspace_id, job_id, principal, level) \
-             VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING",
+            "INSERT INTO job_acl (account_id, workspace_id, job_id, principal, level, subject) \
+             VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING",
         )
         .bind(self.tenant.account_id)
         .bind(self.tenant.workspace_id)
         .bind(job)
         .bind(principal)
         .bind(level.name())
+        .bind(subject)
         .execute(&mut *self.tx)
         .await
         .map_err(db_err)?;
         Ok(done.rows_affected() == 1)
     }
 
-    async fn acl_remove(&mut self, job: Uuid, principal: &str, level: AclLevel) -> AppResult<bool> {
-        let done =
-            sqlx::query("DELETE FROM job_acl WHERE job_id = $1 AND principal = $2 AND level = $3")
-                .bind(job)
-                .bind(principal)
-                .bind(level.name())
-                .execute(&mut *self.tx)
-                .await
-                .map_err(db_err)?;
-        Ok(done.rows_affected() == 1)
+    async fn acl_remove(
+        &mut self,
+        job: Uuid,
+        principal: &str,
+        level: AclLevel,
+    ) -> AppResult<Option<StoredSubject>> {
+        let row: Option<(Option<String>,)> = sqlx::query_as(
+            "DELETE FROM job_acl WHERE job_id = $1 AND principal = $2 AND level = $3 RETURNING subject",
+        )
+        .bind(job)
+        .bind(principal)
+        .bind(level.name())
+        .fetch_optional(&mut *self.tx)
+        .await
+        .map_err(db_err)?;
+        Ok(row.map(|(subject,)| StoredSubject(subject)))
     }
 }

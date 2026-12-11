@@ -3,10 +3,12 @@
 
 pub mod agent;
 pub mod build;
+pub mod database;
 pub mod env;
 pub mod gateway;
 pub mod keys;
 pub mod metastore;
+pub mod oltp_cleanup;
 pub mod process;
 pub mod sockets;
 pub mod worker;

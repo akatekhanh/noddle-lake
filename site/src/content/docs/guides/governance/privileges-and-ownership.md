@@ -131,10 +131,14 @@ A table with a policy is never readable through raw storage access unless the po
 
 An engine the platform does not run - your DuckDB, Spark or PyIceberg with your token - is an external caller. Besides the usual privileges it needs `EXTERNAL USE SCHEMA` on the schema before the catalog vends storage credentials, even if it owns the table or holds `ALL PRIVILEGES` (AC-PERM-08). Platform job workers acting for you are internal and do not need it. A table with a row filter or column mask is never vended to an external engine at all (see [Policies and storage credentials](#policies-and-storage-credentials)).
 
+## In the console
+
+Every catalog, schema and table in the **Catalog** area has a **Permissions** tab. **Grant** and the revoke controls show only when you effectively hold `MANAGE`; otherwise you see only your own grants. **Explain access** lists a principal's effective privileges with their sources. A table's **Policies** tab sets and removes the row filter and column masks. See [How permissions show](/get-started/tour-of-the-web-console/#how-permissions-show).
+
 ## Next steps
 
 - [Privileges reference](/reference/generated/privileges/) - the full matrix and ownership rules.
 - [Workspaces and bindings](/guides/governance/workspaces-and-bindings/) - the workspace side of every check.
 - [Storage credentials](/guides/governance/storage-credentials/) - what a granted engine receives.
 - [REST API: policies](/reference/generated/rest-api/#policies) - every row filter and column mask operation.
-- [Quickstart: try a row filter](/get-started/quickstart-local-stack/#14-optional-try-a-row-filter) - two users, one mart, different rows.
+- [Quickstart: try a row filter](/get-started/quickstart-local-stack/#7-optional-try-a-row-filter) - two users, one mart, different rows.

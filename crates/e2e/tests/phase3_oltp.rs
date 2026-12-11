@@ -2,8 +2,12 @@
 //! is the lake table at one snapshot, and a change feed brings Postgres
 //! inserts, updates and deletes into the lake exactly once in effect, also
 //! across a crash between the lake commit and the slot advance.
+//!
+//! Every feed a test creates is deleted when the test ends, pass or fail
+//! (`FeedCleanup`), so its replication slot does not outlive the test.
 
 use lake_e2e::clients::oltp::OltpDb;
+use lake_e2e::harness::oltp_cleanup::{FeedCleanup, sweep_stale_slots_once};
 use lake_e2e::harness::{AgentProcess, Sandbox, Stack, exclusive, unique};
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -170,8 +174,16 @@ impl Feed {
     }
 }
 
+/// The stack for a test that creates feeds, after dropping the slots of
+/// feeds an earlier run left behind.
+async fn feed_stack() -> anyhow::Result<Stack> {
+    let stack = Stack::up()?;
+    sweep_stale_slots_once(&stack.storage.env).await?;
+    Ok(stack)
+}
+
 /// An empty lake table fed from `public.src` (id primary key, v text).
-async fn feed(stack: &Stack) -> anyhow::Result<Feed> {
+async fn feed(stack: &Stack, cleanup: &FeedCleanup) -> anyhow::Result<Feed> {
     let sb = stack.sandbox(OWNER, &[]).await?;
     let name = unique("fed");
     let table = format!("lake.{}.{name}", sb.schema);
@@ -189,14 +201,11 @@ async fn feed(stack: &Stack) -> anyhow::Result<Feed> {
         .user(OWNER)
         .create_change_feed(&instance, "src", &target)
         .await?;
+    let id = created["id"].as_str().unwrap_or_default().to_string();
+    cleanup.track(&id);
     // The first run creates the publication and the slot; WAL from here on is fed.
     wait_ok(stack, &created["last_job_id"]).await?;
-    Ok(Feed {
-        sb,
-        table,
-        id: created["id"].as_str().unwrap_or_default().to_string(),
-        pg,
-    })
+    Ok(Feed { sb, table, id, pg })
 }
 
 fn row(id: &str, v: &str) -> Vec<Option<String>> {
@@ -233,9 +242,10 @@ async fn crash_after_lake_commit(stack: &Stack, f: &mut Feed) -> anyhow::Result<
 #[tokio::test]
 async fn a_change_feed_applies_each_transaction_once_also_after_a_crash() {
     let _serial = exclusive().await;
-    let stack = Stack::up().unwrap();
+    let cleanup = FeedCleanup::new(OWNER);
+    let stack = feed_stack().await.unwrap();
     let mut agent = AgentProcess::start("agent-1").unwrap();
-    let mut f = feed(&stack).await.unwrap();
+    let mut f = feed(&stack, &cleanup).await.unwrap();
     for sql in [
         "INSERT INTO src VALUES (1, 'a'), (2, 'b'), (3, 'c')",
         "UPDATE src SET v = 'b2' WHERE id = 2",
@@ -321,7 +331,8 @@ async fn change_during_backfill(pg: &mut OltpDb, slot: &str) -> anyhow::Result<(
 #[tokio::test]
 async fn a_new_feed_backfills_existing_rows_and_rows_changed_meanwhile() {
     let _serial = exclusive().await;
-    let stack = Stack::up().unwrap();
+    let cleanup = FeedCleanup::new(OWNER);
+    let stack = feed_stack().await.unwrap();
     let sb = stack.sandbox(OWNER, &[]).await.unwrap();
     let name = unique("bf");
     let table = format!("lake.{}.{name}", sb.schema);
@@ -353,6 +364,7 @@ async fn a_new_feed_backfills_existing_rows_and_rows_changed_meanwhile() {
         .create_change_feed(&instance, "src", &target)
         .await
         .unwrap();
+    cleanup.track(created["id"].as_str().unwrap());
     let slot = created["slot_name"].as_str().unwrap().to_string();
     change_during_backfill(&mut pg, &slot).await.unwrap();
     let job = wait_ok(&stack, &created["last_job_id"]).await.unwrap();
@@ -394,7 +406,8 @@ fn slot_queries(slot: &str) -> (String, String) {
 #[tokio::test]
 async fn deleting_a_synced_table_or_a_feed_drops_its_table_or_slot() {
     let _serial = exclusive().await;
-    let stack = Stack::up().unwrap();
+    let cleanup = FeedCleanup::new(OWNER);
+    let stack = feed_stack().await.unwrap();
     let sb = stack.sandbox(OWNER, &[]).await.unwrap();
     let (name, _) = orders(&stack, &sb).unwrap();
     let _agent = AgentProcess::start("agent-1").unwrap();
@@ -421,6 +434,7 @@ async fn deleting_a_synced_table_or_a_feed_drops_its_table_or_slot() {
         .create_change_feed(&instance, "src", &target)
         .await
         .unwrap();
+    cleanup.track(feed["id"].as_str().unwrap());
     wait_ok(&stack, &feed["last_job_id"]).await.unwrap();
     let (slot_exists, publication) = slot_queries(feed["slot_name"].as_str().unwrap());
     assert!(pg.holds(&slot_exists).await.unwrap());

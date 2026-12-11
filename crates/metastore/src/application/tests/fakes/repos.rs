@@ -6,8 +6,8 @@ use uuid::Uuid;
 use super::MemUow;
 use crate::application::{AppError, AppResult};
 use crate::domain::{
-    AclLevel, BindingType, Catalog, CatalogBinding, Grant, Job, Metastore, Schema, SecurableKind,
-    Table, TableState,
+    AclLevel, BindingType, Catalog, CatalogBinding, Grant, Job, JobQuery, Metastore, Schema,
+    SecurableKind, Table, TableState,
 };
 use crate::ports::*;
 
@@ -223,41 +223,50 @@ impl GrantRepository for MemUow {
             .work
             .grants
             .iter()
-            .filter(|(k, i, _)| *k == kind && *i == id)
-            .map(|(_, _, g)| g.clone())
+            .filter(|(k, i, _, _)| *k == kind && *i == id)
+            .map(|(_, _, g, _)| g.clone())
             .collect())
     }
-    async fn add(
-        &mut self,
-        kind: SecurableKind,
-        id: Uuid,
-        g: &Grant,
-        _by: &str,
-    ) -> AppResult<bool> {
+    async fn add(&mut self, kind: SecurableKind, id: Uuid, row: NewGrant<'_>) -> AppResult<bool> {
         if self
             .work
             .grants
             .iter()
-            .any(|(k, i, x)| *k == kind && *i == id && x == g)
+            .any(|(k, i, x, _)| *k == kind && *i == id && x == row.grant)
         {
             return Ok(false);
         }
-        self.work.grants.push((kind, id, g.clone()));
+        self.work
+            .grants
+            .push((kind, id, row.grant.clone(), row.subject.to_string()));
         Ok(true)
     }
-    async fn remove(&mut self, kind: SecurableKind, id: Uuid, g: &Grant) -> AppResult<bool> {
-        let before = self.work.grants.len();
-        self.work
+    async fn remove(
+        &mut self,
+        kind: SecurableKind,
+        id: Uuid,
+        g: &Grant,
+    ) -> AppResult<Option<StoredSubject>> {
+        let at = self
+            .work
             .grants
-            .retain(|(k, i, x)| !(*k == kind && *i == id && x == g));
-        Ok(self.work.grants.len() != before)
+            .iter()
+            .position(|(k, i, x, _)| *k == kind && *i == id && x == g);
+        Ok(at.map(|at| StoredSubject(Some(self.work.grants.remove(at).3))))
     }
-    async fn remove_all(&mut self, kind: SecurableKind, id: Uuid) -> AppResult<Vec<Grant>> {
-        let gone = GrantRepository::list(self, kind, id).await?;
-        self.work
-            .grants
-            .retain(|(k, i, _)| !(*k == kind && *i == id));
-        Ok(gone)
+    async fn remove_all(
+        &mut self,
+        kind: SecurableKind,
+        id: Uuid,
+    ) -> AppResult<Vec<(Grant, StoredSubject)>> {
+        let (gone, kept) = std::mem::take(&mut self.work.grants)
+            .into_iter()
+            .partition(|(k, i, _, _)| *k == kind && *i == id);
+        self.work.grants = kept;
+        Ok(gone
+            .into_iter()
+            .map(|(_, _, g, s)| (g, StoredSubject(Some(s))))
+            .collect())
     }
 }
 
@@ -270,6 +279,21 @@ impl JobRepository for MemUow {
     async fn get(&mut self, id: Uuid) -> AppResult<Option<Job>> {
         Ok(self.work.jobs.iter().find(|j| j.id == id).cloned())
     }
+    async fn list(&mut self, workspace: Uuid, q: &JobQuery) -> AppResult<Vec<Job>> {
+        let order = |j: &Job| (j.created_at, j.id);
+        let mut v: Vec<Job> = self
+            .work
+            .jobs
+            .iter()
+            .filter(|j| j.workspace_id == workspace)
+            .filter(|j| q.status.is_none_or(|s| j.status == s))
+            .filter(|j| q.after.is_none_or(|a| order(j) < (a.created_at, a.id)))
+            .cloned()
+            .collect();
+        v.sort_by_key(|j| std::cmp::Reverse(order(j)));
+        v.truncate(q.limit);
+        Ok(v)
+    }
     async fn update(&mut self, j: &Job) -> AppResult<()> {
         if let Some(x) = self.work.jobs.iter_mut().find(|x| x.id == j.id) {
             *x = j.clone();
@@ -281,27 +305,35 @@ impl JobRepository for MemUow {
             .work
             .acl
             .iter()
-            .filter(|(j, _, _)| *j == job)
-            .map(|(_, p, l)| (p.clone(), *l))
+            .filter(|(j, _, _, _)| *j == job)
+            .map(|(_, p, l, _)| (p.clone(), *l))
             .collect())
     }
-    async fn acl_add(&mut self, job: Uuid, p: &str, l: AclLevel) -> AppResult<bool> {
+    async fn acl_add(&mut self, job: Uuid, p: &str, l: AclLevel, subject: &str) -> AppResult<bool> {
         if self
             .work
             .acl
             .iter()
-            .any(|(j, x, y)| *j == job && x == p && *y == l)
+            .any(|(j, x, y, _)| *j == job && x == p && *y == l)
         {
             return Ok(false);
         }
-        self.work.acl.push((job, p.to_string(), l));
-        Ok(true)
-    }
-    async fn acl_remove(&mut self, job: Uuid, p: &str, l: AclLevel) -> AppResult<bool> {
-        let before = self.work.acl.len();
         self.work
             .acl
-            .retain(|(j, x, y)| !(*j == job && x == p && *y == l));
-        Ok(before != self.work.acl.len())
+            .push((job, p.to_string(), l, subject.to_string()));
+        Ok(true)
+    }
+    async fn acl_remove(
+        &mut self,
+        job: Uuid,
+        p: &str,
+        l: AclLevel,
+    ) -> AppResult<Option<StoredSubject>> {
+        let at = self
+            .work
+            .acl
+            .iter()
+            .position(|(j, x, y, _)| *j == job && x == p && *y == l);
+        Ok(at.map(|at| StoredSubject(Some(self.work.acl.remove(at).3))))
     }
 }

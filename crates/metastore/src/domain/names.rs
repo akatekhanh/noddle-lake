@@ -39,6 +39,55 @@ impl fmt::Display for Name {
     }
 }
 
+/// A principal as grants, ACLs, members and owners name it: a user name
+/// (an email under SCIM and OIDC) or a group's display name.
+///
+/// One strict rule everywhere a name can become a tuple subject, so nothing
+/// the authorization store would refuse is ever committed (security review
+/// 2026-12-11, finding 4). It follows OpenFGA's id syntax: at most 255
+/// characters, no whitespace or control characters, and none of `:` (type
+/// separator), `#` (userset separator) or `*` (wildcard). `@` and `.` are
+/// allowed, because user names are emails; development tokens still split
+/// `<name>@<workspace>` at the first `@`, so they cannot carry one.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PrincipalName(String);
+
+impl PrincipalName {
+    pub const MAX_LEN: usize = 255;
+    pub const FORBIDDEN: [char; 3] = [':', '#', '*'];
+
+    pub fn parse(raw: &str) -> Result<Self, DomainError> {
+        let err = |why| Err(DomainError::InvalidName(raw.to_string(), why));
+        if raw.is_empty() {
+            return err("a principal name must not be empty");
+        }
+        if raw.chars().count() > Self::MAX_LEN {
+            return err("a principal name is at most 255 characters");
+        }
+        if raw.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return err("a principal name has no whitespace or control characters");
+        }
+        if raw.chars().any(|c| Self::FORBIDDEN.contains(&c)) {
+            return err("a principal name must not contain ':', '#' or '*'");
+        }
+        Ok(PrincipalName(raw.to_string()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn into_string(self) -> String {
+        self.0
+    }
+}
+
+impl fmt::Display for PrincipalName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 fn split<const N: usize>(raw: &str) -> Result<[Name; N], DomainError> {
     let wrong_count = || DomainError::InvalidName(raw.to_string(), "wrong number of name parts");
     let names: Vec<Name> = raw.split('.').map(Name::parse).collect::<Result<_, _>>()?;
@@ -89,6 +138,25 @@ mod tests {
         assert!(Name::parse("a.b").is_err());
         assert!(Name::parse(" a").is_err());
         assert!(Name::parse(&"x".repeat(256)).is_err());
+    }
+
+    #[test]
+    fn principal_names_follow_the_tuple_id_syntax() {
+        for ok in ["alice", "alice@example.com", "data-eng_2", "a.b"] {
+            assert!(PrincipalName::parse(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "",
+            "a b",
+            " a",
+            "*",
+            "a:b",
+            "a#member",
+            "tab\t",
+            &"x".repeat(256),
+        ] {
+            assert!(PrincipalName::parse(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

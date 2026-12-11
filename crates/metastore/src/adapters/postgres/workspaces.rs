@@ -7,7 +7,7 @@ use uuid::Uuid;
 use super::{PgUnitOfWork, db_err};
 use crate::application::AppResult;
 use crate::domain::{AdminLevel, Workspace};
-use crate::ports::WorkspaceRepository;
+use crate::ports::{StoredSubject, WorkspaceRepository};
 
 #[derive(sqlx::FromRow)]
 struct WorkspaceRow {
@@ -99,15 +99,17 @@ impl WorkspaceRepository for PgUnitOfWork {
         workspace: Uuid,
         principal: &str,
         role: AdminLevel,
+        subject: &str,
     ) -> AppResult<bool> {
         let done = sqlx::query(
-            "INSERT INTO workspace_members (account_id, workspace_id, principal, role) VALUES ($1, $2, $3, $4) \
-             ON CONFLICT DO NOTHING",
+            "INSERT INTO workspace_members (account_id, workspace_id, principal, role, subject) \
+             VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING",
         )
         .bind(self.tenant.account_id)
         .bind(workspace)
         .bind(principal)
         .bind(role.name())
+        .bind(subject)
         .execute(&mut *self.tx)
         .await
         .map_err(db_err)?;
@@ -119,16 +121,17 @@ impl WorkspaceRepository for PgUnitOfWork {
         workspace: Uuid,
         principal: &str,
         role: AdminLevel,
-    ) -> AppResult<bool> {
-        let done = sqlx::query(
-            "DELETE FROM workspace_members WHERE workspace_id = $1 AND principal = $2 AND role = $3",
+    ) -> AppResult<Option<StoredSubject>> {
+        let row: Option<(Option<String>,)> = sqlx::query_as(
+            "DELETE FROM workspace_members WHERE workspace_id = $1 AND principal = $2 AND role = $3 \
+             RETURNING subject",
         )
         .bind(workspace)
         .bind(principal)
         .bind(role.name())
-        .execute(&mut *self.tx)
+        .fetch_optional(&mut *self.tx)
         .await
         .map_err(db_err)?;
-        Ok(done.rows_affected() == 1)
+        Ok(row.map(|(subject,)| StoredSubject(subject)))
     }
 }

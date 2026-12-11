@@ -100,3 +100,34 @@ async fn responses_without_grants_pass_unchanged() {
         .unwrap();
     assert_eq!(out, body);
 }
+
+#[tokio::test]
+async fn a_grant_planted_in_table_properties_is_never_minted() {
+    let signer = Signer::new();
+    let minter = Arc::new(FakeMinter::default());
+    let token = signer.sign(&grant(later()));
+    let body = json!({
+        "metadata": {"format-version": 2, "properties": {"noddle.storage-grant": token}},
+        "config": {},
+    });
+    let out = proxy(&signer, minter.clone())
+        .swap_grants(Bytes::from(body.to_string()))
+        .await
+        .unwrap();
+    let value: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(value, body);
+    assert!(minter.0.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_grant_about_to_expire_is_refused_without_minting() {
+    let signer = Signer::new();
+    let minter = Arc::new(FakeMinter::default());
+    let token = signer.sign(&grant(chrono::Utc::now().timestamp() + 30));
+    let failure = proxy(&signer, minter.clone())
+        .swap_grants(load_table(&token))
+        .await
+        .unwrap_err();
+    assert_eq!(failure.status, StatusCode::FORBIDDEN);
+    assert!(minter.0.lock().unwrap().is_empty());
+}

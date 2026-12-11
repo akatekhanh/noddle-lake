@@ -1,0 +1,233 @@
+//! Console support over the fakes: getCurrentPrincipal,
+//! getEffectivePermissions, getSchema, listAccountWorkspaces,
+//! listAccountWorkspaceMembers, getDataPlanes.
+
+use chrono::Utc;
+
+use super::super::AppError;
+use super::super::permissions::{RawChange, SecurableRef};
+use super::fakes::{Harness, harness};
+use super::{ext, int, seed};
+use crate::domain::effective::SourceKind;
+use crate::domain::tuple::user;
+use crate::domain::{AdminLevel, ConnectedAgent, Privilege, Tenant};
+
+const TABLE: SecurableRef<'static> = SecurableRef {
+    securable_type: "table",
+    full_name: "c.s.t",
+};
+
+fn deny(h: &Harness, relations: &[&str]) {
+    let mut denied = h.authz.denied.lock().unwrap();
+    denied.extend(relations.iter().map(|r| r.to_string()));
+}
+
+async fn grant(h: &Harness, on: SecurableRef<'_>, principal: &str, privilege: &str) {
+    let change = vec![RawChange {
+        principal: principal.into(),
+        add: vec![privilege.into()],
+        remove: vec![],
+    }];
+    h.services
+        .permissions
+        .update(&int("admin"), on, change)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn me_reads_roles_from_the_authorizer_and_groups_from_the_directory() {
+    let h = harness();
+    seed(&h).await;
+    deny(&h, &["can_account_admin", "can_workspace_admin"]);
+    h.authz.take();
+    let me = h.services.account.me(&ext("bob")).await.unwrap();
+    assert_eq!(me.name, "bob");
+    assert_eq!(me.id, ext("bob").id());
+    assert!(!me.account_admin);
+    assert_eq!(me.workspace_id, Tenant::dev().workspace_id);
+    let names: Vec<_> = me.workspaces.iter().map(|w| w.name.as_str()).collect();
+    assert_eq!(names, ["default", "w2"]);
+    assert!(me.workspaces.iter().all(|w| w.level == AdminLevel::Member));
+    assert_eq!(me.groups, ["eng"]);
+    let asked = h.authz.explained.lock().unwrap().clone();
+    assert!(asked.iter().all(|(subject, _)| *subject == user("bob")));
+    assert!(
+        h.authz.take().len() == 1,
+        "only the workspace gate is a check"
+    );
+}
+
+#[tokio::test]
+async fn effective_permissions_name_their_sources() {
+    let h = harness();
+    seed(&h).await;
+    grant(
+        &h,
+        SecurableRef {
+            securable_type: "schema",
+            full_name: "c.s",
+        },
+        "eng",
+        "SELECT",
+    )
+    .await;
+    grant(&h, TABLE, "bob", "ALL PRIVILEGES").await;
+    deny(&h, &["can_manage"]);
+    h.authz.take();
+    let e = h
+        .services
+        .permissions
+        .effective(&ext("bob"), TABLE, None)
+        .await
+        .unwrap();
+    assert_eq!(e.principal, "bob");
+    let held: Vec<_> = e.privileges.iter().map(|p| p.privilege).collect();
+    assert_eq!(held, [Privilege::Select, Privilege::Modify]);
+    let select: Vec<_> = e.privileges[0].sources.iter().map(|s| s.kind).collect();
+    assert_eq!(select, [SourceKind::Direct, SourceKind::Inherited]);
+    assert_eq!(e.privileges[0].sources[1].group.as_deref(), Some("eng"));
+    assert_eq!(
+        e.privileges[1].sources[0].granted,
+        Some(Privilege::AllPrivileges)
+    );
+    // Asking about oneself needs no MANAGE: only the gate was checked.
+    assert_eq!(h.authz.take().len(), 1);
+}
+
+#[tokio::test]
+async fn only_the_authorizer_decides_what_is_effective() {
+    let h = harness();
+    seed(&h).await;
+    grant(&h, TABLE, "bob", "SELECT").await;
+    // SELECT is granted, but USE SCHEMA is missing: can_select says no.
+    deny(&h, &["can_select"]);
+    let e = h
+        .services
+        .permissions
+        .effective(&int("admin"), TABLE, Some("bob"))
+        .await
+        .unwrap();
+    assert!(
+        e.privileges
+            .iter()
+            .all(|p| p.privilege != Privilege::Select)
+    );
+    // The fake says yes to can_modify; nothing explains it, and it is still
+    // reported, because the authorizer is the judge.
+    let modify = e
+        .privileges
+        .iter()
+        .find(|p| p.privilege == Privilege::Modify);
+    assert!(modify.is_some_and(|m| m.sources.is_empty()), "{e:?}");
+}
+
+#[tokio::test]
+async fn asking_about_someone_else_needs_manage() {
+    let h = harness();
+    seed(&h).await;
+    deny(&h, &["can_manage"]);
+    let err = h
+        .services
+        .permissions
+        .effective(&ext("eve"), TABLE, Some("bob"))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AppError::PermissionDenied(_)), "{err:?}");
+    let ok = h
+        .services
+        .permissions
+        .effective(&ext("eve"), TABLE, Some("eve"))
+        .await;
+    assert!(ok.is_ok());
+}
+
+#[tokio::test]
+async fn owners_and_metastore_admins_are_sources() {
+    let h = harness();
+    seed(&h).await;
+    let catalog = SecurableRef {
+        securable_type: "catalog",
+        full_name: "c",
+    };
+    let e = h
+        .services
+        .permissions
+        .effective(&int("admin"), catalog, None)
+        .await
+        .unwrap();
+    let browse = e
+        .privileges
+        .iter()
+        .find(|p| p.privilege == Privilege::Browse)
+        .unwrap();
+    let kinds: Vec<_> = browse.sources.iter().map(|s| s.kind).collect();
+    assert_eq!(kinds, [SourceKind::Ownership, SourceKind::MetastoreAdmin]);
+}
+
+#[tokio::test]
+async fn get_schema_is_checked_on_use_schema() {
+    let h = harness();
+    seed(&h).await;
+    let s = h
+        .services
+        .catalogs
+        .get_schema(&ext("bob"), "c.s")
+        .await
+        .unwrap();
+    assert_eq!((s.catalog_name.as_str(), s.name.as_str()), ("c", "s"));
+    let missing = h.services.catalogs.get_schema(&ext("bob"), "c.nope").await;
+    assert!(matches!(missing, Err(AppError::NotFound(..))));
+    deny(&h, &["can_use_schema"]);
+    let denied = h.services.catalogs.get_schema(&ext("bob"), "c.s").await;
+    assert!(matches!(denied, Err(AppError::PermissionDenied(_))));
+}
+
+#[tokio::test]
+async fn account_views_are_for_account_admins() {
+    let h = harness();
+    seed(&h).await;
+    let all = h.services.account.workspaces(&int("admin")).await.unwrap();
+    let w2 = all.iter().find(|w| w.workspace.name == "w2").unwrap();
+    assert_eq!((w2.member_count, w2.admin_count), (1, 1));
+    h.agents.0.lock().unwrap().push(ConnectedAgent {
+        agent_id: "agent-a".into(),
+        version: "1".into(),
+        capabilities: vec!["sql".into()],
+        connected_at: Utc::now(),
+        last_heartbeat_at: None,
+        free_slots: 2,
+        running_jobs: 0,
+    });
+    let planes = h.services.account.data_planes(&int("admin")).await.unwrap();
+    assert_eq!(planes.deployment_mode.as_str(), "saas");
+    assert_eq!(planes.agents.len(), 1);
+    deny(&h, &["can_account_admin"]);
+    let e = h.services.account.workspaces(&ext("bob")).await;
+    assert!(matches!(e, Err(AppError::PermissionDenied(_))));
+    let e = h.services.account.data_planes(&ext("bob")).await;
+    assert!(matches!(e, Err(AppError::PermissionDenied(_))));
+}
+
+#[tokio::test]
+async fn account_admins_list_the_members_of_any_workspace() {
+    let h = harness();
+    let seeded = seed(&h).await;
+    let account = &h.services.account;
+    let admin = int("admin");
+    let members = account.members(&admin, &seeded.workspace).await.unwrap();
+    let rows: Vec<_> = members
+        .iter()
+        .map(|m| (m.principal.as_str(), m.roles.clone()))
+        .collect();
+    assert_eq!(rows, [("admin", vec![AdminLevel::WorkspaceAdmin])]);
+    let missing = account.members(&admin, "not-a-uuid").await;
+    assert!(
+        matches!(missing, Err(AppError::NotFound(..))),
+        "{missing:?}"
+    );
+
+    deny(&h, &["can_account_admin"]);
+    let e = account.members(&ext("bob"), &seeded.workspace).await;
+    assert!(matches!(e, Err(AppError::PermissionDenied(_))), "{e:?}");
+}

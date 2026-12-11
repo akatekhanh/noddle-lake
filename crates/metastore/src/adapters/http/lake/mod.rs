@@ -1,13 +1,14 @@
 //! Our extensions under /api/1.0/lake: jobs here; workspaces and serving in
 //! their own modules.
 
+pub mod account;
 pub mod oltp;
 pub mod policies;
 pub mod serving;
 pub mod workspaces;
 
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -16,8 +17,9 @@ use super::AppState;
 use super::auth::Caller;
 use super::error::UcError;
 use super::uc::dto::{PermissionsList, UpdatePermissions};
-use crate::application::jobs::SubmitJob;
-use crate::domain::Job;
+use crate::application::catalogs::PageRequest;
+use crate::application::jobs::{ListJobs, SubmitJob};
+use crate::domain::JobView;
 
 #[derive(Deserialize)]
 pub struct SubmitJobRequest {
@@ -27,6 +29,22 @@ pub struct SubmitJobRequest {
     pub payload: Value,
 }
 
+#[derive(Deserialize)]
+pub struct ListJobsQuery {
+    pub state: Option<String>,
+    pub max_results: Option<i64>,
+    pub page_token: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct JobPage {
+    pub jobs: Vec<JobDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_page_token: Option<String>,
+}
+
+/// The Job schema. The payload is the public one (JobPayload); a job's
+/// catalog token never appears here, it rides the agent stream only.
 #[derive(Serialize)]
 pub struct JobDto {
     pub id: String,
@@ -43,10 +61,15 @@ pub struct JobDto {
     pub result: Option<Value>,
     pub created_at: i64,
     pub finished_at: Option<i64>,
+    pub payload: Value,
+    pub caller_level: Option<&'static str>,
 }
 
-impl From<Job> for JobDto {
-    fn from(j: Job) -> Self {
+impl From<JobView> for JobDto {
+    fn from(v: JobView) -> Self {
+        let payload = v.payload();
+        let caller_level = v.caller_level.map(|l| l.name());
+        let j = v.job;
         JobDto {
             id: j.id.to_string(),
             workspace_id: j.workspace_id.to_string(),
@@ -62,8 +85,30 @@ impl From<Job> for JobDto {
             result: j.result,
             created_at: j.created_at.timestamp_millis(),
             finished_at: j.finished_at.map(|t| t.timestamp_millis()),
+            payload,
+            caller_level,
         }
     }
+}
+
+/// One page of the calling workspace's jobs the caller may view, newest first.
+pub async fn list_jobs(
+    State(s): State<AppState>,
+    Caller(p): Caller,
+    Query(q): Query<ListJobsQuery>,
+) -> Result<Json<JobPage>, UcError> {
+    let req = ListJobs {
+        state: q.state,
+        page: PageRequest {
+            max_results: q.max_results,
+            page_token: q.page_token,
+        },
+    };
+    let (views, next) = s.services.jobs.list(&p, req).await?;
+    Ok(Json(JobPage {
+        jobs: views.into_iter().map(Into::into).collect(),
+        next_page_token: next,
+    }))
 }
 
 /// P-PLANE-01: the job is recorded and 202 returned; nothing runs inline.

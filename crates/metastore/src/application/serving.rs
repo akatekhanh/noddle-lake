@@ -163,11 +163,7 @@ impl ServingService {
         let mut uow = self.core.begin(p.tenant).await?;
         uow.principals().record(p.id(), &p.name).await?;
         uow.commit().await?;
-        let claims = DataTokenClaims {
-            sub: p.id(),
-            ws: p.tenant.workspace_id,
-            exp: expires_at.timestamp(),
-        };
+        let claims = DataTokenClaims::new(p.id(), p.tenant.workspace_id, expires_at.timestamp());
         Ok(DataToken {
             token: self.core.deps.tokens.sign_data(&claims)?,
             expires_at,

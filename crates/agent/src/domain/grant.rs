@@ -21,19 +21,34 @@ pub enum GrantError {
     BadSignature,
     #[error("the storage grant has expired")]
     Expired,
+    #[error("the storage grant expires too soon to mint credentials for it; load the table again")]
+    TooShort,
     #[error("the storage grant names no table prefix")]
     BadPrefix,
 }
 
-/// STS session bounds (AC-CRED-01: at most one hour).
+/// STS session bounds (AC-CRED-01: at most one hour). STS backends
+/// (AWS, RustFS, MinIO) refuse sessions shorter than 15 minutes, so a
+/// minted credential cannot end at an arbitrary grant expiry.
 const MIN_SESSION_SECS: i64 = 900;
 const MAX_SESSION_SECS: i64 = 3600;
+/// How long minted credentials may outlive their grant: a grant is swapped
+/// only while it has at least `MIN_SESSION_SECS - MAX_OVERRUN_SECS` left.
+/// Fresh grants of the shortest lifetime the control plane issues (900 s)
+/// still mint for a minute after they were signed.
+const MAX_OVERRUN_SECS: i64 = 60;
 
 impl VerifiedGrant {
-    /// Refuses an expired grant or one that names a whole bucket.
+    /// Refuses an expired grant, one with too little time left for a
+    /// minimum STS session (minted credentials would outlive it by more
+    /// than `MAX_OVERRUN_SECS`), and one that names a whole bucket.
     pub fn check(self, now_unix_s: i64) -> Result<Self, GrantError> {
-        if self.expires_at_unix_s <= now_unix_s {
+        let left = self.expires_at_unix_s - now_unix_s;
+        if left <= 0 {
             return Err(GrantError::Expired);
+        }
+        if left < MIN_SESSION_SECS - MAX_OVERRUN_SECS {
+            return Err(GrantError::TooShort);
         }
         let (_, prefix) = split_prefix(&self.location_prefix).ok_or(GrantError::BadPrefix)?;
         if prefix.trim_matches('/').is_empty() {
@@ -50,7 +65,8 @@ impl VerifiedGrant {
     }
 
     /// Lifetime of the credentials minted for this grant: the time it has
-    /// left, within the STS bounds (a session cannot be shorter than 15 min).
+    /// left, within the STS bounds (a session cannot be shorter than 15 min;
+    /// `check` bounds what that adds past the grant's expiry).
     pub fn session_secs(&self, now_unix_s: i64) -> u32 {
         let left = (self.expires_at_unix_s - now_unix_s).clamp(MIN_SESSION_SECS, MAX_SESSION_SECS);
         u32::try_from(left).unwrap_or(900)
@@ -85,14 +101,14 @@ mod tests {
             Err(GrantError::Expired)
         );
         assert_eq!(
-            grant("s3://lake/", 200).check(100),
+            grant("s3://lake/", 1000).check(100),
             Err(GrantError::BadPrefix)
         );
         assert_eq!(
-            grant("http://x/a/", 200).check(100),
+            grant("http://x/a/", 1000).check(100),
             Err(GrantError::BadPrefix)
         );
-        let ok = grant("s3://lake/a/b", 200).check(100).unwrap();
+        let ok = grant("s3://lake/a/b", 1000).check(100).unwrap();
         assert_eq!(
             ok.bucket_and_prefix(),
             Some(("lake".to_string(), "a/b/".to_string()))
@@ -100,5 +116,24 @@ mod tests {
         assert_eq!(ok.session_secs(100), 900);
         assert_eq!(grant("s3://lake/a/", 100 + 3000).session_secs(100), 3000);
         assert_eq!(grant("s3://lake/a/", 100 + 9000).session_secs(100), 3600);
+    }
+
+    #[test]
+    fn a_grant_near_its_expiry_mints_nothing() {
+        // Minted sessions last at least 900 s: a grant with 1 s left would
+        // otherwise hand out keys for 15 more minutes, and could be
+        // swapped again and again until it expired.
+        assert_eq!(
+            grant("s3://lake/a/", 101).check(100),
+            Err(GrantError::TooShort)
+        );
+        assert_eq!(
+            grant("s3://lake/a/", 100 + 839).check(100),
+            Err(GrantError::TooShort)
+        );
+        let fresh = grant("s3://lake/a/", 100 + 840).check(100).unwrap();
+        let overrun = 100 + i64::from(fresh.session_secs(100)) - fresh.expires_at_unix_s;
+        assert!(overrun <= MAX_OVERRUN_SECS, "{overrun}");
+        assert!(grant("s3://lake/a/", 100 + 900).check(100).is_ok());
     }
 }

@@ -6,8 +6,8 @@ use uuid::Uuid;
 use super::MemUow;
 use super::repos::{dup, page};
 use crate::application::AppResult;
-use crate::domain::{ChangeFeed, DatabaseInstance, InstanceLevel, SyncedTable};
-use crate::ports::OltpRepository;
+use crate::domain::{ChangeFeed, DatabaseInstance, InstanceLevel, OltpCleanup, SyncedTable};
+use crate::ports::{OltpRepository, StoredSubject};
 
 fn remove<T>(items: &mut Vec<T>, id: impl Fn(&T) -> bool) -> bool {
     let before = items.len();
@@ -64,8 +64,8 @@ impl OltpRepository for MemUow {
             .work
             .instance_acl
             .iter()
-            .filter(|(i, _, _)| *i == instance)
-            .map(|(_, p, l)| (p.clone(), *l))
+            .filter(|(i, _, _, _)| *i == instance)
+            .map(|(_, p, l, _)| (p.clone(), *l))
             .collect();
         rows.sort();
         Ok(rows)
@@ -75,12 +75,19 @@ impl OltpRepository for MemUow {
         instance: Uuid,
         p: &str,
         l: InstanceLevel,
+        subject: &str,
     ) -> AppResult<bool> {
-        let row = (instance, p.to_string(), l);
-        if self.work.instance_acl.contains(&row) {
+        if self
+            .work
+            .instance_acl
+            .iter()
+            .any(|(i, x, y, _)| *i == instance && x == p && *y == l)
+        {
             return Ok(false);
         }
-        self.work.instance_acl.push(row);
+        self.work
+            .instance_acl
+            .push((instance, p.to_string(), l, subject.to_string()));
         Ok(true)
     }
     async fn instance_acl_remove(
@@ -88,9 +95,20 @@ impl OltpRepository for MemUow {
         instance: Uuid,
         p: &str,
         l: InstanceLevel,
-    ) -> AppResult<bool> {
-        let row = (instance, p.to_string(), l);
-        Ok(remove(&mut self.work.instance_acl, |x| *x == row))
+    ) -> AppResult<Option<StoredSubject>> {
+        let at = self
+            .work
+            .instance_acl
+            .iter()
+            .position(|(i, x, y, _)| *i == instance && x == p && *y == l);
+        Ok(at.map(|at| StoredSubject(Some(self.work.instance_acl.remove(at).3))))
+    }
+    async fn insert_cleanup(&mut self, c: &OltpCleanup) -> AppResult<()> {
+        self.work.cleanups.push(c.clone());
+        Ok(())
+    }
+    async fn cleanup(&mut self, job: Uuid) -> AppResult<Option<OltpCleanup>> {
+        Ok(self.work.cleanups.iter().find(|c| c.job_id == job).cloned())
     }
     async fn insert_synced(&mut self, t: &SyncedTable) -> AppResult<()> {
         let w = &mut self.work.synced;
