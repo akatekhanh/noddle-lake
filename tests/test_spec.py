@@ -166,6 +166,35 @@ def test_privilege_matrix_is_closed(spec):
     assert parents <= types, f"securable parent not declared: {parents - types}"
 
 
+AUTHZ = re.compile(r"^(?:(check|filter) (\w+) ([A-Z][A-Z_ ]*?)(?: when external)?|authenticated)$")
+
+
+def test_every_operation_declares_authz(spec, contract):
+    """P-AUTHZ-02: every operation, live or planned, names a check that exists in the
+    business-spec (a privilege on a type it applies to, or a workspace-object ACL level)."""
+    levels = {o["type"]: set(o["levels"]) for o in spec.get("workspace_objects", [])}
+    grants = {p["name"]: set(p["applies_to"]) for p in spec["privileges"]}
+    for section in ("paths", "x-planned-operations"):
+        for path, ops in (contract.get(section) or {}).items():
+            for method, op in ops.items():
+                where = f"{section} {method.upper()} {path}"
+                checks = op.get("x-authz")
+                assert checks, f"{where}: no x-authz"
+                for c in checks:
+                    m = AUTHZ.match(c)
+                    assert m, f"{where}: bad x-authz {c!r}"
+                    if c == "authenticated":
+                        continue
+                    _, kind, priv = m.groups()
+                    if kind in levels:
+                        assert priv in levels[kind], f"{where}: {kind} has no ACL level {priv}"
+                    elif kind == "any":
+                        assert priv in grants, f"{where}: unknown privilege {priv}"
+                    else:
+                        assert priv in grants, f"{where}: unknown privilege {priv}"
+                        assert kind in grants[priv], f"{where}: {priv} does not apply to {kind}"
+
+
 def test_error_codes_match_the_api(spec, contract):
     codes = set(contract["components"]["schemas"]["ErrorResponse"]["properties"]["error_code"]["enum"])
     used = {e["message"] for e in spec["errors"]}

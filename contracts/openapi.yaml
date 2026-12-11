@@ -29,37 +29,50 @@ paths: {}
 x-planned-operations:
   # Specified, not implemented. A PR that implements one moves the whole
   # block into `paths`; the guard then requires a real route for it.
+  # x-authz (P-AUTHZ-02): what every operation checks, one string each -
+  #   "check <type> <PRIVILEGE>"  deny unless the caller holds it (can_*)
+  #   "filter <type> <PRIVILEGE>" return only objects the caller holds it on
+  #   "authenticated"             a valid platform token is enough
+  # <type> is a business-spec securable or workspace_objects type, or "any"
+  # (taken from the path); a trailing "when external" applies the check to
+  # external engines only (business-spec identity.rules).
   # Phase 1 (architecture.yaml#rollout.phase_1):
   /2.1/unity-catalog/catalogs:
-    get: { operationId: listCatalogs, tags: [catalog] }
-    post: { operationId: createCatalog, tags: [catalog] }
+    get: { operationId: listCatalogs, tags: [catalog], x-authz: [filter catalog BROWSE] }
+    post: { operationId: createCatalog, tags: [catalog], x-authz: [check metastore CREATE CATALOG] }
   /2.1/unity-catalog/catalogs/{name}:
-    get: { operationId: getCatalog, tags: [catalog] }
+    get: { operationId: getCatalog, tags: [catalog], x-authz: [check catalog BROWSE] }
   /2.1/unity-catalog/schemas:
-    get: { operationId: listSchemas, tags: [catalog] }
-    post: { operationId: createSchema, tags: [catalog] }
+    get: { operationId: listSchemas, tags: [catalog], x-authz: [check catalog USE CATALOG, filter schema USE SCHEMA] }
+    post: { operationId: createSchema, tags: [catalog], x-authz: [check catalog CREATE SCHEMA] }
   /2.1/unity-catalog/tables:
-    get: { operationId: listTables, tags: [catalog] }
+    get: { operationId: listTables, tags: [catalog], x-authz: [check schema USE SCHEMA, filter table SELECT] }
   /2.1/unity-catalog/tables/{full_name}:
-    get: { operationId: getTable, tags: [catalog] }
+    get: { operationId: getTable, tags: [catalog], x-authz: [check table SELECT] }
   /2.1/unity-catalog/permissions/{securable_type}/{full_name}:
-    get: { operationId: getPermissions, tags: [permissions] }
-    patch: { operationId: updatePermissions, tags: [permissions] }
+    get: { operationId: getPermissions, tags: [permissions], x-authz: [filter any MANAGE] }
+    patch: { operationId: updatePermissions, tags: [permissions], x-authz: [check any MANAGE] }
   /2.1/unity-catalog/temporary-table-credentials:
-    post: { operationId: generateTemporaryTableCredentials, tags: [credentials] }
+    post:
+      operationId: generateTemporaryTableCredentials
+      tags: [credentials]
+      x-authz: [check table SELECT, check schema EXTERNAL USE SCHEMA when external]
   /2.1/unity-catalog/iceberg/v1/config:
-    get: { operationId: icebergGetConfig, tags: [iceberg] }
+    get: { operationId: icebergGetConfig, tags: [iceberg], x-authz: [check catalog USE CATALOG] }
   /2.1/unity-catalog/iceberg/v1/catalogs/{catalog}/namespaces/{schema}/tables:
-    post: { operationId: icebergCreateTable, tags: [iceberg] }
+    post: { operationId: icebergCreateTable, tags: [iceberg], x-authz: [check schema CREATE TABLE] }
   /2.1/unity-catalog/iceberg/v1/catalogs/{catalog}/namespaces/{schema}/tables/{table}:
-    get: { operationId: icebergLoadTable, tags: [iceberg] }
-    post: { operationId: icebergCommitTable, tags: [iceberg] }
+    get:
+      operationId: icebergLoadTable
+      tags: [iceberg]
+      x-authz: [check table SELECT, check schema EXTERNAL USE SCHEMA when external]
+    post: { operationId: icebergCommitTable, tags: [iceberg], x-authz: [check table MODIFY] }
   /1.0/lake/jobs:
-    post: { operationId: submitJob, tags: [jobs] }
+    post: { operationId: submitJob, tags: [jobs], x-authz: [authenticated] }
   /1.0/lake/jobs/{id}:
-    get: { operationId: getJob, tags: [jobs] }
+    get: { operationId: getJob, tags: [jobs], x-authz: [check job CAN_VIEW] }
   /1.0/lake/jobs/{id}/cancel:
-    post: { operationId: cancelJob, tags: [jobs] }
+    post: { operationId: cancelJob, tags: [jobs], x-authz: [check job CAN_MANAGE_RUN] }
   # Later phases: volumes, functions, models, credentials, external
   # locations, staging tables and the UC Delta API (read-only Delta); our
   # extensions for workspaces and bindings, groups (SCIM), tags, policies

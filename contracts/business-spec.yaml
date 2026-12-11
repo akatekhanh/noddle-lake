@@ -78,6 +78,10 @@ actors:
 identity:
   source: OIDC token from the customer's identity provider, exchanged for a platform token.
   membership_ssot: Account-level users, service principals and groups, provisioned by SCIM; workspace-local groups cannot be granted.
+  group_claims: ignored
+  rules:
+    - A token identifies the principal only; group membership is read from the directory at check time, never from token claims.
+    - A call is external when it comes from an engine the platform does not run (a user's own DuckDB, Spark or PyIceberg with a platform token); platform job workers acting for a principal are internal.
   dev_fallback: none
 
 securables:
@@ -163,6 +167,22 @@ privileges:
     applies_to: [storage_credential, external_location]
   - name: CREATE EXTERNAL TABLE
     applies_to: [storage_credential, external_location]
+  - name: EXTERNAL USE SCHEMA
+    applies_to: [catalog, schema]
+    requires: [USE CATALOG, USE SCHEMA]
+    note: >-
+      Lets an external engine obtain temporary storage credentials for the
+      schema's tables (Iceberg REST vended credentials,
+      temporary-table-credentials), when the metastore allows external
+      access. Explicit only - never implied by ownership or ALL PRIVILEGES;
+      only the catalog owner may grant it. Not needed by platform job workers.
+      A Databricks privilege that OSS UC v0.8.0 lacks (our extension).
+  - name: EXTERNAL USE LOCATION
+    applies_to: [external_location]
+    note: >-
+      Lets an external engine obtain path credentials for an external
+      location. Explicit only, like EXTERNAL USE SCHEMA; granted by MANAGE
+      holders on the location.
   - name: BROWSE
     applies_to: [catalog, external_location]
     note: See metadata without USE CATALOG or USE SCHEMA; no data access.
@@ -172,14 +192,27 @@ privileges:
   - name: ALL PRIVILEGES
     applies_to: [catalog, schema, table, view, volume, function, registered_model, storage_credential, external_location, connection]
     note: One grant, expanded at check time to every privilege that applies, including ones added later.
-    excludes: [MANAGE]
-    unresolved: Whether it includes BROWSE on a catalog (Databricks docs imply but do not state it).
+    excludes: [MANAGE, EXTERNAL USE SCHEMA, EXTERNAL USE LOCATION]
+    note_browse: >-
+      Includes BROWSE. Databricks lists BROWSE under ALL PRIVILEGES on
+      external locations and says ALL PRIVILEGES on a catalog implies every
+      catalog-level privilege; BROWSE is not among the stated exclusions.
 
 ownership_rules:
   - Every securable has exactly one owner, a user, service principal or group.
   - The owner holds every privilege on the owned object only; ownership does not inherit to children.
-  - The owner of a container may manage its children (grant, transfer, drop) but has no data access to them without grants.
+  - The owner of a container holds MANAGE on all current and future children (grant, transfer, drop) but has no data access to them without grants; it may grant itself that access, which is audited.
   - Ownership may be transferred by the owner, a metastore admin, the container's owner, or a MANAGE holder.
+
+workspace_objects:
+  # Objects that live in a workspace, not in the metastore. Each has an ACL
+  # ladder; a level includes every level before it. Granted per object.
+  - type: job
+    levels: [CAN_VIEW, CAN_MANAGE_RUN, CAN_MANAGE, IS_OWNER]
+    notes:
+      - Any workspace member may create a job and becomes its IS_OWNER.
+      - Only IS_OWNER may transfer ownership or change the run-as principal.
+      - A job runs as its run-as principal; table access during the run is checked as that principal, not as the caller.
 
 workspace_binding:
   isolation_modes: [open, isolated]
@@ -221,13 +254,13 @@ state_machine:
       sets: [claimed_by, lease_expires_at]
     - action: cancel_job
       role: principal
-      role_constraint: job owner or workspace_admin
+      role_constraint: CAN_MANAGE_RUN on the job (workspace_objects), or workspace_admin
       from: pending
       to: cancelled
       sets: [finished_at]
     - action: cancel_job
       role: principal
-      role_constraint: job owner or workspace_admin
+      role_constraint: CAN_MANAGE_RUN on the job (workspace_objects), or workspace_admin
       from: running
       to: cancelled
       sets: [finished_at]
@@ -324,6 +357,18 @@ acceptance_criteria:
   - id: AC-BOUND-01
     text: In hybrid and byoc, no table data, query result or storage credential leaves the customer's account.
     ref: offerings
+    status: planned
+  - id: AC-PERM-08
+    text: An external engine gets no credentials for a table without EXTERNAL USE SCHEMA on its schema, even when the caller owns the table or holds ALL PRIVILEGES.
+    ref: privileges
+    status: planned
+  - id: AC-PERM-09
+    text: Adding a principal to a group in a token claim changes nothing; removing them from the group in the directory revokes the group's grants on the next request.
+    ref: identity
+    status: planned
+  - id: AC-JOB-02
+    text: A principal with CAN_VIEW on a job can read its status but cannot cancel it; CAN_MANAGE_RUN can.
+    ref: workspace_objects
     status: planned
   - id: AC-JOB-01
     text: Two agents claiming the same pending job never both succeed.

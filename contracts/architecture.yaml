@@ -40,7 +40,12 @@ principles:
   - id: P-TENANT-01
     rule: >-
       Every data-plane read and write is scoped by workspace, and isolation is
-      enforced in the metadata store itself, not only in request handlers.
+      enforced in the metadata store itself, not only in request handlers:
+      tenant tables carry account_id and workspace_id under forced Postgres
+      row-level security keyed on per-transaction settings, the tenant is
+      resolved once per request from the authenticated token (never from
+      forwarded headers) and cannot change within it, and object ids are
+      UUIDs so OpenFGA tuples cannot collide across tenants.
     status: proposed
     enforced_by: none
   - id: P-SOT-01
@@ -64,6 +69,22 @@ principles:
       permission logic. Exception: row filters, column masks and ABAC deny
       policies are query rewrites, stored as metastore policies and compiled
       by the policy layer.
+    status: proposed
+    enforced_by: none
+  - id: P-AUTHZ-02
+    rule: >-
+      Every API operation declares its authorization in openapi.yaml
+      (`x-authz`), and each declared check names a privilege or ACL level the
+      business-spec defines for that type. An operation without one cannot
+      merge. Once routes exist, a second guard compares the declared checks
+      with the ones the handler makes.
+    status: accepted
+    enforced_by: tests/test_spec.py::test_every_operation_declares_authz
+  - id: P-AUTHZ-03
+    rule: >-
+      Tokens identify a principal; they never carry authorization. Group
+      membership, roles and grants are read from the directory and OpenFGA
+      at check time (business-spec identity.rules).
     status: proposed
     enforced_by: none
   - id: P-CRED-01
@@ -93,6 +114,23 @@ principles:
       each plane runs), never a code fork.
     status: proposed
     enforced_by: tests/test_spec.py::test_every_component_is_placed_in_every_mode
+  - id: P-EGRESS-01
+    rule: >-
+      The control and governance planes connect out only through one guarded
+      dialler: resolve once, connect to the checked address, deny loopback,
+      link-local, cloud metadata and private ranges unless allow-listed, follow
+      no redirects. They never connect to customer data sources; only the data
+      plane does.
+    status: proposed
+    enforced_by: none
+  - id: P-AGENT-01
+    rule: >-
+      A data-plane agent proves who it is with mutual TLS: a short-lived
+      client certificate issued per node against the node's cloud instance
+      identity, rotated before expiry and revocable per node. No shared secret
+      identifies an agent.
+    status: proposed
+    enforced_by: none
 
 ownership:
   # Exactly one owner per file. USER = the human maintainer; agents report
@@ -186,13 +224,13 @@ components:
   - id: data_plane_agent
     plane: data
     tech: Rust
-    does: Outbound-only gRPC stream to the control plane on 443; claims jobs; mints STS credentials with prefix session policies
+    does: Outbound-only gRPC stream to the control plane on 443 over mTLS (P-AGENT-01); claims jobs; mints STS credentials with prefix session policies; the only path from job sandboxes to the catalog
     holds: [storage credentials]
     placement: { saas: ours, hybrid: customer, byoc: customer }
   - id: duckdb_worker
     plane: data
     tech: DuckDB 2.0.x embedded via the duckdb crate (ADR-006)
-    does: One DuckDB instance per job in its own container; lockdown settings; connection-scoped, prefix-scoped secrets
+    does: One DuckDB instance per job in its own sandbox (ADR-020) with no network except the agent's catalog proxy and the storage endpoint; lockdown settings; connection-scoped, prefix-scoped secrets
     holds: [table data]
     placement: { saas: ours, hybrid: customer, byoc: customer }
   - id: sync_worker
@@ -252,7 +290,7 @@ runtime:
     [ SaaS | hybrid | BYOC ]  deployment mode = where each plane runs (components[].placement)
           |
     CONTROL PLANE      web UI . API gateway . scheduler . fleet controller
-          |  (data plane connects OUT on 443; never inbound)
+          |  (data plane connects OUT on 443 over mTLS; never inbound)
     GOVERNANCE PLANE   UC metastore (UC REST + Iceberg REST + extensions)
                        --outbox--> OpenFGA (can_* checks) . policy layer (filters/masks)
           |  signed grant -> short-lived, prefix-scoped STS credentials
@@ -303,10 +341,24 @@ risks:
       UC v0.8.0 sends the S3-compatible endpoint in a new field that DuckDB
       unity_catalog, ClickHouse and Daft do not read; they would aim vended
       credentials at AWS.
-    fix: Configure the endpoint out of band for our engines (DuckDB secret ENDPOINT/URL_STYLE, ClickHouse storage_endpoint); patches upstream.
+    fix: >-
+      Our engines take credentials from Iceberg REST loadTable, whose config
+      carries s3.endpoint, s3.path-style-access and s3.region; DuckDB >= 2.0
+      honours all three (and derives TLS from the endpoint scheme). ClickHouse
+      still gets storage_endpoint out of band. The UC credential APIs stay for
+      external clients.
+    status: mitigated
   - id: R-03
-    detail: RustFS documents IAM and OIDC but not STS AssumeRole with session policies, which P-CRED-01 needs.
-    fix: Verify in phase 1; fall back to SeaweedFS (Apache-2.0, documents STS) if missing.
+    detail: >-
+      RustFS's docs do not describe STS session policies, which P-CRED-01
+      needs. Its source does: AssumeRole and AssumeRoleWithWebIdentity accept
+      an inline policy (<= 2048 bytes), intersected with the parent policy, and
+      an end-to-end test denies a sibling object (RustFS 1.0.7).
+    fix: >-
+      One table prefix per credential keeps policies under 2048 bytes. The
+      phase-1 exit criterion still proves it against a running server;
+      SeaweedFS stays the fallback.
+    status: mitigated
   - id: R-04
     detail: Row filters, column masks and ABAC denies cannot be OpenFGA checks, and DuckDB and ClickHouse never call OpenFGA.
     fix: Policy layer rewrites queries; no credentials for filtered tables (P-CRED-01); query gateway for ClickHouse.
@@ -329,7 +381,7 @@ risks:
     fix: The control plane decides and signs; the data-plane agent mints (components.data_plane_agent).
   - id: R-08
     detail: DuckDB's hardening settings are not a sandbox, and its persistent secrets are stored unencrypted.
-    fix: Container per job, lockdown sequence, allow_persistent_secrets=false, connection-scoped secrets, egress limited to the catalog and storage.
+    fix: Sandbox per job (ADR-020), unprivileged user, lockdown sequence, allow_persistent_secrets=false, connection-scoped secrets, egress limited to the catalog proxy and storage.
   - id: R-09
     detail: OpenFGA has no consistency tokens; caches hold up to 10 s; ListObjects can return partial results (3 s / 1000 defaults).
     fix: Outbox with synchronous apply, HIGHER_CONSISTENCY after changes, search-then-BatchCheck for lists.
@@ -400,6 +452,8 @@ decisions:
       - https://github.com/unitycatalog/unitycatalog/blob/main/docs/server/auth.md
       - https://docs.databricks.com/aws/en/data-governance/unity-catalog/manage-privileges/privileges
       - https://docs.databricks.com/aws/en/catalogs/binding
+      - https://docs.databricks.com/aws/en/data-governance/unity-catalog/access-control/permissions-concepts
+      - https://docs.databricks.com/aws/en/external-access/admin
       - https://duckdb.org/docs/2.0/core_extensions/unity_catalog.html
 
   - id: ADR-004
@@ -494,10 +548,11 @@ decisions:
     alternatives_rejected:
       - MinIO community edition - archived, no binaries, AGPLv3.
     consequences:
-      - STS session policies on RustFS are unverified (R-03).
+      - STS session policies on RustFS are in source and tests, not docs (R-03).
     evidence:
       - https://github.com/minio/minio
       - https://github.com/rustfs/rustfs
+      - https://github.com/rustfs/rustfs/blob/main/crates/e2e_test/src/sts_query_compat_test.rs
       - https://github.com/unitycatalog/unitycatalog/blob/main/docs/server/s3-compatible.md
 
   - id: ADR-009
@@ -603,16 +658,27 @@ decisions:
     title: Metastore database and job queue
     status: open
     options: [Postgres for metastore + outbox + jobs, separate queue service]
-    recommendation: Postgres for the metastore, its outbox and the job queue (SKIP LOCKED); a separate Postgres database for OpenFGA.
-    resolution_criteria: User confirms, or the phase-1 load test shows Postgres cannot hold the claim rate.
+    recommendation: >-
+      Postgres for the metastore, its outbox and the job queue (SKIP LOCKED
+      claims, LISTEN/NOTIFY wake-ups, agents long-poll over their stream); a
+      separate Postgres database for OpenFGA. No workflow engine (Temporal) in
+      phases 1-2: a job is a row with a state machine, which is all
+      business-spec needs. Versioned migrations from the first commit -
+      upgrades never require a fresh database.
+    resolution_criteria: User confirms, or the phase-1 load test shows Postgres cannot hold the claim rate, or multi-step lifecycles need durable timers.
     default_if_unresolved: Postgres.
     affects: [crates/metastore/migrations]
 
   - id: ADR-016
     title: Authentication
     status: open
-    options: [OIDC + token exchange + SCIM, platform-local users]
-    recommendation: OIDC against the customer IdP, exchanged for a platform token as UC /auth/tokens does; SCIM for users and groups.
+    options: [OIDC + token exchange + SCIM, platform-local users, our own OIDC provider]
+    recommendation: >-
+      OIDC against the customer IdP, exchanged for a platform token as UC
+      /auth/tokens does; SCIM for users and groups. Not our own OIDC provider:
+      refresh-token rotation, MFA, revocation and key rotation are a product of
+      their own. Service principals get OAuth client credentials from the same
+      token service.
     resolution_criteria: User picks the default IdP for SaaS.
     default_if_unresolved: Static development token only, never deployable.
     affects: [crates/auth]
@@ -621,7 +687,11 @@ decisions:
     title: Packaging per deployment mode
     status: open
     options: [Kubernetes + Helm everywhere, VM images for byoc]
-    recommendation: Kubernetes + Helm for the data plane in every mode; docker compose for local development only.
+    recommendation: >-
+      Kubernetes + Helm for the data plane in every mode; docker compose for
+      local development only. Not Nomad: BYOC customers' platform teams run
+      Kubernetes, and a second orchestrator in their account is a hard sell.
+      Images pinned by digest in one release manifest; arm64 and amd64.
     resolution_criteria: User confirms the first byoc target cloud.
     default_if_unresolved: docker compose for local development only.
     affects: [deploy/helm]
@@ -646,6 +716,48 @@ decisions:
     default_if_unresolved: components[].placement as written (control plane).
     affects: [deploy/hybrid]
 
+  - id: ADR-020
+    title: Job sandbox runtime
+    status: open
+    options: [gVisor (runsc), Kata Containers or Firecracker microVMs, plain containers with seccomp]
+    recommendation: >-
+      gVisor: one sandbox per job and principal, no network namespace except a
+      socket to the agent's catalog proxy and the storage endpoint,
+      unprivileged UID, read-only root, signed DuckDB extensions pre-staged.
+      Runs on stock Kubernetes as a RuntimeClass, so it fits ADR-017; microVMs
+      need nested virtualisation that many BYOC clusters lack.
+    resolution_criteria: User picks; or the phase-2 benchmark shows gVisor's I/O overhead on S3 scans above 25%.
+    default_if_unresolved: Plain containers with seccomp and egress limited as in R-08 - not for untrusted code.
+    affects: [deploy/sandbox]
+
+  - id: ADR-021
+    title: Iceberg REST catalog - build, or run Lakekeeper behind the metastore
+    status: open
+    options:
+      - Build it in the metastore (iceberg-rust types; commit = compare-and-swap of the metadata pointer in the metastore database)
+      - Run Lakekeeper as an internal service behind the metastore (authz allowall, reachable only by the metastore's service identity)
+    recommendation: >-
+      Build for phase 1, where only single-table create, load and commit are
+      needed. Re-evaluate Lakekeeper before multi-table transactions and views.
+      Lakekeeper only fits if (a) it is the single store of Iceberg metadata
+      while the metastore keeps securables and grants, with no dual writes
+      (P-SOT-02), and (b) its own vended credentials are off, so the metastore
+      or the hybrid agent still mints them (R-07).
+    facts: >-
+      Lakekeeper v0.15.2 (2026-12-10), Apache-2.0, Rust, Postgres >= 15,
+      maintained by Vakamo (commercial Plus edition); implements commits,
+      multi-table transactions and views; OpenFGA or allowall authz; tests
+      vended credentials on AWS, SeaweedFS and a MinIO fork, not RustFS; the
+      library crate is not on crates.io; DuckDB documents it.
+    resolution_criteria: User picks; or the phase-1 commit path needs more than single-table commits.
+    default_if_unresolved: Build in the metastore.
+    affects: [deploy/lakekeeper]
+    evidence:
+      - https://github.com/lakekeeper/lakekeeper
+      - https://github.com/lakekeeper/lakekeeper/blob/main/docs/docs/storage-s3.md
+      - https://github.com/lakekeeper/lakekeeper/blob/main/docs/docs/authorization.md
+      - https://duckdb.org/docs/2.0/core_extensions/iceberg/catalogs.html
+
 rollout:
   phase_1:
     goal: >-
@@ -658,8 +770,12 @@ rollout:
       - AC-PERM-01, AC-PERM-02, AC-PERM-03, AC-PERM-07, AC-LIST-01, AC-CRED-01 covered by tests.
       - DuckDB iceberg ATTACH to our Iceberg REST endpoint works unchanged.
       - RustFS STS AssumeRole with a prefix session policy denies a sibling prefix (R-03).
-      - DuckDB honours a user-set ENDPOINT with vended credentials (R-02).
+      - DuckDB 2.0 takes the RustFS endpoint from our loadTable config with no client-side secret (R-02).
       - enable_external_access=false still permits S3 reads (R-08).
       - Two concurrent DuckDB MERGEs on one table - one commits, one retries.
+      - Every operation in openapi.yaml#paths declares x-authz and the handler makes exactly those checks (P-AUTHZ-02).
+    scope_cuts:
+      - Managed tables only; external locations, external tables and storage credentials come later.
+      - One metastore per account.
   phase_2: Jobs and the data-plane agent (outbound stream), ClickHouse copy + query gateway, workspaces and bindings, groups.
   phase_3: OLTP synced tables and change feed, row filters and masks, hybrid deployment.
