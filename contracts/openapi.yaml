@@ -1,0 +1,169 @@
+openapi: 3.1.0
+info:
+  title: Noddle Lake API
+  version: "0.1"
+  description: >-
+    Contract is the SSOT. Two surfaces (ADR-003, P-UC-01):
+    (1) the Unity Catalog-compatible API under /api/2.1/unity-catalog, whose
+    operations and shapes are generated from the pinned upstream OSS spec
+    (unitycatalog v0.8.0 api/all.yaml, api/delta.yaml, api/control.yaml,
+    Apache-2.0) when implemented, with Iceberg REST under /iceberg and the
+    /iceberg-rest alias; this file names only the phase-1 subset;
+    (2) our own extensions under /api/1.0/lake, which follow the same
+    conventions (max_results/page_token pagination, ErrorResponse).
+    Deviation from the contract-first default: errors use UC's
+    {error_code, message} shape everywhere, not {detail}, because layer 1
+    must be wire-compatible.
+servers:
+  - url: http://localhost/api
+    description: local placeholder; no port assigned yet
+tags:
+  - name: catalog
+  - name: permissions
+  - name: credentials
+  - name: iceberg
+  - name: jobs
+security:
+  - platformToken: []
+paths: {}
+x-planned-operations:
+  # Specified, not implemented. A PR that implements one moves the whole
+  # block into `paths`; the guard then requires a real route for it.
+  # Phase 1 (architecture.yaml#rollout.phase_1):
+  /2.1/unity-catalog/catalogs:
+    get: { operationId: listCatalogs, tags: [catalog] }
+    post: { operationId: createCatalog, tags: [catalog] }
+  /2.1/unity-catalog/catalogs/{name}:
+    get: { operationId: getCatalog, tags: [catalog] }
+  /2.1/unity-catalog/schemas:
+    get: { operationId: listSchemas, tags: [catalog] }
+    post: { operationId: createSchema, tags: [catalog] }
+  /2.1/unity-catalog/tables:
+    get: { operationId: listTables, tags: [catalog] }
+  /2.1/unity-catalog/tables/{full_name}:
+    get: { operationId: getTable, tags: [catalog] }
+  /2.1/unity-catalog/permissions/{securable_type}/{full_name}:
+    get: { operationId: getPermissions, tags: [permissions] }
+    patch: { operationId: updatePermissions, tags: [permissions] }
+  /2.1/unity-catalog/temporary-table-credentials:
+    post: { operationId: generateTemporaryTableCredentials, tags: [credentials] }
+  /2.1/unity-catalog/iceberg/v1/config:
+    get: { operationId: icebergGetConfig, tags: [iceberg] }
+  /2.1/unity-catalog/iceberg/v1/catalogs/{catalog}/namespaces/{schema}/tables:
+    post: { operationId: icebergCreateTable, tags: [iceberg] }
+  /2.1/unity-catalog/iceberg/v1/catalogs/{catalog}/namespaces/{schema}/tables/{table}:
+    get: { operationId: icebergLoadTable, tags: [iceberg] }
+    post: { operationId: icebergCommitTable, tags: [iceberg] }
+  /1.0/lake/jobs:
+    post: { operationId: submitJob, tags: [jobs] }
+  /1.0/lake/jobs/{id}:
+    get: { operationId: getJob, tags: [jobs] }
+  /1.0/lake/jobs/{id}/cancel:
+    post: { operationId: cancelJob, tags: [jobs] }
+  # Later phases: volumes, functions, models, credentials, external
+  # locations, staging tables and the UC Delta API (read-only Delta); our
+  # extensions for workspaces and bindings, groups (SCIM), tags, policies
+  # (row filters, column masks), connections and foreign catalogs, lineage.
+components:
+  securitySchemes:
+    platformToken:
+      type: http
+      scheme: bearer
+      description: >-
+        Platform token obtained by exchanging an IdP OIDC token at
+        /api/1.0/unity-control/auth/tokens. The calling workspace travels in
+        the token, because catalog bindings depend on it.
+  responses:
+    Error:
+      description: Error
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [error_code, message]
+      properties:
+        error_code:
+          type: string
+          enum: [PERMISSION_DENIED, NOT_FOUND, ALREADY_EXISTS, INVALID_PARAMETER_VALUE]
+        message: { type: string }
+    CatalogInfo:
+      type: object
+      required: [name, owner, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        owner: { type: string }
+        comment: { type: [string, "null"] }
+        storage_root: { type: [string, "null"] }
+        isolation_mode:
+          type: string
+          enum: [OPEN, ISOLATED]
+          description: Extension (ADR-003 layer 3).
+        browse_only: { type: boolean }
+        created_at: { type: integer, description: epoch ms }
+    TableInfo:
+      type: object
+      required: [name, catalog_name, schema_name, table_type, data_source_format, owner]
+      properties:
+        table_id: { type: string, format: uuid }
+        name: { type: string }
+        catalog_name: { type: string }
+        schema_name: { type: string }
+        table_type:
+          type: string
+          enum: [MANAGED, EXTERNAL, VIEW]
+        data_source_format:
+          type: string
+          enum: [ICEBERG, DELTA, PARQUET, CSV, JSON]
+        storage_location: { type: [string, "null"] }
+        owner: { type: string }
+    PermissionsChange:
+      type: object
+      required: [principal]
+      properties:
+        principal: { type: string }
+        add: { type: array, items: { type: string } }
+        remove: { type: array, items: { type: string } }
+    TemporaryCredentials:
+      type: object
+      required: [expiration_time, url]
+      properties:
+        aws_temp_credentials:
+          type: object
+          required: [access_key_id, secret_access_key, session_token]
+          properties:
+            access_key_id: { type: string }
+            secret_access_key: { type: string }
+            session_token: { type: string }
+        external_location_settings:
+          type: object
+          properties:
+            s3_compatible:
+              type: object
+              properties:
+                endpoint: { type: string }
+                region: { type: string }
+                path_style_access: { type: boolean }
+        expiration_time: { type: integer, description: epoch ms }
+        url: { type: string }
+    Job:
+      type: object
+      required: [id, workspace_id, kind, status, attempt, max_attempts, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        workspace_id: { type: string, format: uuid }
+        kind:
+          type: string
+          enum: [ingest, transform, quality_scan, sync, export]
+        status:
+          type: string
+          enum: [pending, running, succeeded, failed, cancelled]
+        attempt: { type: integer }
+        max_attempts: { type: integer }
+        claimed_by: { type: [string, "null"] }
+        lease_expires_at: { type: [integer, "null"] }
+        error: { type: [string, "null"] }
+        created_at: { type: integer }
+        finished_at: { type: [integer, "null"] }

@@ -1,0 +1,338 @@
+# yaml-language-server: $schema=./schemas/business-spec.schema.json
+# Domain contract. Technology-free: engines, formats and vendors live in
+# architecture.yaml. Privilege semantics follow Databricks Unity Catalog
+# (ADR-003); evidence links are on the ADRs.
+meta:
+  name: Noddle Lake
+  version: "1.0"
+  updated: "2026-12-11"
+  purpose: >-
+    A unified data and governance platform: connect sources, land and
+    transform data in a lakehouse, check quality, catalog and govern every
+    asset in one catalog, serve dashboards and operational apps, with
+    workspace-level isolation throughout.
+  related_artifacts:
+    - ./openapi.yaml
+    - ./architecture.yaml
+
+capabilities:
+  - id: CAP-INGEST
+    text: Connect databases, files, spreadsheets, documents and APIs; land data in the raw layer with source-neutral types.
+  - id: CAP-TRANSFORM
+    text: SQL models and multi-step pipelines through the layers raw, staging, intermediate, mart.
+  - id: CAP-QUALITY
+    text: Declarative quality rules, scheduled scans, results history.
+  - id: CAP-CATALOG
+    text: One catalog over every asset (lake tables, serving tables, operational databases, files), three-level names, owners, tags.
+  - id: CAP-LINEAGE
+    text: Table- and column-level lineage derived from transforms.
+  - id: CAP-SCHEDULE
+    text: Cron and dependency triggers, retries, catch-up, one schedule store.
+  - id: CAP-SERVE
+    text: Low-latency dashboards over mart data, scheduled delivery.
+  - id: CAP-OLTP
+    text: Operational databases for apps, kept in sync with lake tables in both directions.
+  - id: CAP-GOVERN
+    text: Workspaces with isolation, groups, fine-grained privileges, row filters, column masks, audit log.
+  - id: CAP-SEMANTIC
+    text: Entities, metrics and relationships over the catalog, used by AI assistance as tools.
+
+offerings:
+  # Deployment modes as promises to the customer (ADR-002). Where each
+  # component runs is in architecture.yaml#components.
+  - id: saas
+    text: We run everything in our cloud.
+    customer_data_leaves_customer_account: not_applicable
+  - id: hybrid
+    text: We run the control plane; the customer runs the data plane in their own account.
+    customer_data_leaves_customer_account: never
+    may_leave: [catalog_names_types_grants, job_status, health, billing_usage]
+  - id: byoc
+    text: Everything runs in the customer's cloud account and we operate it.
+    customer_data_leaves_customer_account: never
+    may_leave: [health, billing_usage]
+
+actors:
+  - role: account_admin
+    who: Manages the account, metastores, workspaces and account-level groups.
+    can: [create_metastore, create_workspace, bind_workspace, manage_groups]
+  - role: metastore_admin
+    who: Manages grants and ownership of any securable in a metastore; no data access by default.
+    can: [grant, revoke, transfer_ownership, create_catalog]
+  - role: workspace_admin
+    who: Manages a workspace's members, jobs and settings.
+    can: [submit_job, cancel_job, manage_workspace_members]
+  - role: principal
+    who: A user or service principal acting within its grants (data engineer, analyst, app).
+    can: [read_data, write_data, create_securable, submit_job, cancel_job, grant]
+  - role: data_plane_agent
+    who: The system process inside the data plane that claims and runs work.
+    can: [claim_job, complete_job, fail_job, mint_storage_credentials]
+  - role: scheduler
+    who: The system process that turns schedules and triggers into jobs.
+    can: [submit_job, requeue_job]
+  - role: operator
+    who: One of our engineers, in byoc only with just-in-time, audited, time-bound access to system tables.
+    can: [read_health]
+
+identity:
+  source: OIDC token from the customer's identity provider, exchanged for a platform token.
+  membership_ssot: Account-level users, service principals and groups, provisioned by SCIM; workspace-local groups cannot be granted.
+  dev_fallback: none
+
+securables:
+  # Hierarchy: account > metastore > catalog > schema > leaf objects.
+  - type: metastore
+    parent: account
+  - type: catalog
+    parent: metastore
+  - type: schema
+    parent: catalog
+  - type: table
+    parent: schema
+  - type: view
+    parent: schema
+  - type: volume
+    parent: schema
+  - type: function
+    parent: schema
+  - type: registered_model
+    parent: schema
+  - type: storage_credential
+    parent: metastore
+  - type: external_location
+    parent: metastore
+  - type: connection
+    parent: metastore
+
+privileges:
+  # Matrix as data. applies_to = securable types it may be granted on.
+  # requires = usage privileges needed on the ancestors for it to take effect.
+  # Grants on catalog/schema inherit to current and future children; grants on
+  # the metastore do not inherit.
+  - name: USE CATALOG
+    applies_to: [catalog]
+  - name: USE SCHEMA
+    applies_to: [catalog, schema]
+    requires: [USE CATALOG]
+  - name: SELECT
+    applies_to: [catalog, schema, table, view]
+    requires: [USE CATALOG, USE SCHEMA]
+  - name: MODIFY
+    applies_to: [catalog, schema, table]
+    requires: [USE CATALOG, USE SCHEMA, SELECT]
+  - name: EXECUTE
+    applies_to: [catalog, schema, function, registered_model]
+    requires: [USE CATALOG, USE SCHEMA]
+  - name: READ VOLUME
+    applies_to: [catalog, schema, volume]
+    requires: [USE CATALOG, USE SCHEMA]
+  - name: WRITE VOLUME
+    applies_to: [catalog, schema, volume]
+    requires: [USE CATALOG, USE SCHEMA, READ VOLUME]
+  - name: CREATE CATALOG
+    applies_to: [metastore]
+  - name: CREATE SCHEMA
+    applies_to: [catalog]
+    requires: [USE CATALOG]
+  - name: CREATE TABLE
+    applies_to: [catalog, schema]
+    requires: [USE CATALOG, USE SCHEMA]
+  - name: CREATE VOLUME
+    applies_to: [catalog, schema]
+    requires: [USE CATALOG, USE SCHEMA]
+  - name: CREATE FUNCTION
+    applies_to: [catalog, schema]
+    requires: [USE CATALOG, USE SCHEMA]
+  - name: CREATE MODEL
+    applies_to: [catalog, schema]
+    requires: [USE CATALOG, USE SCHEMA]
+  - name: CREATE STORAGE CREDENTIAL
+    applies_to: [metastore]
+  - name: CREATE EXTERNAL LOCATION
+    applies_to: [metastore, storage_credential]
+  - name: CREATE CONNECTION
+    applies_to: [metastore]
+  - name: USE CONNECTION
+    applies_to: [connection]
+  - name: CREATE FOREIGN CATALOG
+    applies_to: [connection]
+  - name: READ FILES
+    applies_to: [storage_credential, external_location]
+  - name: WRITE FILES
+    applies_to: [storage_credential, external_location]
+  - name: CREATE EXTERNAL TABLE
+    applies_to: [storage_credential, external_location]
+  - name: BROWSE
+    applies_to: [catalog, external_location]
+    note: See metadata without USE CATALOG or USE SCHEMA; no data access.
+  - name: MANAGE
+    applies_to: [catalog, schema, table, view, volume, function, registered_model, storage_credential, external_location, connection]
+    note: Grant, transfer ownership, drop. No data access. Inherits to children.
+  - name: ALL PRIVILEGES
+    applies_to: [catalog, schema, table, view, volume, function, registered_model, storage_credential, external_location, connection]
+    note: One grant, expanded at check time to every privilege that applies, including ones added later.
+    excludes: [MANAGE]
+    unresolved: Whether it includes BROWSE on a catalog (Databricks docs imply but do not state it).
+
+ownership_rules:
+  - Every securable has exactly one owner, a user, service principal or group.
+  - The owner holds every privilege on the owned object only; ownership does not inherit to children.
+  - The owner of a container may manage its children (grant, transfer, drop) but has no data access to them without grants.
+  - Ownership may be transferred by the owner, a metastore admin, the container's owner, or a MANAGE holder.
+
+workspace_binding:
+  isolation_modes: [open, isolated]
+  binding_types: [read_write, read_only]
+  rules:
+    - A catalog in open mode is reachable from every workspace attached to its metastore.
+    - An isolated catalog is reachable only from bound workspaces, even for principals with explicit grants.
+    - A read_only binding blocks every write from that workspace.
+
+state_machine:
+  # Lifecycle of a job: any long-running work (ingest, transform, quality
+  # scan, sync, export).
+  initial: pending
+  terminal: [succeeded, failed, cancelled]
+  invariants:
+    - A job is claimed by at most one data_plane_agent at a time.
+    - A running job whose lease expires returns to pending and keeps its attempt count.
+    - Retries stop at the job's max_attempts; the last failure is final.
+  transitions:
+    - action: claim_job
+      role: data_plane_agent
+      from: pending
+      to: running
+      sets: [claimed_by, lease_expires_at, attempt]
+    - action: complete_job
+      role: data_plane_agent
+      from: running
+      to: succeeded
+      sets: [finished_at]
+    - action: fail_job
+      role: data_plane_agent
+      from: running
+      to: failed
+      sets: [finished_at, error]
+    - action: requeue_job
+      role: scheduler
+      from: running
+      to: pending
+      sets: [claimed_by, lease_expires_at]
+    - action: cancel_job
+      role: principal
+      role_constraint: job owner or workspace_admin
+      from: pending
+      to: cancelled
+      sets: [finished_at]
+    - action: cancel_job
+      role: principal
+      role_constraint: job owner or workspace_admin
+      from: running
+      to: cancelled
+      sets: [finished_at]
+
+flows:
+  read_table:
+    trigger: A principal's query or job references a table.
+    steps:
+      - Resolve the three-level name in the metastore.
+      - Check the principal's effective SELECT on the table (SELECT plus USE SCHEMA plus USE CATALOG, workspace binding).
+      - Apply row filters and column masks as a rewrite of the query.
+      - Issue short-lived storage credentials scoped to the table's location only.
+      - Read the data inside the data plane.
+    user_message: "PERMISSION_DENIED: you do not have SELECT on this table."
+  grant:
+    trigger: A metastore admin, owner or MANAGE holder grants or revokes a privilege.
+    steps:
+      - Validate the privilege against the securable type (privileges.applies_to).
+      - Record the change in the metastore and the authorization store atomically from the caller's view.
+      - The next request from any caller sees the change.
+    user_message: "Privileges updated."
+  submit_job:
+    trigger: A principal or the scheduler submits work.
+    steps:
+      - Record the job as pending and return immediately.
+      - A data_plane_agent claims it, runs it and streams progress.
+    user_message: "Job queued."
+
+errors:
+  - http: 403
+    when: The caller lacks the effective privilege, or calls from a workspace the catalog is not bound to.
+    message: "PERMISSION_DENIED"
+    fe_behaviour: inline
+  - http: 404
+    when: The securable does not exist, or exists but the caller may not even browse it.
+    message: "NOT_FOUND"
+    fe_behaviour: inline
+  - http: 409
+    when: A securable with that name already exists in the parent.
+    message: "ALREADY_EXISTS"
+    fe_behaviour: inline
+  - http: 400
+    when: A privilege is granted on a securable type it does not apply to.
+    message: "INVALID_PARAMETER_VALUE"
+    fe_behaviour: inline
+
+copy:
+  permission_denied_select: "PERMISSION_DENIED: you do not have SELECT on this table."
+  privileges_updated: "Privileges updated."
+  job_queued: "Job queued."
+
+acceptance_criteria:
+  # status: planned until the code exists; the guard then requires a covers() marker.
+  - id: AC-PERM-01
+    text: SELECT on a table is effective only with USE SCHEMA on its schema and USE CATALOG on its catalog.
+    ref: privileges
+    status: planned
+  - id: AC-PERM-02
+    text: A SELECT grant on a catalog applies to tables created in it after the grant.
+    ref: privileges
+    status: planned
+  - id: AC-PERM-03
+    text: A catalog owner with no grants can manage a child table but cannot read its data.
+    ref: ownership_rules
+    status: planned
+  - id: AC-PERM-04
+    text: ALL PRIVILEGES never confers MANAGE.
+    ref: privileges
+    status: planned
+  - id: AC-PERM-05
+    text: BROWSE on a catalog lists its tables' metadata but denies reading their data.
+    ref: privileges
+    status: planned
+  - id: AC-PERM-06
+    text: An isolated catalog denies a principal with explicit grants when the call comes from an unbound workspace; a read_only binding denies writes.
+    ref: workspace_binding
+    status: planned
+  - id: AC-PERM-07
+    text: After a revoke returns, the revoked principal's next request is denied.
+    ref: flows.grant
+    status: planned
+  - id: AC-LIST-01
+    text: Paging through a list returns every object the caller may see and nothing else, even when a page is empty.
+    ref: flows.read_table
+    status: planned
+  - id: AC-CRED-01
+    text: Issued storage credentials grant access to the table's location only and expire within one hour.
+    ref: flows.read_table
+    status: planned
+  - id: AC-CRED-02
+    text: A table with a row filter or column mask is never readable through credentials issued to an external engine.
+    ref: flows.read_table
+    status: planned
+  - id: AC-BOUND-01
+    text: In hybrid and byoc, no table data, query result or storage credential leaves the customer's account.
+    ref: offerings
+    status: planned
+  - id: AC-JOB-01
+    text: Two agents claiming the same pending job never both succeed.
+    ref: state_machine.invariants
+    status: planned
+
+out_of_scope:
+  - Delta Sharing (shares, recipients, providers) in v1.
+  - Clean rooms, marketplace, online feature serving.
+  - Distributed compute engines; compute is single-node per job.
+  - Writes to the lake from the serving engine.
+  - Grants to workspace-local groups.

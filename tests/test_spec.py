@@ -1,0 +1,207 @@
+"""Guards for contracts/ (ADR-011).
+
+Each test compares a claim in one contract file with another file or with the
+repository, so the contracts cannot drift apart silently. Product-code guards
+(routes, privilege checks, AC coverage) arrive with the first code PR.
+
+Run: uv run --with pytest --with pyyaml --with jsonschema pytest tests/test_spec.py -q
+"""
+import json
+import re
+from pathlib import Path
+
+import pytest
+import yaml
+from jsonschema import Draft202012Validator
+
+REPO = Path(__file__).resolve().parent.parent
+CONTRACTS = REPO / "contracts"
+
+
+class StrictLoader(yaml.SafeLoader):
+    """SafeLoader that refuses duplicate mapping keys (PyYAML keeps the last one silently)."""
+
+
+def _no_duplicate_keys(loader, node, deep=False):
+    mapping = {}
+    for key_node, value_node in node.value:
+        key = loader.construct_object(key_node, deep=deep)
+        if key in mapping:
+            raise yaml.constructor.ConstructorError(
+                None, None, f"duplicate key {key!r} in mapping", key_node.start_mark
+            )
+        mapping[key] = loader.construct_object(value_node, deep=deep)
+    return mapping
+
+
+StrictLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _no_duplicate_keys)
+
+
+def load(name):
+    return yaml.load((CONTRACTS / name).read_text(encoding="utf-8"), Loader=StrictLoader)
+
+
+@pytest.fixture(scope="session")
+def spec():
+    return load("business-spec.yaml")
+
+
+@pytest.fixture(scope="session")
+def architecture():
+    return load("architecture.yaml")
+
+
+@pytest.fixture(scope="session")
+def contract():
+    return load("openapi.yaml")
+
+
+# --- generic contract-first guards ------------------------------------------
+
+
+@pytest.mark.parametrize("name", ["business-spec", "architecture"])
+def test_spec_files_match_their_schema(name):
+    doc = load(f"{name}.yaml")
+    schema = json.loads((CONTRACTS / "schemas" / f"{name}.schema.json").read_text())
+    errors = sorted(Draft202012Validator(schema).iter_errors(doc), key=lambda e: list(e.path))
+    assert not errors, "\n".join(f"{list(e.path)}: {e.message}" for e in errors)
+
+
+def test_artifacts_cross_reference_real_paths(spec, architecture):
+    for doc in (spec, architecture):
+        for ref in doc["meta"].get("related_artifacts", []):
+            assert (CONTRACTS / ref).resolve().exists(), f"dangling related_artifact: {ref}"
+
+
+def test_no_orphan_states(spec, contract):
+    """Every job state in the spec exists in the API enum, and vice versa."""
+    enum = set(contract["components"]["schemas"]["Job"]["properties"]["status"]["enum"])
+    sm = spec["state_machine"]
+    used = {t["from"] for t in sm["transitions"]} | {t["to"] for t in sm["transitions"]}
+    used |= {sm["initial"], *sm.get("terminal", [])}
+    assert used <= enum, f"states missing from the API enum: {sorted(used - enum)}"
+    assert enum <= used, f"enum values no transition uses: {sorted(enum - used)}"
+
+
+def test_transitions_use_declared_actors_and_actions(spec):
+    roles = {a["role"]: set(a["can"]) for a in spec["actors"]}
+    for t in spec["state_machine"]["transitions"]:
+        assert t["role"] in roles, f"{t['action']}: unknown role {t['role']}"
+        assert t["action"] in roles[t["role"]], f"{t['role']} cannot {t['action']} per actors"
+
+
+def test_open_decisions_have_not_been_pre_empted(architecture):
+    for adr in architecture["decisions"]:
+        if adr["status"] != "open":
+            continue
+        for target in adr.get("affects", []):
+            assert not (REPO / target).exists(), (
+                f"{adr['id']} is still open but {target} exists - decide first, code second"
+            )
+
+
+def test_decided_adrs_name_who_decided(architecture):
+    for adr in architecture["decisions"]:
+        if adr["status"] == "decided":
+            assert adr.get("decided_by"), f"{adr['id']}: decided with no decided_by"
+
+
+def test_blocked_by_points_at_a_real_blocker(architecture):
+    ids = {b["id"] for b in architecture["blockers"]}
+    for adr in architecture["decisions"]:
+        ref = adr.get("blocked_by")
+        if ref:
+            assert ref in ids, f"{adr['id']}: blocked_by {ref} is not a declared blocker"
+
+
+def test_ownership_points_at_real_files(architecture):
+    files = [row["file"] for row in architecture["ownership"]]
+    assert len(files) == len(set(files)), "a file has more than one owner row"
+    for f in files:
+        assert (REPO / f).exists(), f"ownership: {f} does not exist"
+
+
+def test_acceptance_criteria_are_covered(spec):
+    """Bidirectional once code exists: every non-planned AC has a covers() marker,
+    and every marker names a real AC."""
+    declared = {ac["id"] for ac in spec["acceptance_criteria"]}
+    required = {ac["id"] for ac in spec["acceptance_criteria"] if ac.get("status") != "planned"}
+    covered = set()
+    for path in (REPO / "tests").rglob("*.py"):
+        covered |= set(re.findall(r'covers\(\s*["\'](AC-[A-Z0-9]+-\d+)["\']\s*\)',
+                                  path.read_text(encoding="utf-8", errors="replace")))
+    assert not required - covered, f"acceptance criteria with no test: {sorted(required - covered)}"
+    assert not covered - declared, f"covers() naming unknown criteria: {sorted(covered - declared)}"
+
+
+def test_planned_operations_are_not_also_routes(contract):
+    planned = {(p, m) for p, ops in contract.get("x-planned-operations", {}).items() for m in ops}
+    live = {(p, m) for p, ops in (contract.get("paths") or {}).items() for m in ops}
+    assert not planned & live, f"operation both planned and live: {sorted(planned & live)}"
+
+
+# --- project guards ----------------------------------------------------------
+
+
+def test_principles_name_real_guards(architecture):
+    """P-META-01: enforced_by is 'none' or a test that exists."""
+    for p in architecture["principles"]:
+        ref = p["enforced_by"]
+        if ref == "none":
+            continue
+        file, _, name = ref.partition("::")
+        source = (REPO / file).read_text(encoding="utf-8")
+        assert re.search(rf"^def {re.escape(name)}\(", source, re.M), f"{p['id']}: {ref} not found"
+
+
+def test_privilege_matrix_is_closed(spec):
+    types = {s["type"] for s in spec["securables"]}
+    names = {p["name"] for p in spec["privileges"]}
+    for p in spec["privileges"]:
+        assert set(p["applies_to"]) <= types, f"{p['name']}: unknown securable {set(p['applies_to']) - types}"
+        for key in ("requires", "excludes"):
+            unknown = set(p.get(key, [])) - names
+            assert not unknown, f"{p['name']}.{key}: unknown privilege {unknown}"
+    parents = {s["parent"] for s in spec["securables"]} - {"account"}
+    assert parents <= types, f"securable parent not declared: {parents - types}"
+
+
+def test_error_codes_match_the_api(spec, contract):
+    codes = set(contract["components"]["schemas"]["ErrorResponse"]["properties"]["error_code"]["enum"])
+    used = {e["message"] for e in spec["errors"]}
+    assert used == codes, f"spec-only: {sorted(used - codes)}, api-only: {sorted(codes - used)}"
+
+
+def test_flow_messages_come_from_copy(spec):
+    copy = set(spec["copy"].values())
+    for name, flow in spec["flows"].items():
+        assert flow["user_message"] in copy, f"flow {name}: user_message not in copy"
+
+
+def test_every_component_is_placed_in_every_mode(spec, architecture):
+    """P-DEPLOY-01: every component has a placement for every offering."""
+    modes = {o["id"] for o in spec["offerings"]}
+    planes = {p["id"] for p in architecture["planes"]}
+    for c in architecture["components"]:
+        assert c["plane"] in planes, f"{c['id']}: unknown plane {c['plane']}"
+        assert set(c["placement"]) == modes, f"{c['id']}: placement {sorted(c['placement'])} != {sorted(modes)}"
+        assert set(c["placement"].values()) <= {"ours", "customer"}, f"{c['id']}: bad placement value"
+
+
+SENSITIVE = {"table data", "query results", "storage credentials", "M2"}
+
+
+def test_placement_respects_the_boundary(spec, architecture):
+    """P-BOUNDARY-01: anything holding data, results, credentials or M2 stays with the customer
+    in every offering that promises data never leaves."""
+    sealed = [o["id"] for o in spec["offerings"] if o["customer_data_leaves_customer_account"] == "never"]
+    for c in architecture["components"]:
+        if SENSITIVE & set(c.get("holds", [])):
+            for mode in sealed:
+                assert c["placement"][mode] == "customer", f"{c['id']} holds sensitive data but runs '{c['placement'][mode]}' in {mode}"
+
+
+def test_diagrams_exist(architecture):
+    for path in architecture["runtime"]["diagrams"]:
+        assert (REPO / path).exists(), f"diagram missing: {path}"
+        assert (REPO / path).with_suffix(".excalidraw").exists(), f"editable source missing for {path}"

@@ -1,86 +1,665 @@
-# Architecture contract — machine-checked once code exists.
-#
-# Read this before any cross-layer change. There is no code yet, so nothing
-# enforces it today; P-META-01 requires the first code PR to add the guard test.
-#
-# Status values: proposed | accepted | superseded | rejected
-
-version: 1
-updated: 2026-12-11
-
-# component -> what it owns. Filled in as components are created.
-ownership: {}
+# yaml-language-server: $schema=./schemas/architecture.schema.json
+# Architecture contract. Read it before any cross-layer change; an agent that
+# finds it wrong reports it, never edits it. Guards: tests/test_spec.py.
+# Research behind the decisions was done 2026-12-11; links are in `evidence`.
+meta:
+  name: Noddle Lake
+  version: "2.0"
+  updated: "2026-12-11"
+  style: >-
+    Three planes. Control plane (UI, API, scheduling); governance plane
+    (UC-compatible metastore + OpenFGA + policy layer); data plane (agent,
+    single-node DuckDB jobs, ClickHouse serving, OLTP Postgres, S3 storage).
+    Rust services; React UI.
+  deployment: SaaS | hybrid | BYOC (ADR-002); placement per mode is components[].placement.
+  related_artifacts:
+    - ./business-spec.yaml
+    - ./openapi.yaml
 
 principles:
   - id: P-META-01
     rule: >-
       Every accepted principle is enforced by an automated test once the code
-      it governs exists. A principle with no guard says `enforced_by: none`
-      and is listed under `blockers` until one is added.
+      it governs exists. A principle with no guard says `enforced_by: none`.
     status: accepted
-    enforced_by: none
-
+    enforced_by: tests/test_spec.py::test_principles_name_real_guards
   - id: P-SECRET-01
     rule: >-
-      No credentials, real hostnames or customer data in the repository.
-      Configuration comes from the environment; `.env.example` holds
-      placeholders only.
+      No credentials, real hostnames, IP addresses or customer data in the
+      repository. Configuration comes from the environment; `.env.example`
+      holds placeholders only.
     status: accepted
     enforced_by: none
-
   - id: P-PLANE-01
     rule: >-
-      The control plane (API) never runs long work inline. It records a job,
-      returns 202 Accepted, and the data plane (worker) claims and executes
-      the job, writing progress the UI can follow live.
+      The control plane never runs long work inline. It records a job
+      (business-spec state_machine), returns 202, and a data-plane agent
+      claims and runs it, writing progress the UI can follow live.
     status: proposed
     enforced_by: none
-
   - id: P-TENANT-01
     rule: >-
       Every data-plane read and write is scoped by workspace, and isolation is
       enforced in the metadata store itself, not only in request handlers.
     status: proposed
     enforced_by: none
-
   - id: P-SOT-01
     rule: >-
       One source of truth per concept (jobs, schedules, catalog assets). No
       feature keeps a private copy or a second arming path.
     status: proposed
     enforced_by: none
+  - id: P-SOT-02
+    rule: >-
+      The metastore is the only source of truth for securables, ownership and
+      grants. Engine-local objects (ClickHouse users and grants, Postgres
+      roles, OpenFGA tuples) are derived from it and can be rebuilt from it.
+      OpenFGA tuples are written through the metastore's outbox only.
+    status: proposed
+    enforced_by: none
+  - id: P-AUTHZ-01
+    rule: >-
+      Every authorization decision on a securable is an OpenFGA check on a
+      `can_*` relation made by the governance plane. No handler-local
+      permission logic. Exception: row filters, column masks and ABAC deny
+      policies are query rewrites, stored as metastore policies and compiled
+      by the policy layer.
+    status: proposed
+    enforced_by: none
+  - id: P-CRED-01
+    rule: >-
+      Engines never hold long-lived storage keys. They receive short-lived,
+      prefix-scoped credentials issued after an authz check. Tables with row
+      filters or column masks are never issued to external engines.
+    status: proposed
+    enforced_by: none
+  - id: P-UC-01
+    rule: >-
+      The UC-compatible API is generated from the pinned upstream OSS spec
+      and gated by a contract suite that runs real clients (DuckDB, Spark,
+      PyIceberg, ClickHouse) against it. Extensions live under /api/1.0/lake.
+    status: proposed
+    enforced_by: none
+  - id: P-BOUNDARY-01
+    rule: >-
+      In hybrid and byoc, table data, query results, M2 metadata and storage
+      credentials never leave the customer data plane. The data plane
+      connects out; the control plane never opens inbound connections into it.
+    status: proposed
+    enforced_by: tests/test_spec.py::test_placement_respects_the_boundary
+  - id: P-DEPLOY-01
+    rule: >-
+      One set of artifacts for every mode. The mode is configuration (where
+      each plane runs), never a code fork.
+    status: proposed
+    enforced_by: tests/test_spec.py::test_every_component_is_placed_in_every_mode
 
-# Known current breaches of the principles above, with the plan to fix each.
-violations: []
+ownership:
+  # Exactly one owner per file. USER = the human maintainer; agents report
+  # problems with these files instead of editing them.
+  - file: contracts/business-spec.yaml
+    owner: USER
+    role: Domain contract (actors, privileges, job lifecycle, AC).
+  - file: contracts/openapi.yaml
+    owner: USER
+    role: API surface and entity shapes.
+  - file: contracts/architecture.yaml
+    owner: USER
+    role: Planes, components, decisions, risks, rollout.
+  - file: contracts/schemas
+    owner: USER
+    role: JSON Schemas for the spec YAMLs.
+  - file: tests/test_spec.py
+    owner: ARCHITECT
+    role: Guards that keep the contracts honest.
+  - file: assets/diagrams
+    owner: ARCHITECT
+    role: Excalidraw diagrams derived from this file (runtime.diagrams).
+  - file: CLAUDE.md
+    owner: USER
+    role: Agent index; points at contracts, never restates them.
+  - file: AGENTS.md
+    owner: USER
+    role: Must-follow rules for non-Claude agents.
+  - file: docs/claude/conventions.md
+    owner: USER
+    role: Naming, commits, UI principles.
+  - file: docs/claude/journal.md
+    owner: USER
+    role: Incident stories behind the rules.
 
-# Things that stop a principle from being enforced or a decision from closing.
+planes:
+  - id: control
+    holds: [UI, API gateway, accounts and workspaces, scheduler, billing, release controller]
+  - id: governance
+    holds: [UC-compatible metastore, metastore database, policy layer, OpenFGA]
+    note: Always deployed together; its placement is what differs between modes.
+  - id: data
+    holds: [data-plane agent, DuckDB job workers, sync workers, query gateway, ClickHouse, OLTP Postgres, object storage]
+
+metadata_tiers:
+  # Is metastore content customer data? Databricks hosts the metastore in its
+  # control plane, so names, schemas and grants count as control-plane data;
+  # values do not.
+  M1: [securable names, column names and types, comments, owners, grants, lineage edges, OpenFGA tuples]
+  M2: [column statistics, partition values, sample rows, query text, error payloads]
+
+components:
+  # placement: ours = our cloud account; customer = the customer's account.
+  - id: web_ui
+    plane: control
+    tech: React (ADR-010)
+    placement: { saas: ours, hybrid: ours, byoc: customer }
+  - id: api_gateway
+    plane: control
+    tech: Rust
+    does: OIDC token exchange, routing, rate limits
+    placement: { saas: ours, hybrid: ours, byoc: customer }
+  - id: scheduler
+    plane: control
+    tech: Rust
+    does: Schedules and triggers to jobs (business-spec state_machine)
+    placement: { saas: ours, hybrid: ours, byoc: customer }
+  - id: fleet_controller
+    plane: control
+    tech: Rust
+    does: Releases, health, billing usage; in byoc the only part we keep
+    placement: { saas: ours, hybrid: ours, byoc: ours }
+  - id: metastore
+    plane: governance
+    tech: Rust (ADR-003)
+    does: UC REST + Iceberg REST + extensions; M1 metadata; outbox to OpenFGA
+    holds: [M1]
+    placement: { saas: ours, hybrid: ours, byoc: customer }
+    hybrid_option: customer (sovereign placement, ADR-019)
+  - id: openfga
+    plane: governance
+    tech: OpenFGA >= v1.23.1 on Postgres, one store per metastore (ADR-005)
+    holds: [M1]
+    placement: { saas: ours, hybrid: ours, byoc: customer }
+    hybrid_option: customer, together with the metastore
+  - id: policy_layer
+    plane: governance
+    tech: Rust
+    does: Compiles row filters and column masks into query rewrites
+    placement: { saas: ours, hybrid: ours, byoc: customer }
+  - id: data_plane_agent
+    plane: data
+    tech: Rust
+    does: Outbound-only gRPC stream to the control plane on 443; claims jobs; mints STS credentials with prefix session policies
+    holds: [storage credentials]
+    placement: { saas: ours, hybrid: customer, byoc: customer }
+  - id: duckdb_worker
+    plane: data
+    tech: DuckDB 2.0.x embedded via the duckdb crate (ADR-006)
+    does: One DuckDB instance per job in its own container; lockdown settings; connection-scoped, prefix-scoped secrets
+    holds: [table data]
+    placement: { saas: ours, hybrid: customer, byoc: customer }
+  - id: sync_worker
+    plane: data
+    tech: Rust + DuckDB
+    does: Lake to ClickHouse copies; lake to OLTP synced tables; OLTP change feed back to the lake
+    holds: [table data]
+    placement: { saas: ours, hybrid: customer, byoc: customer }
+  - id: query_gateway
+    plane: data
+    tech: Rust
+    does: Checks OpenFGA, applies rewrites, runs serving queries as a per-workspace read-only ClickHouse user; the browser calls it directly
+    holds: [query results, M2]
+    placement: { saas: ours, hybrid: customer, byoc: customer }
+  - id: clickhouse
+    plane: data
+    tech: ClickHouse 26.8 LTS + Keeper (ADR-007)
+    holds: [table data]
+    placement: { saas: ours, hybrid: customer, byoc: customer }
+  - id: oltp_postgres
+    plane: data
+    tech: Postgres on CloudNativePG behind an OltpProvider interface (ADR-014)
+    holds: [table data]
+    placement: { saas: ours, hybrid: customer, byoc: customer }
+  - id: object_storage
+    plane: data
+    tech: RustFS self-hosted, or S3 (ADR-008)
+    holds: [table data]
+    placement: { saas: ours, hybrid: customer, byoc: customer }
+
+data_paths:
+  # The three paths every design change must keep working (diagram:
+  # assets/diagrams/request-paths.svg).
+  job_reads_and_writes_a_table:
+    - scheduler records the job as pending (P-PLANE-01)
+    - data_plane_agent claims it over its outbound stream
+    - duckdb_worker attaches the metastore's Iceberg REST endpoint and loads the table
+    - metastore checks OpenFGA can_select / can_modify for the job's principal and workspace
+    - metastore returns a signed grant; in hybrid the agent mints the STS credentials, elsewhere the metastore does
+    - duckdb_worker reads and writes object_storage with a connection-scoped secret for that prefix
+    - duckdb_worker commits through Iceberg REST; the metastore applies the commit atomically, retry on conflict
+  dashboard_query:
+    - browser gets a short-lived data token from the control plane
+    - browser calls query_gateway in the data plane directly
+    - query_gateway checks OpenFGA and applies the policy layer's rewrite
+    - query_gateway runs the query on ClickHouse as the workspace's read-only user
+    - rows go back to the browser without passing through the control plane
+  grant_change:
+    - caller PATCHes permissions on the metastore
+    - metastore validates against business-spec privileges.applies_to
+    - object rows and ordered tuple operations commit in one metastore transaction (outbox)
+    - the relay applies them to OpenFGA synchronously; ownership swaps are one OpenFGA write
+    - checks on that securable use HIGHER_CONSISTENCY for a short window after the change
+
+runtime:
+  diagram: |
+    [ SaaS | hybrid | BYOC ]  deployment mode = where each plane runs (components[].placement)
+          |
+    CONTROL PLANE      web UI . API gateway . scheduler . fleet controller
+          |  (data plane connects OUT on 443; never inbound)
+    GOVERNANCE PLANE   UC metastore (UC REST + Iceberg REST + extensions)
+                       --outbox--> OpenFGA (can_* checks) . policy layer (filters/masks)
+          |  signed grant -> short-lived, prefix-scoped STS credentials
+    DATA PLANE         agent . DuckDB jobs (1 instance/job) . sync workers . query gateway
+                       ClickHouse (serving)        OLTP Postgres (Lakebase-style)
+          |
+    STORAGE            RustFS or S3 . Iceberg tables (managed) . Delta (read-only) . volumes
+  diagrams:
+    - assets/diagrams/architecture.svg
+    - assets/diagrams/deployment-modes.svg
+    - assets/diagrams/request-paths.svg
+  local: Nothing runs yet. Ports are unassigned; see ../CLAUDE.md before choosing.
+
+deploy:
+  policy: No deployable artifact yet. Deployment modes are ADR-002; packaging is ADR-017.
+  agent_may_deploy: false
+  byoc_operations:
+    - In-cluster operator pulls signed releases from our registry.
+    - Only billing and health telemetry are exported.
+    - Engineer access is just-in-time, audited, time-bound, limited to system tables.
+    - Customers apply updates within a contractual window.
+
+commands:
+  test: uv run --with pytest --with pyyaml --with jsonschema pytest tests/test_spec.py -q
+  audit: python3 ~/.claude/skills/contract-first/scripts/contract_audit.py .
+  lint: none yet
+  build: none yet
+
+config: {}
+
 blockers:
-  - id: B-001
-    text: No code yet, so no principle has a guard test (P-META-01).
+  - id: BLK-001
+    severity: medium
+    detail: >-
+      No product code yet, so most principles and every acceptance criterion
+      have no guard (P-META-01). The first code PR adds them.
 
-adrs:
+risks:
+  # Found while verifying the decisions; each has a proposed fix.
+  - id: R-01
+    detail: >-
+      OSS UC and Databricks disagree on the wire (privilege spelling, Iceberg
+      path, credential API version, metastore count); the OSS spec is pre-1.0
+      with breaking changes (v0.5 to v0.8 in six months).
+    fix: Pin v0.8.0 as canonical, accept Databricks variants as aliases, real-client contract suite (P-UC-01).
+  - id: R-02
+    detail: >-
+      UC v0.8.0 sends the S3-compatible endpoint in a new field that DuckDB
+      unity_catalog, ClickHouse and Daft do not read; they would aim vended
+      credentials at AWS.
+    fix: Configure the endpoint out of band for our engines (DuckDB secret ENDPOINT/URL_STYLE, ClickHouse storage_endpoint); patches upstream.
+  - id: R-03
+    detail: RustFS documents IAM and OIDC but not STS AssumeRole with session policies, which P-CRED-01 needs.
+    fix: Verify in phase 1; fall back to SeaweedFS (Apache-2.0, documents STS) if missing.
+  - id: R-04
+    detail: Row filters, column masks and ABAC denies cannot be OpenFGA checks, and DuckDB and ClickHouse never call OpenFGA.
+    fix: Policy layer rewrites queries; no credentials for filtered tables (P-CRED-01); query gateway for ClickHouse.
+  - id: R-05
+    detail: >-
+      Open-source Neon is a stalled snapshot: last push 2026-08-31 with five
+      commits in 2026, PG 14-17 only while hosted Neon runs 14-19, no
+      published control plane, autoscaling not supported outside Neon, helm
+      charts beta, no open-source commitment from Databricks. Lakebase's
+      synced tables, change feed and catalog registration are proprietary and
+      not in the repo either.
+    fix: Resolved by ADR-014 - OLTP behind an OltpProvider interface, vanilla Postgres on CloudNativePG.
+    status: resolved
+  - id: R-06
+    detail: DuckDB writes Delta as blind appends only (no UPDATE, DELETE, MERGE); UniForm needs Spark.
+    fix: Resolved by ADR-013 - Iceberg as the managed format.
+    status: resolved
+  - id: R-07
+    detail: In hybrid, a control-plane metastore that mints STS credentials would hold an assumable customer role.
+    fix: The control plane decides and signs; the data-plane agent mints (components.data_plane_agent).
+  - id: R-08
+    detail: DuckDB's hardening settings are not a sandbox, and its persistent secrets are stored unencrypted.
+    fix: Container per job, lockdown sequence, allow_persistent_secrets=false, connection-scoped secrets, egress limited to the catalog and storage.
+  - id: R-09
+    detail: OpenFGA has no consistency tokens; caches hold up to 10 s; ListObjects can return partial results (3 s / 1000 defaults).
+    fix: Outbox with synchronous apply, HIGHER_CONSISTENCY after changes, search-then-BatchCheck for lists.
+  - id: R-10
+    detail: >-
+      ClickHouse lake features are Beta or behind flags; JWT auth is
+      Cloud-only; row policies fail open by default.
+    fix: Pin 26.8 LTS, never write to the lake from ClickHouse, enforce in the query gateway, throw_on_unmatched_row_policies=1.
+
+decisions:
   - id: ADR-001
     title: Backend language is Rust
-    status: accepted
-    date: 2026-12-11
+    status: decided
     decided_by: user
+    date: "2026-12-11"
+    choice: Rust for every backend service.
+    rationale: User decision at project setup.
 
-# Choices to settle, each as an ADR, before the code that depends on them.
-open_decisions:
-  - id: OD-01
-    topic: Web UI framework
+  - id: ADR-002
+    title: Three deployment modes - SaaS, hybrid, BYOC
+    status: decided
+    decided_by: user
+    date: "2026-12-11"
+    choice: >-
+      SaaS runs every plane in our cloud; hybrid runs our control plane with
+      the customer's data plane; BYOC runs everything in the customer's cloud,
+      operated by us.
+    rationale: >-
+      User decision. The industry pattern is an outbound-only data-plane agent,
+      a cross-account role with external ID, short-lived vended credentials
+      and a documented list of what may cross.
+    consequences:
+      - Placement is data (components[].placement), guarded by P-DEPLOY-01 and P-BOUNDARY-01.
+      - The governance plane's placement in hybrid stays open (ADR-019).
+    evidence:
+      - https://docs.databricks.com/aws/en/getting-started/high-level-architecture
+      - https://docs.databricks.com/aws/en/security/network/classic/secure-cluster-connectivity
+      - https://clickhouse.com/docs/cloud/reference/byoc/architecture
+      - https://docs.airbyte.com/platform/enterprise-flex
+      - https://dagster.io/docs/deployment/dagster-plus/hybrid/architecture
+
+  - id: ADR-003
+    title: Metastore follows Databricks Unity Catalog
+    status: decided
+    decided_by: user
+    date: "2026-12-11"
+    choice: >-
+      Three conformance layers. (1) MUST: wire-compatible with OSS UC v0.8.0
+      (all.yaml, delta.yaml, control.yaml) and Iceberg REST at /iceberg, with
+      Databricks aliases (/iceberg-rest, API 2.0 credential paths, underscore
+      privilege names). (2) MUST: Databricks privilege semantics
+      (business-spec privileges, ownership_rules, workspace_binding).
+      (3) OURS: the Databricks surface with no OSS spec - accounts and
+      multiple metastores, workspaces and bindings, groups, tags, ABAC
+      policies, row filters, column masks, connections and foreign catalogs,
+      lineage - under /api/1.0/lake.
+    rationale: >-
+      "Exactly" is ambiguous because OSS and Databricks differ on the wire.
+      Wire compatibility with the OSS spec lets DuckDB, Spark, PyIceberg,
+      ClickHouse, Polars and Daft connect unchanged. The spec is Apache-2.0,
+      so vendoring it with attribution is allowed.
+    consequences:
+      - No usable Rust reference (unitycatalog-rs stale since 2024); generate types from the YAML, use the Java server as the behavioural oracle.
+      - OSS UC has no group grants; groups are our extension.
+    evidence:
+      - https://github.com/unitycatalog/unitycatalog/blob/main/api/all.yaml
+      - https://github.com/unitycatalog/unitycatalog/releases/tag/v0.8.0
+      - https://github.com/unitycatalog/unitycatalog/blob/main/docs/server/auth.md
+      - https://docs.databricks.com/aws/en/data-governance/unity-catalog/manage-privileges/privileges
+      - https://docs.databricks.com/aws/en/catalogs/binding
+      - https://duckdb.org/docs/2.0/core_extensions/unity_catalog.html
+
+  - id: ADR-004
+    title: One unified catalog over all assets
+    status: decided
+    decided_by: user
+    date: "2026-12-11"
+    choice: >-
+      Lake tables, ClickHouse serving tables, OLTP databases and volumes are
+      all securables in one metastore; serving and OLTP appear as foreign or
+      database catalogs through connections.
+    rationale: User decision; lineage, tags, ownership and grants then attach to one kind of object.
+
+  - id: ADR-005
+    title: Authorization by OpenFGA
+    status: decided
+    decided_by: user
+    date: "2026-12-11"
+    choice: >-
+      OpenFGA >= v1.23.1 on Postgres, one store per metastore. Model in three
+      layers per securable: g_* direct grants (ALL PRIVILEGES = one g_all
+      tuple), i_* inheritable (grants only; ownership inherits only as
+      manage), can_* effective (privilege AND ancestor usage AND workspace
+      binding). The API checks can_* only. Workspace binding travels as a
+      contextual tuple. UUIDs as object IDs.
+    rationale: >-
+      User decision. UC semantics map onto OpenFGA computed relations;
+      upstream UC v0.8.0 already externalises authz (to OPA), a precedent.
+    consequences:
+      - No official Rust SDK; use the openfga-client crate behind an internal Authz trait.
+      - Lists use search-then-BatchCheck, not ListObjects (R-09).
+      - Every business-spec privilege rule becomes an .fga.yaml model test.
+    evidence:
+      - https://openfga.dev/docs/configuration-language
+      - https://openfga.dev/docs/interacting/search-with-permissions
+      - https://openfga.dev/docs/interacting/consistency
+      - https://openfga.dev/docs/interacting/contextual-tuples
+      - https://github.com/openfga/openfga/releases
+      - https://docs.rs/crate/openfga-client/latest
+
+  - id: ADR-006
+    title: Compute is single-node DuckDB
+    status: decided
+    decided_by: user
+    date: "2026-12-11"
+    choice: >-
+      DuckDB 2.0.x embedded in Rust workers (duckdb crate 1.20001.x,
+      bundled), one instance per job, extensions pre-staged and signed,
+      reading and writing the lake through the metastore with vended
+      credentials.
+    rationale: User decision. DuckDB spills all blocking operators to disk; DuckDB never owns persistent state here.
+    consequences:
+      - No shared writer; concurrent jobs rely on optimistic catalog commits and per-table serialisation in the scheduler.
+      - Sandbox per job (R-08).
+      - Delta writes are blind appends only (R-06).
+    evidence:
+      - https://duckdb.org/docs/2.0/connect/concurrency.html
+      - https://duckdb.org/docs/2.0/operations_manual/securing_duckdb/overview.html
+      - https://duckdb.org/docs/2.0/configuration/secrets_manager.html
+      - https://github.com/duckdb/duckdb-rs
+
+  - id: ADR-007
+    title: Serving is ClickHouse
+    status: decided
+    decided_by: user
+    date: "2026-12-11"
+    choice: >-
+      Gold marts are copied into MergeTree by orchestrated INSERT ... SELECT
+      pinned to an Iceberg snapshot id (refreshable MVs for small marts);
+      DataLakeCatalog for ad-hoc reads. ClickHouse never writes to the lake.
+      Access through the query gateway only.
+    rationale: User decision. Copying gives sub-second dashboards and full RBAC on local tables; S3Queue ignores table-format semantics.
+    consequences:
+      - Pin 26.8 LTS; enable allow_database_iceberg explicitly (default only from 26.12).
+      - End users never receive ClickHouse credentials (R-10).
+    evidence:
+      - https://clickhouse.com/docs/engines/database-engines/datalakecatalog
+      - https://clickhouse.com/docs/sql-reference/table-functions/iceberg
+      - https://clickhouse.com/docs/sql-reference/statements/create/row-policy
+      - https://clickhouse.com/docs/operations/external-authenticators/jwt
+
+  - id: ADR-008
+    title: Storage is S3-compatible - RustFS self-hosted, or S3
+    status: decided
+    decided_by: user
+    date: "2026-12-11"
+    choice: The S3 API is the storage contract; RustFS (Apache-2.0) when self-hosted, AWS S3 or the customer's store in the cloud.
+    rationale: >-
+      The user first chose "MinIO or S3". The MinIO community repository was
+      archived on 2026-04-25 and is source-only, AGPLv3; the user switched to
+      RustFS the same day.
+    alternatives_rejected:
+      - MinIO community edition - archived, no binaries, AGPLv3.
+    consequences:
+      - STS session policies on RustFS are unverified (R-03).
+    evidence:
+      - https://github.com/minio/minio
+      - https://github.com/rustfs/rustfs
+      - https://github.com/unitycatalog/unitycatalog/blob/main/docs/server/s3-compatible.md
+
+  - id: ADR-009
+    title: OLTP is open-source Neon, as the Lakebase equivalent
+    status: superseded
+    superseded_by: ADR-014
+    decided_by: user
+    date: "2026-12-11"
+    choice: >-
+      Operational Postgres on Neon; lake tables sync into it (Lakebase synced
+      tables) and its databases register as database catalogs.
+    rationale: User decision.
+    consequences:
+      - Research found the open-source repo stalled and the Lakebase integrations proprietary (R-05); superseded by ADR-014 the same day.
+    evidence:
+      - https://github.com/neondatabase/neon
+      - https://github.com/neondatabase/neon/issues/12953
+      - https://docs.databricks.com/aws/en/oltp/projects/sync-tables
+
+  - id: ADR-010
+    title: Web UI is React
+    status: decided
+    decided_by: user
+    date: "2026-12-11"
+    choice: React. The framework (Next.js or SPA) is ADR-012.
+    rationale: User decision.
+
+  - id: ADR-011
+    title: Contract guards in Python (pytest), run through uv
+    status: decided
+    decided_by: user (the contract-first standard)
+    date: "2026-12-11"
+    choice: tests/test_spec.py with pytest, PyYAML and jsonschema, run via `uv run --with` so the repo needs no Python environment.
+    rationale: The contract-first skill prescribes these guards; they check YAML, not product code, so they don't touch ADR-001.
+    affects: [tests/test_spec.py]
+
+  - id: ADR-012
+    title: Web UI framework
+    status: open
     options: [Next.js, React SPA (Vite)]
-  - id: OD-02
-    topic: Lakehouse storage and table format
-  - id: OD-03
-    topic: Query / compute engine
-  - id: OD-04
-    topic: Metadata store and job queue
-  - id: OD-05
-    topic: API style and schema contract (e.g. REST + OpenAPI)
-  - id: OD-06
-    topic: Authentication and authorization model
-  - id: OD-07
-    topic: Deployment target and packaging
-  - id: OD-08
-    topic: License
+    recommendation: >-
+      React SPA. The UI is an authenticated console behind the Rust API; SSR
+      would add a Node runtime to every mode, including BYOC.
+    resolution_criteria: User picks; nothing in the backend depends on it.
+    default_if_unresolved: Do not create the web app.
+    affects: [web]
+
+  - id: ADR-013
+    title: Table format is Iceberg
+    status: decided
+    decided_by: user
+    date: "2026-12-11"
+    choice: >-
+      Iceberg v2 (v3 once ClickHouse reads it fully) for every managed table,
+      created and committed through the UC Iceberg REST endpoint. Delta is
+      read-only, for external and registered tables. No UniForm.
+    rationale: >-
+      DuckDB, the only compute engine, has full DML on Iceberg through a REST
+      catalog but only blind appends on Delta; UniForm needs Spark; ClickHouse
+      reads both; the open Postgres-lake extensions are Iceberg-only.
+    alternatives_rejected:
+      - Delta managed - DuckDB cannot UPDATE, DELETE or MERGE Delta.
+      - Both managed - doubles the commit paths for no engine that needs Delta writes.
+    consequences:
+      - The UC Delta API (delta.yaml) is served read-only; DuckDB unity_catalog's Delta writes are not a supported path.
+      - iceberg-rust can only fast-append, so data writes and compaction run in DuckDB jobs; the metastore does snapshot expiry.
+    affects: [crates/lake-format]
+    evidence:
+      - https://duckdb.org/docs/2.0/core_extensions/delta.html
+      - https://duckdb.org/docs/2.0/core_extensions/iceberg/writing_to_iceberg.html
+      - https://docs.delta.io/latest/delta-uniform.html
+      - https://iceberg.apache.org/status/
+
+  - id: ADR-014
+    title: OLTP is vanilla Postgres on CloudNativePG (supersedes ADR-009)
+    status: decided
+    decided_by: user
+    date: "2026-12-11"
+    choice: >-
+      OLTP sits behind an OltpProvider interface; the v1 backend is vanilla
+      Postgres run by the CloudNativePG operator. The Lakebase-style features
+      (synced tables lake to Postgres in snapshot / triggered / continuous
+      modes, a change feed back to Iceberg, registration as a database
+      catalog) are ours, built on any Postgres.
+    rationale: >-
+      Open-source Neon is stalled (R-05) and its control plane was never
+      published; the Lakebase integrations are proprietary either way.
+      CloudNativePG is Apache-2.0 and very active.
+    alternatives_rejected:
+      - Neon with our own fork - we would own a storage engine and write its control plane.
+    consequences:
+      - No copy-on-write branching or scale-to-zero in v1; Xata OSS (on CloudNativePG) can add them later behind the same interface.
+      - Code uses the Postgres wire protocol only; no provider-specific APIs outside the OltpProvider implementation.
+    affects: [crates/oltp]
+    evidence:
+      - https://github.com/neondatabase/helm-charts
+      - https://github.com/neondatabase/autoscaling
+      - https://neon.com/docs/postgresql/postgres-version-policy
+      - https://github.com/cloudnative-pg/cloudnative-pg
+      - https://github.com/xataio/xata
+
+  - id: ADR-015
+    title: Metastore database and job queue
+    status: open
+    options: [Postgres for metastore + outbox + jobs, separate queue service]
+    recommendation: Postgres for the metastore, its outbox and the job queue (SKIP LOCKED); a separate Postgres database for OpenFGA.
+    resolution_criteria: User confirms, or the phase-1 load test shows Postgres cannot hold the claim rate.
+    default_if_unresolved: Postgres.
+    affects: [crates/metastore/migrations]
+
+  - id: ADR-016
+    title: Authentication
+    status: open
+    options: [OIDC + token exchange + SCIM, platform-local users]
+    recommendation: OIDC against the customer IdP, exchanged for a platform token as UC /auth/tokens does; SCIM for users and groups.
+    resolution_criteria: User picks the default IdP for SaaS.
+    default_if_unresolved: Static development token only, never deployable.
+    affects: [crates/auth]
+
+  - id: ADR-017
+    title: Packaging per deployment mode
+    status: open
+    options: [Kubernetes + Helm everywhere, VM images for byoc]
+    recommendation: Kubernetes + Helm for the data plane in every mode; docker compose for local development only.
+    resolution_criteria: User confirms the first byoc target cloud.
+    default_if_unresolved: docker compose for local development only.
+    affects: [deploy/helm]
+
+  - id: ADR-018
+    title: License
+    status: open
+    options: [Apache-2.0, MIT, AGPL-3.0, source-available]
+    recommendation: >-
+      Apache-2.0, matching every dependency chosen (UC spec, OpenFGA,
+      ClickHouse, RustFS, CloudNativePG are Apache-2.0; DuckDB is MIT).
+    resolution_criteria: User decision.
+    default_if_unresolved: No LICENSE file; all rights reserved.
+    affects: [LICENSE]
+
+  - id: ADR-019
+    title: Governance plane placement in hybrid
+    status: open
+    options: [control plane (Databricks model), customer data plane (sovereign)]
+    recommendation: Control plane by default, holding M1 only; customer data plane as an option for sovereign customers.
+    resolution_criteria: User picks the default.
+    default_if_unresolved: components[].placement as written (control plane).
+    affects: [deploy/hybrid]
+
+rollout:
+  phase_1:
+    goal: >-
+      One vertical slice proving the governance path end to end: a Rust
+      metastore serving the openapi.yaml phase-1 operations, an OpenFGA check
+      on every call, and DuckDB (embedded in a Rust worker) querying and
+      writing an Iceberg table on RustFS through the catalog with vended
+      credentials.
+    exit_criteria:
+      - AC-PERM-01, AC-PERM-02, AC-PERM-03, AC-PERM-07, AC-LIST-01, AC-CRED-01 covered by tests.
+      - DuckDB iceberg ATTACH to our Iceberg REST endpoint works unchanged.
+      - RustFS STS AssumeRole with a prefix session policy denies a sibling prefix (R-03).
+      - DuckDB honours a user-set ENDPOINT with vended credentials (R-02).
+      - enable_external_access=false still permits S3 reads (R-08).
+      - Two concurrent DuckDB MERGEs on one table - one commits, one retries.
+  phase_2: Jobs and the data-plane agent (outbound stream), ClickHouse copy + query gateway, workspaces and bindings, groups.
+  phase_3: OLTP synced tables and change feed, row filters and masks, hybrid deployment.
