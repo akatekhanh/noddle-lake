@@ -1,6 +1,6 @@
-# data-platform-rs
+# noddle-lake
 
-A unified data & governance platform, rebuilt from scratch with a Rust backend
+Noddle Lake: a unified data & governance platform, rebuilt from scratch with a Rust backend
 and a React web UI.
 
 Scope: connect sources, ingest into an object-store lakehouse, transform through
