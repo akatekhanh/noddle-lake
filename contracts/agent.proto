@@ -111,8 +111,10 @@ message JobSpec {
 
 // ADR-031 (business-spec streaming): append Kafka-protocol topics to one bronze
 // table. The agent fetches from the broker (the worker has no network) from the
-// offset after the table's last one per partition up to the high watermark seen
-// at start, and appends rows and offsets in one commit. Broker secrets come from
+// offset after the table's last one per partition (or the table property
+// noddle.stream.next.<topic>.<partition>, whichever is later) up to the high
+// watermark seen at start, and appends rows and offsets in one commit. Offered
+// only to agents announcing the stream_ingest capability in Hello. Broker secrets come from
 // the data plane's connection secret store; they are never in this message.
 message StreamIngestSpec {
   string connection = 1;              // KAFKA connection name
@@ -122,6 +124,7 @@ message StreamIngestSpec {
   string format = 5;                  // "raw" or "json"
   string starting_offsets = 6;        // "earliest" or "latest"
   uint64 max_records = 7;
+  string connection_id = 8;           // keys the data plane's secret store (connection-<uuid>/)
 }
 
 // Phase 10 (business-spec ai.vector_search): rebuild a vector index from its

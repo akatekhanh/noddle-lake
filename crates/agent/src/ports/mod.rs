@@ -1,6 +1,10 @@
 //! What the application needs from the outside world. Adapters implement
 //! these; tests use in-memory fakes.
 
+pub mod broker;
+
+pub use broker::{Broker, BrokerError, BrokerSession, ConnectionSecrets};
+
 use crate::domain::job::{CatalogToken, WorkerLimits};
 use crate::domain::serving::{ServingColumn, SourceColumn, WorkspaceDatabase};
 use std::path::PathBuf;

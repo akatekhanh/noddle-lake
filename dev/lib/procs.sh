@@ -145,6 +145,10 @@ agent_env_for() {
   put LAKE_OLTP_PORT "$OLTP_PORT"
   pass LAKE_OLTP_PASSWORD
   pass LAKE_AGENT_SLOTS
+  # stream_ingest (ADR-031): KAFKA connections' sasl_password, from the
+  # data plane's secret store (shared with the gateways).
+  put LAKE_SECRET_STORE_DIR "$(abs_path "$(setting LAKE_SECRET_STORE_DIR .local/run/secrets)")"
+  put LAKE_SECRET_STORE_KEY_FILE "$(secret_store_key)"
   put LAKE_DEPLOYMENT_MODE "$mode"
   if [ "$mode" = hybrid ]; then
     # The data plane holds the storage identities and verifies grants.

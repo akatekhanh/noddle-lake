@@ -20,6 +20,7 @@ pub mod mart;
 pub mod metastore_info;
 pub mod oltp;
 pub mod oltp_daily;
+pub mod stream;
 pub mod system_export;
 pub mod system_tables;
 pub mod tenancy;

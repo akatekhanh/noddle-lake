@@ -51,6 +51,8 @@ pub struct JobSpec {
     pub compute: Option<ComputeSpec>,
     /// Phase 10: a vector_sync job's index rebuild (agent.proto VectorSyncSpec).
     pub vector_sync: Option<super::ai::sync::VectorSyncSpec>,
+    /// ADR-031: a stream_ingest job's broker read (agent.proto StreamIngestSpec).
+    pub stream_ingest: Option<super::stream::StreamIngestSpec>,
 }
 
 /// Outcome of ClaimJob (AC-JOB-01: at most one agent is granted).
@@ -106,6 +108,12 @@ fn completion(job: &Job) -> Option<Completion> {
         mart_id,
         snapshot_id: job.payload.get("snapshot_id")?.as_i64()?,
     }))
+}
+
+/// Kinds whose spec is rebuilt at claim time: the internal kinds from their
+/// record, stream_ingest from its connection (ADR-031).
+fn rebuilt_at_claim(kind: JobKind) -> bool {
+    kind.is_internal() || kind == JobKind::StreamIngest
 }
 
 /// Job ids as the agent sends them; anything that is not a UUID is ignored.
@@ -189,8 +197,13 @@ impl SchedulerService {
             },
             None => None,
         };
-        let internal = if job.kind.is_internal() {
-            match claims::rebuild(&self.core, &job, place.account_id).await? {
+        let internal = if rebuilt_at_claim(job.kind) {
+            let rebuilt = if job.kind == JobKind::StreamIngest {
+                super::stream::rebuild(&self.core, &job, place.account_id).await?
+            } else {
+                claims::rebuild(&self.core, &job, place.account_id).await?
+            };
+            match rebuilt {
                 Rebuilt::Granted(spec) => *spec,
                 Rebuilt::Refused(why) => {
                     // Final: retrying cannot bring the record or the permission back.
@@ -230,7 +243,7 @@ impl SchedulerService {
         };
         let claims = JobTokenClaims::new(&job.run_as, tenant, job.id, (now + ttl).timestamp());
         let token = self.core.deps.tokens.sign_job(&claims)?;
-        let (catalog, sql) = if job.kind.is_internal() {
+        let (catalog, sql) = if rebuilt_at_claim(job.kind) {
             (internal.catalog, String::new())
         } else {
             (text(&job.payload, "catalog"), text(&job.payload, "sql"))
@@ -249,6 +262,7 @@ impl SchedulerService {
             system_export: internal.system_export,
             compute: None,
             vector_sync: internal.vector_sync,
+            stream_ingest: internal.stream_ingest,
         })
     }
 

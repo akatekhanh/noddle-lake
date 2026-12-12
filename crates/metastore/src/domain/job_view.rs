@@ -124,6 +124,14 @@ fn visible_fields(kind: JobKind) -> Option<&'static [&'static str]> {
         JobKind::OltpProvision => Some(&["instance_id", "database", "drop"]),
         JobKind::SystemExport => Some(&["catalog", "system_table", "from_cursor", "to_cursor"]),
         JobKind::VectorSync => Some(&["index_id", "catalog", "source_table", "snapshot_id"]),
+        JobKind::StreamIngest => Some(&[
+            "connection",
+            "topics",
+            "target_table",
+            "format",
+            "starting_offsets",
+            "max_records",
+        ]),
         _ => None,
     }
 }

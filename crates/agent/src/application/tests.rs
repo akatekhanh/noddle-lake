@@ -31,6 +31,7 @@ fn spec(kind: JobKind) -> JobSpec {
         system_export: None,
         compute: None,
         vector_sync: None,
+        stream_ingest: None,
     }
 }
 

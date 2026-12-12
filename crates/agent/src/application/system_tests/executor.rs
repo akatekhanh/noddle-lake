@@ -89,6 +89,7 @@ pub(super) fn export_job(export: Option<SystemExport>) -> ClaimedJob {
             system_export: export,
             compute: None,
             vector_sync: None,
+            stream_ingest: None,
         },
     }
 }

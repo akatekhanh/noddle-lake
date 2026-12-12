@@ -4,6 +4,7 @@
 use super::super::proto::{self, ClaimResult};
 use crate::application::ai::sync::VectorSyncSpec;
 use crate::application::scheduler::{Claim, JobSpec};
+use crate::application::stream::StreamIngestSpec;
 use crate::domain::JobKind;
 
 /// Field for field; absent embedding fields are proto defaults (empty, 0).
@@ -20,6 +21,26 @@ fn vector_sync(v: VectorSyncSpec) -> proto::VectorSyncSpec {
         embedding_endpoint: v.embedding_endpoint.unwrap_or_default(),
         embedding_dimension: v.embedding_dimension.unwrap_or(0),
         data_token: v.data_token.unwrap_or_default(),
+    }
+}
+
+/// The connection's non-secret options plus its id (agent.proto field 8),
+/// which names the connection's namespace in the data plane's secret store.
+/// The id also rides along as option `connection_id` for agents built
+/// before field 8 (KAFKA options never use that name).
+fn stream_ingest(s: StreamIngestSpec) -> proto::StreamIngestSpec {
+    let connection_id = s.connection_id.to_string();
+    let mut options = s.options;
+    options.insert("connection_id".into(), connection_id.clone());
+    proto::StreamIngestSpec {
+        connection_id,
+        connection: s.connection,
+        options: options.into_iter().collect(),
+        topics: s.topics,
+        target_table: s.target_table,
+        format: s.format,
+        starting_offsets: s.starting_offsets,
+        max_records: s.max_records,
     }
 }
 
@@ -78,20 +99,25 @@ fn to_proto(spec: JobSpec) -> proto::JobSpec {
             memory_gb: c.size.memory_gb(),
         }),
         vector_sync: spec.vector_sync.map(vector_sync),
-        // stream_ingest jobs arrive with ADR-031 (K1); none is queued yet.
-        stream_ingest: None,
+        stream_ingest: spec.stream_ingest.map(stream_ingest),
     }
 }
 
 /// Kinds an agent with these Hello capabilities can run (agent.proto names
 /// engines, e.g. "duckdb", or job kinds). None listed means every agent kind
-/// but system_export and vector_sync, which only an agent listing them is
-/// offered (an agent built before phase 10 cannot run vector_sync).
+/// but system_export, vector_sync and stream_ingest, which only an agent
+/// listing them is offered (an agent built before phase 10 cannot run
+/// vector_sync, one before ADR-031 cannot run stream_ingest).
 pub(super) fn kinds_for(capabilities: &[String]) -> Vec<JobKind> {
     if capabilities.is_empty() {
         return JobKind::AGENT_KINDS
             .into_iter()
-            .filter(|k| !matches!(k, JobKind::SystemExport | JobKind::VectorSync))
+            .filter(|k| {
+                !matches!(
+                    k,
+                    JobKind::SystemExport | JobKind::VectorSync | JobKind::StreamIngest
+                )
+            })
             .collect();
     }
     let has = |names: &[&str]| capabilities.iter().any(|c| names.contains(&c.as_str()));
@@ -108,6 +134,7 @@ pub(super) fn kinds_for(capabilities: &[String]) -> Vec<JobKind> {
         JobKind::OltpProvision,
         JobKind::SystemExport,
         JobKind::VectorSync,
+        JobKind::StreamIngest,
     ] {
         if has(&[kind.as_str()]) {
             kinds.push(kind);
@@ -132,7 +159,12 @@ mod tests {
 
     #[test]
     fn capabilities_map_to_agent_kinds() {
-        assert_eq!(kinds_for(&[]).len(), JobKind::AGENT_KINDS.len() - 2);
+        assert_eq!(kinds_for(&[]).len(), JobKind::AGENT_KINDS.len() - 3);
+        assert!(!kinds_for(&[]).contains(&JobKind::StreamIngest));
+        assert_eq!(
+            kinds_for(&["stream_ingest".into()]),
+            vec![JobKind::StreamIngest]
+        );
         assert!(!kinds_for(&[]).contains(&JobKind::SystemExport));
         assert_eq!(
             kinds_for(&["system_export".into()]),

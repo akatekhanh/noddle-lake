@@ -7,6 +7,7 @@ mod ai;
 mod ai_channel;
 mod ai_follow;
 mod behaviour;
+mod catalog_list;
 mod compute;
 mod console;
 mod daily;

@@ -71,6 +71,8 @@ pub enum ConnectionType {
     Mysql,
     Http,
     OpenaiCompatible,
+    /// A Kafka-protocol broker, Redpanda or Kafka (ADR-031).
+    Kafka,
 }
 
 /// One input parameter of a SQL function.

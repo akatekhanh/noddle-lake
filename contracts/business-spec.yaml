@@ -1017,7 +1017,6 @@ acceptance_criteria:
   - id: AC-ID-03
     text: An ACCOUNT_ADMIN gives or removes the account_admin role of a user, service principal or group with a SCIM PATCH on roles; the change applies at once, a non-admin is PERMISSION_DENIED, and removing the last account admin is FAILED_PRECONDITION.
     ref: identity_objects
-    status: planned
   - id: AC-PERM-10
     text: The permissions API reads, replaces and adds ACL entries for every workspace object type with only that type's levels, shows inherited entries with their source, and never removes the workspace admins' CAN_MANAGE.
     ref: permissions_api

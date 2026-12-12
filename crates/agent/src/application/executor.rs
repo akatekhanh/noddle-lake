@@ -1,13 +1,15 @@
 //! Runs one claimed job to an outcome: SQL in a worker, a serve copy
 //! (export the pinned snapshot, then swap it into the serving engine), a
-//! system-table export, an OLTP job (`application::oltp`) or a vector
-//! index sync (`application::vector_sync`). Everything
+//! system-table export, an OLTP job (`application::oltp`), a vector
+//! index sync (`application::vector_sync`) or a stream ingest
+//! (`application::stream_ingest`). Everything
 //! that leaves through the outcome is a count or a name.
 
 use super::gateway_log::GatewayLog;
 use super::oltp::OltpJobs;
 use super::oltp_daily::DailyJobs;
 use super::query_log::QueryLog;
+use super::stream_ingest::StreamJobs;
 use super::vector_sync::VectorJobs;
 use crate::domain::gateway_log::GATEWAY_TABLE;
 use crate::domain::job::{ClaimedJob, JobKind, JobOutcome, ServeCopy};
@@ -18,9 +20,9 @@ use crate::domain::serving::{
 };
 use crate::domain::system::{SYSTEM_PRINCIPAL, SystemBatch};
 use crate::ports::{
-    BackupStore, CancelSignal, Embedder, ExportRun, FaultHook, MartLoad, NoFaults, PayloadSpool,
-    ProgressSink, ServingStore, SqlReport, SqlRun, StatementArchive, StatementJournal,
-    TableDirectory, Worker, WorkerError, WorkerErrorKind,
+    BackupStore, Broker, CancelSignal, ConnectionSecrets, Embedder, ExportRun, FaultHook, MartLoad,
+    NoFaults, PayloadSpool, ProgressSink, ServingStore, SqlReport, SqlRun, StatementArchive,
+    StatementJournal, TableDirectory, Worker, WorkerError, WorkerErrorKind,
 };
 use lake_oltp::ports::{DatabaseAdmin, OltpProvider};
 use serde_json::json;
@@ -47,6 +49,9 @@ pub struct JobExecutor {
     archive: Option<Arc<dyn StatementArchive>>,
     /// The same log, written: sql job statements (AC-INS-01).
     journal: Option<Arc<dyn StatementJournal>>,
+    /// Kafka-protocol brokers and the connection secrets (ADR-031): set,
+    /// the agent runs stream_ingest jobs.
+    stream: Option<(Arc<dyn Broker>, Arc<dyn ConnectionSecrets>)>,
     faults: Arc<dyn FaultHook>,
 }
 
@@ -90,6 +95,7 @@ impl JobExecutor {
             spool: None,
             archive: None,
             journal: None,
+            stream: None,
             faults: Arc::new(NoFaults),
         }
     }
@@ -135,6 +141,16 @@ impl JobExecutor {
         self
     }
 
+    /// Lets this executor run stream_ingest jobs (ADR-031).
+    pub fn with_broker(
+        mut self,
+        broker: Arc<dyn Broker>,
+        secrets: Arc<dyn ConnectionSecrets>,
+    ) -> Self {
+        self.stream = Some((broker, secrets));
+        self
+    }
+
     /// Test hooks (e2e crash simulation).
     pub fn with_faults(mut self, faults: Arc<dyn FaultHook>) -> Self {
         self.faults = faults;
@@ -148,6 +164,7 @@ impl JobExecutor {
             .filter(|k| match k {
                 JobKind::OltpState | JobKind::OltpBackup => self.daily.is_some(),
                 JobKind::VectorSync => self.embedder.is_some(),
+                JobKind::StreamIngest => self.stream.is_some(),
                 _ => self.oltp.is_some() || !k.needs_oltp(),
             })
             .collect()
@@ -173,6 +190,7 @@ impl JobExecutor {
             }
             JobKind::OltpState | JobKind::OltpBackup => self.run_daily(job, &work_dir).await,
             JobKind::VectorSync => self.vector_sync(job, &work_dir, cancel, progress).await,
+            JobKind::StreamIngest => self.stream_ingest(job, &work_dir, cancel, progress).await,
         };
         self.worker.discard(&work_dir).await;
         match result {
@@ -387,6 +405,25 @@ impl JobExecutor {
         let jobs = VectorJobs {
             worker: self.worker.as_ref(),
             embedder,
+        };
+        jobs.run(job, work_dir, cancel, progress).await
+    }
+
+    async fn stream_ingest(
+        &self,
+        job: &ClaimedJob,
+        work_dir: &std::path::Path,
+        cancel: CancelSignal,
+        progress: &dyn ProgressSink,
+    ) -> Result<serde_json::Value, StepFailure> {
+        let (broker, secrets) = self
+            .stream
+            .as_ref()
+            .ok_or_else(|| transient("this agent has no broker client configured"))?;
+        let jobs = StreamJobs {
+            worker: self.worker.as_ref(),
+            broker: broker.as_ref(),
+            secrets: secrets.as_ref(),
         };
         jobs.run(job, work_dir, cancel, progress).await
     }

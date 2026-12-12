@@ -298,7 +298,7 @@ components:
     holds: [M1]
     placement: { saas: ours, hybrid: ours, byoc: customer }
     hybrid_option: customer, together with the metastore
-    config: Check-query and iterator caches on with a TTL below the metastore's 10 s freshness window (dev 8 s), cache controller on; callers send HIGHER_CONSISTENCY right after a change (R-09). Batch checks in chunks of 50, at most 4 in flight; an unanswered check is TEMPORARILY_UNAVAILABLE, never an allow or a deny.
+    config: Check-query and iterator caches on with a TTL below the metastore's 10 s freshness window (dev 8 s), cache controller on; callers send HIGHER_CONSISTENCY right after a change (R-09). List filtering batch-checks in chunks of 25 under one process-wide permit (LAKE_LIST_SCAN_BUDGET 200 candidates per request, a wait past 15 s is TEMPORARILY_UNAVAILABLE); single checks and write checks bypass that budget; an unanswered check is TEMPORARILY_UNAVAILABLE, never an allow or a deny.
   - id: policy_layer
     plane: control
     tech: Rust
@@ -911,6 +911,13 @@ risks:
       Open. Per-data-plane keys bound to the data plane record (like the
       agent's certificate CN, R-11), and the metastore derives the tenant
       from the key rather than the report.
+  - id: R-16
+    detail: >-
+      The query and AI gateways do not check workspace entitlements on
+      executeStatement and runServingQuery - a data token minted while the
+      principal had an entitlement keeps working after it is removed, until
+      the token expires. Found by F2 (2026-12-12).
+    fix: Open. Put the caller's entitlements in the data token's claims at mint time and check them in the gateways; keep data tokens short-lived.
   - id: R-15
     detail: >-
       The authorization model resolves `metastore#acting` through every
@@ -1551,8 +1558,10 @@ decisions:
       stays in the data plane) and a user job kind stream_ingest. The agent
       dials the broker from the data plane, fetches each partition from the
       last offset already in the target table up to the high watermark seen
-      at start (available-now), writes the batch to a local file and appends
-      it through the DuckDB worker in one Iceberg commit - rows and offsets
+      at start (available-now), and appends the batch through the DuckDB
+      worker in one Iceberg commit - inline over the worker's stdin as other
+      data-plane jobs do (the locked-down worker reads no local files), at
+      most 256 MiB per run - rows and offsets
       commit together, so a retry never duplicates or loses a record. The
       target is a bronze table with fixed columns (_topic, _partition,
       _offset, _timestamp, _key, value); decoding happens in later

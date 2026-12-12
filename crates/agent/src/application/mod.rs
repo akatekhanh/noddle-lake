@@ -8,10 +8,13 @@ mod oltp;
 mod oltp_daily;
 pub mod protocol;
 mod query_log;
+mod stream_ingest;
 mod vector_sync;
 
 #[cfg(test)]
 mod oltp_tests;
+#[cfg(test)]
+mod stream_tests;
 #[cfg(test)]
 mod system_tests;
 #[cfg(test)]

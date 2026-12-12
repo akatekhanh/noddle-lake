@@ -73,11 +73,14 @@ pub enum JobKind {
     /// Build a vector index from its source table's snapshot (business-spec
     /// ai.vector_search); queued by the vector index operations only.
     VectorSync,
+    /// Append Kafka-protocol topics to a bronze table (business-spec
+    /// streaming, ADR-031); a user kind, submitted with USE CONNECTION.
+    StreamIngest,
 }
 
 impl JobKind {
     /// The kinds openapi Job.kind lists.
-    pub const ALL: [JobKind; 12] = [
+    pub const ALL: [JobKind; 13] = [
         JobKind::Ingest,
         JobKind::Transform,
         JobKind::QualityScan,
@@ -90,10 +93,11 @@ impl JobKind {
         JobKind::OltpProvision,
         JobKind::SystemExport,
         JobKind::VectorSync,
+        JobKind::StreamIngest,
     ];
 
     /// Kinds a data-plane agent can run today; other kinds wait for their runner.
-    pub const AGENT_KINDS: [JobKind; 7] = [
+    pub const AGENT_KINDS: [JobKind; 8] = [
         JobKind::Sql,
         JobKind::ServeCopy,
         JobKind::SyncTable,
@@ -101,6 +105,7 @@ impl JobKind {
         JobKind::OltpProvision,
         JobKind::SystemExport,
         JobKind::VectorSync,
+        JobKind::StreamIngest,
     ];
 
     /// Kinds only the service owning their record queues (createMart and
@@ -133,6 +138,7 @@ impl JobKind {
             JobKind::OltpProvision => "oltp_provision",
             JobKind::SystemExport => "system_export",
             JobKind::VectorSync => "vector_sync",
+            JobKind::StreamIngest => "stream_ingest",
         }
     }
 
@@ -332,6 +338,9 @@ fn required_fields(kind: JobKind) -> (&'static [&'static str], &'static [&'stati
 /// Agent kinds carry the fields their runner needs (a `sql` job its catalog
 /// and statement, a copy its pinned snapshot); other kinds are free-form.
 fn validate_payload(kind: JobKind, payload: &Value) -> Result<(), DomainError> {
+    if kind == JobKind::StreamIngest {
+        return super::stream::StreamIngest::parse(payload).map(|_| ());
+    }
     let (texts, ints) = required_fields(kind);
     let text_ok = |key: &&str| {
         payload

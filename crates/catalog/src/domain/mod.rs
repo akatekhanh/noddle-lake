@@ -6,6 +6,7 @@ pub mod access;
 pub mod binding;
 pub mod descriptor;
 pub mod effective;
+pub mod kafka;
 pub mod names;
 pub mod objects;
 pub mod policy;

@@ -113,6 +113,11 @@ pub struct AgentConfig {
     /// gateway's own default), read by query.history exports and written
     /// with the statements of sql jobs.
     pub history_dir: PathBuf,
+    /// The data plane's secret store (LAKE_SECRET_STORE_DIR, the gateways'
+    /// default): stream_ingest jobs read a KAFKA connection's sasl_password.
+    pub secret_dir: PathBuf,
+    /// Its key file (LAKE_SECRET_STORE_KEY_FILE); unset, no secret is read.
+    pub secret_key_file: Option<PathBuf>,
 }
 
 type Env<'a> = &'a dyn Fn(&str) -> Option<String>;
@@ -236,6 +241,8 @@ impl AgentConfig {
                 .to_string(),
             payload_dir: get("LAKE_AI_GATEWAY_PAYLOAD_DIR").map(PathBuf::from),
             history_dir: or("LAKE_GATEWAY_HISTORY_DIR", ".local/gateway/history").into(),
+            secret_dir: or("LAKE_SECRET_STORE_DIR", ".local/run/secrets").into(),
+            secret_key_file: get("LAKE_SECRET_STORE_KEY_FILE").map(PathBuf::from),
         })
     }
 }

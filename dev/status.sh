@@ -51,6 +51,7 @@ docker_row openfga "$FGA_PORT" '[ "$(http_code "http://127.0.0.1:$FGA_PORT/healt
 docker_row rustfs "$RUSTFS_PORT_" '[ "$(http_code "http://127.0.0.1:$RUSTFS_PORT_/")" != 000 ]'
 docker_row clickhouse "$CH_PORT" '[ "$(http_code "http://127.0.0.1:$CH_PORT/ping")" = 200 ]'
 docker_row oltp "$OLTP_PORT" 'port_open "$OLTP_PORT"'
+docker_row redpanda "$(setting LAKE_REDPANDA_ADMIN_PORT 19644)" '[ "$(http_code "http://127.0.0.1:$(setting LAKE_REDPANDA_ADMIN_PORT 19644)/v1/cluster/health_overview")" = 200 ]'
 proc_row metastore "$META_PORT" '[ "$(http_code "$META_URL/api/2.1/unity-catalog/metastore_summary" -H "Authorization: Bearer dev:$(admin_name)")" = 200 ] && port_open "$AGENT_PORT"'
 proc_row agent-1 "$([ "$MODE" = hybrid ] && echo "$PROXY_PORT" || echo -)" 'agent_connected_in metastore agent-1'
 proc_row gateway "$GATEWAY_PORT" 'port_open "$GATEWAY_PORT"'

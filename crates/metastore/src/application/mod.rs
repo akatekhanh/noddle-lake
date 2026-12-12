@@ -20,6 +20,7 @@ pub mod metastores;
 pub mod oltp;
 pub mod scheduler;
 pub mod serving;
+pub mod stream;
 pub mod system;
 pub mod tenancy;
 pub mod workflows;

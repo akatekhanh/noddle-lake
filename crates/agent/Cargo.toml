@@ -42,6 +42,15 @@ chrono.workspace = true
 hmac = "0.12"
 sha2 = "0.10"
 hex = "0.4"
+# ADR-031: Kafka-protocol brokers (Redpanda, Kafka) for stream_ingest jobs.
+# rskafka 0.6 (MIT OR Apache-2.0) is pure Rust; TLS through rustls. Every
+# codec is on, since a consumer cannot choose how producers compress (lz4
+# and zstd build small C codecs through cc; zstd-sys is already in the tree).
+rskafka = { version = "0.6", default-features = false, features = ["transport-tls", "compression-gzip", "compression-lz4", "compression-snappy", "compression-zstd"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
+# The data plane's secret store, read only (connection secrets, ADR-031).
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
 
 [build-dependencies]
 tonic-prost-build = "0.14"
@@ -51,6 +60,8 @@ toml = "0.8"
 # tests/system_sql_duckdb.rs: the system-export SQL on the DuckDB lake-worker bundles.
 duckdb = { version = "=1.20001.0", features = ["bundled"] }
 lake-oltp = { path = "../oltp", features = ["test-support"] }
+# adapters/kafka/secrets.rs opens what the query gateway's secret store writes.
+lake-query-gateway = { path = "../query-gateway" }
 
 [lints]
 workspace = true

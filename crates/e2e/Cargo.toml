@@ -37,6 +37,8 @@ sqlx.workspace = true
 [dev-dependencies]
 # The fake OpenAI-compatible provider of the phase-10 tests.
 axum = "0.8"
+# phase11_streaming: topics and records on the dev stack's Redpanda (ADR-031).
+rskafka = { version = "0.6", default-features = false }
 
 [lints]
 workspace = true

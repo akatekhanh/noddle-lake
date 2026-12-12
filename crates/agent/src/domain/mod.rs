@@ -1,6 +1,6 @@
 //! Pure types and rules of the agent: jobs, serving names and types, the
 //! lake side of change feeds, system-table batches, backoff, and the hybrid
-//! grant and metadata relay rules, and vector index syncs.
+//! grant and metadata relay rules, vector index syncs, and stream ingest.
 
 pub mod backoff;
 pub mod csv;
@@ -12,5 +12,6 @@ pub mod job_statement;
 pub mod metadata;
 pub mod query_history;
 pub mod serving;
+pub mod stream;
 pub mod system;
 pub mod vector;

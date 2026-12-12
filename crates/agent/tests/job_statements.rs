@@ -100,6 +100,7 @@ fn job(id: Uuid, ws: Uuid, account: Uuid, compute: Uuid) -> ClaimedJob {
                 memory_gb: 4,
             }),
             vector_sync: None,
+            stream_ingest: None,
         },
     }
 }

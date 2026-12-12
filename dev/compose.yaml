@@ -96,8 +96,40 @@ services:
       interval: 2s
       retries: 30
 
+  # Kafka-protocol broker for stream_ingest jobs (ADR-031, Redpanda
+  # first-class). Dev-container mode, one core. Kafka on 19092 (advertised
+  # as 127.0.0.1 for host clients; `redpanda:9092` inside the network),
+  # schema registry 18081, admin API 19644. A bootstrap superuser exists
+  # for SASL/SCRAM tests; the listeners themselves take no authentication.
+  redpanda:
+    image: redpandadata/redpanda:v26.3.1
+    command:
+      - redpanda
+      - start
+      - --mode=dev-container
+      - --smp=1
+      - --kafka-addr=internal://0.0.0.0:9092,external://0.0.0.0:19092,sasl://0.0.0.0:19093|sasl
+      - --advertise-kafka-addr=internal://redpanda:9092,external://127.0.0.1:${LAKE_REDPANDA_KAFKA_PORT:-19092},sasl://127.0.0.1:${LAKE_REDPANDA_SASL_PORT:-19093}
+      - --schema-registry-addr=internal://0.0.0.0:8081,external://0.0.0.0:18081
+      - --rpc-addr=redpanda:33145
+      - --advertise-rpc-addr=redpanda:33145
+    environment:
+      RP_BOOTSTRAP_USER: "${LAKE_REDPANDA_USER:-lake}:${LAKE_REDPANDA_PASSWORD:-change-me-local-only}:SCRAM-SHA-256"
+    ports:
+      - "127.0.0.1:${LAKE_REDPANDA_KAFKA_PORT:-19092}:19092"
+      - "127.0.0.1:${LAKE_REDPANDA_SASL_PORT:-19093}:19093"
+      - "127.0.0.1:${LAKE_REDPANDA_SCHEMA_REGISTRY_PORT:-18081}:18081"
+      - "127.0.0.1:${LAKE_REDPANDA_ADMIN_PORT:-19644}:9644"
+    volumes:
+      - redpanda:/var/lib/redpanda/data
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -E 'Healthy:.+true'"]
+      interval: 2s
+      retries: 30
+
 volumes:
   pg:
   oltp:
   rustfs:
   clickhouse:
+  redpanda:

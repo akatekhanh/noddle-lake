@@ -11,6 +11,8 @@ use lake_agent::adapters::clickhouse::ClickHouse;
 use lake_agent::adapters::control::runtime::AgentRuntime;
 use lake_agent::adapters::control::tls::TlsMaterial;
 use lake_agent::adapters::faults::{ExitAfterLakeCommit, SlowBackfill};
+use lake_agent::adapters::kafka::KafkaBroker;
+use lake_agent::adapters::kafka::secrets::StoreSecrets;
 use lake_agent::adapters::metastore::Metastore;
 use lake_agent::adapters::payload_spool::PayloadDir;
 use lake_agent::adapters::proxy::grant::GrantVerifier;
@@ -89,6 +91,14 @@ fn executor(config: &AgentConfig, catalog_base: &str) -> anyhow::Result<JobExecu
     executor = executor
         .with_archive(statement_log.clone())
         .with_journal(statement_log);
+    // stream_ingest (ADR-031): the agent dials brokers itself; SASL
+    // passwords come from the data plane's secret store.
+    if config.secret_key_file.is_none() {
+        tracing::warn!("LAKE_SECRET_STORE_KEY_FILE is not set: SASL brokers cannot be read");
+    }
+    let secrets = StoreSecrets::open(&config.secret_dir, config.secret_key_file.as_deref())
+        .map_err(anyhow::Error::msg)?;
+    executor = executor.with_broker(Arc::new(KafkaBroker::default()), Arc::new(secrets));
     if let Some(oltp) = config.oltp.clone() {
         let server = Arc::new(StaticServer::new(oltp));
         executor = executor

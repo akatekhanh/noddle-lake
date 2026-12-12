@@ -90,6 +90,9 @@ impl PlaneDirs {
             ("LAKE_AI_GATEWAY_PAYLOAD_DIR".into(), path(self.payloads())),
             ("LAKE_AI_GATEWAY_URL".into(), ai_gateway_url.to_string()),
             ("LAKE_OLTP_BACKUP_DIR".into(), path(self.backups())),
+            // stream_ingest reads connection secrets (ADR-031).
+            ("LAKE_SECRET_STORE_DIR".into(), path(self.secrets())),
+            ("LAKE_SECRET_STORE_KEY_FILE".into(), path(self.secret_key())),
         ]
     }
 

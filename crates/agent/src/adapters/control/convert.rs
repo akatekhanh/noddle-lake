@@ -6,6 +6,7 @@ use crate::domain::job::{
     CatalogToken, ChangeFeed, ClaimedJob, ComputeSpec, JobKind, JobSpec, OltpProvision, ServeCopy,
     SyncTable, SystemColumn, SystemExport,
 };
+use crate::domain::stream::StreamIngest;
 use crate::domain::vector::{DataToken, VectorSync};
 
 pub fn outbound(message: Outbound) -> proto::AgentMessage {
@@ -151,6 +152,7 @@ fn job_spec(spec: proto::JobSpec) -> Option<JobSpec> {
             memory_gb: c.memory_gb,
         }),
         vector_sync: spec.vector_sync.map(vector_sync),
+        stream_ingest: spec.stream_ingest.map(stream_ingest),
     })
 }
 
@@ -178,6 +180,20 @@ fn vector_sync(v: proto::VectorSyncSpec) -> VectorSync {
         embedding_endpoint: text(v.embedding_endpoint),
         embedding_dimension: (v.embedding_dimension > 0).then_some(v.embedding_dimension),
         data_token: text(v.data_token).map(DataToken::new),
+    }
+}
+
+/// Field for field; the executor validates it (`StreamIngest::checked`)
+/// so a bad spec fails the job instead of losing the claim.
+fn stream_ingest(s: proto::StreamIngestSpec) -> StreamIngest {
+    StreamIngest {
+        connection: s.connection,
+        options: s.options.into_iter().collect(),
+        topics: s.topics,
+        target_table: s.target_table,
+        format: s.format,
+        starting_offsets: s.starting_offsets,
+        max_records: s.max_records,
     }
 }
 

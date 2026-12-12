@@ -1749,7 +1749,7 @@ paths:
       operationId: listComputes
       tags: [compute]
       x-authz: [check workspace MEMBER]
-      description: Computes of the calling workspace the caller has at least CAN_USE on (workspace admins see all).
+      description: Computes of the calling workspace the caller has at least CAN_USE on (workspace admins see all). WORKSPACE_ACCESS or SQL_ACCESS; with SQL_ACCESS alone only sql_warehouse computes are listed (getCompute of a job pool is PERMISSION_DENIED).
       parameters:
         - { name: engine, in: query, schema: { type: string, enum: [duckdb, spark, trino] } }
         - { name: kind, in: query, schema: { type: string, enum: [job_pool, sql_warehouse] } }
@@ -5091,7 +5091,7 @@ components:
         displayName: { type: string }
         active: { type: boolean }
         groups: { type: array, items: { type: object, properties: { value: { type: string }, display: { type: string } } } }
-        roles: { type: array, description: "Account-level roles (business-spec actors.account_admin). Set with a SCIM PATCH on path roles; only account_admin exists.", items: { type: object, properties: { value: { type: string, enum: [account_admin] } } } }
+        roles: { type: array, description: "Account-level roles (business-spec actors.account_admin). Set with a SCIM PATCH on path roles; only account_admin exists.", items: { type: object, required: [value], properties: { value: { type: string, enum: [account_admin] } } } }
     ScimServicePrincipal:
       type: object
       properties:
@@ -5100,7 +5100,7 @@ components:
         displayName: { type: string }
         active: { type: boolean }
         groups: { type: array, items: { type: object, properties: { value: { type: string }, display: { type: string } } } }
-        roles: { type: array, description: "Account-level roles (business-spec actors.account_admin). Set with a SCIM PATCH on path roles; only account_admin exists.", items: { type: object, properties: { value: { type: string, enum: [account_admin] } } } }
+        roles: { type: array, description: "Account-level roles (business-spec actors.account_admin). Set with a SCIM PATCH on path roles; only account_admin exists.", items: { type: object, required: [value], properties: { value: { type: string, enum: [account_admin] } } } }
     ServicePrincipalSecret:
       type: object
       required: [id, status, create_time]
@@ -5531,7 +5531,7 @@ components:
         id: { type: string, format: uuid }
         displayName: { type: string }
         members: { type: array, items: { $ref: "#/components/schemas/ScimMember" } }
-        roles: { type: array, description: "Account-level roles (business-spec actors.account_admin). Set with a SCIM PATCH on path roles; only account_admin exists.", items: { type: object, properties: { value: { type: string, enum: [account_admin] } } } }
+        roles: { type: array, description: "Account-level roles (business-spec actors.account_admin). Set with a SCIM PATCH on path roles; only account_admin exists.", items: { type: object, required: [value], properties: { value: { type: string, enum: [account_admin] } } } }
         meta:
           type: object
           properties:

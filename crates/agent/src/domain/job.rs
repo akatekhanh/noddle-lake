@@ -28,6 +28,8 @@ pub enum JobKind {
     /// Rebuild a vector index table from its source (phase 10; spec as
     /// JSON in JobSpec.sql until agent.proto has a message).
     VectorSync,
+    /// Append Kafka-protocol topics to a bronze table (ADR-031).
+    StreamIngest,
 }
 
 impl JobKind {
@@ -42,6 +44,7 @@ impl JobKind {
             "oltp_backup" => Some(Self::OltpBackup),
             "system_export" => Some(Self::SystemExport),
             "vector_sync" => Some(Self::VectorSync),
+            "stream_ingest" => Some(Self::StreamIngest),
             _ => None,
         }
     }
@@ -57,11 +60,12 @@ impl JobKind {
             Self::OltpBackup => "oltp_backup",
             Self::SystemExport => "system_export",
             Self::VectorSync => "vector_sync",
+            Self::StreamIngest => "stream_ingest",
         }
     }
 
     /// Every kind this agent knows.
-    pub fn all() -> [Self; 9] {
+    pub fn all() -> [Self; 10] {
         [
             Self::Sql,
             Self::ServeCopy,
@@ -72,6 +76,7 @@ impl JobKind {
             Self::OltpBackup,
             Self::SystemExport,
             Self::VectorSync,
+            Self::StreamIngest,
         ]
     }
 
@@ -177,6 +182,8 @@ pub struct JobSpec {
     pub compute: Option<ComputeSpec>,
     /// agent.proto VectorSyncSpec (kind vector_sync, phase 10).
     pub vector_sync: Option<super::vector::VectorSync>,
+    /// agent.proto StreamIngestSpec (kind stream_ingest, ADR-031).
+    pub stream_ingest: Option<super::stream::StreamIngest>,
 }
 
 impl JobSpec {
@@ -276,6 +283,7 @@ mod tests {
             system_export: None,
             compute: None,
             vector_sync: None,
+            stream_ingest: None,
         };
         assert_eq!(spec.limits(), WorkerLimits::default());
         spec.compute = Some(ComputeSpec {

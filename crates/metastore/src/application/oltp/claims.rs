@@ -84,6 +84,8 @@ pub struct InternalSpec {
     pub system_export: Option<crate::application::system::SystemExportSpec>,
     /// Phase 10: a vector_sync job's spec (agent.proto VectorSyncSpec).
     pub vector_sync: Option<crate::application::ai::sync::VectorSyncSpec>,
+    /// ADR-031: a stream_ingest job's spec (agent.proto StreamIngestSpec).
+    pub stream_ingest: Option<crate::application::stream::StreamIngestSpec>,
 }
 
 /// Outcome of rebuilding an internal job's spec at claim time.

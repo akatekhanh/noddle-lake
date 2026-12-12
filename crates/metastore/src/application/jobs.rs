@@ -142,7 +142,13 @@ impl JobService {
             Some(id) => Some(compute::usable_for_jobs(&g, uow.as_mut(), id).await?),
             None => None,
         };
-        let new = (kind, req.payload, attempts);
+        // stream_ingest: a KAFKA connection the caller may USE (ADR-031).
+        let payload = if kind == JobKind::StreamIngest {
+            super::stream::checked_payload(&g, uow.as_mut(), &req.payload).await?
+        } else {
+            req.payload
+        };
+        let new = (kind, payload, attempts);
         let job = record(&self.core, uow.as_mut(), p, None, new).await?;
         compute::place_job(&self.core, uow.as_mut(), p.tenant, job.id, on).await?;
         self.core.commit(uow, p.tenant).await?;

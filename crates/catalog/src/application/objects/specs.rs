@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use lake_kernel::application::{AppError, AppResult};
 
+use crate::domain::kafka::check_kafka_options;
 use crate::domain::objects::{
     ConnectionType, CredentialKind, FunctionParam, VolumeType, check_options,
 };
@@ -108,6 +109,7 @@ fn connection_type(raw: &str) -> AppResult<ConnectionType> {
         "MYSQL" => Ok(ConnectionType::Mysql),
         "HTTP" => Ok(ConnectionType::Http),
         "OPENAI_COMPATIBLE" => Ok(ConnectionType::OpenaiCompatible),
+        "KAFKA" => Ok(ConnectionType::Kafka),
         other => Err(invalid(format!("connection_type {other} is not supported"))),
     }
 }
@@ -191,10 +193,23 @@ pub(super) fn connection(
     options: &BTreeMap<String, String>,
 ) -> AppResult<ObjectSpec> {
     check_options(options)?;
+    let connection_type = connection_type(raw_type)?;
+    check_type_options(connection_type, options)?;
     Ok(ObjectSpec::Connection {
-        connection_type: connection_type(raw_type)?,
+        connection_type,
         options: options.clone(),
     })
+}
+
+/// The rules a connection type adds to its options (KAFKA, ADR-031).
+fn check_type_options(
+    connection_type: ConnectionType,
+    options: &BTreeMap<String, String>,
+) -> AppResult<()> {
+    if connection_type == ConnectionType::Kafka {
+        check_kafka_options(options)?;
+    }
+    Ok(())
 }
 
 /// Fields an update may change on this spec; anything else is refused.
@@ -210,9 +225,13 @@ pub(super) fn apply_update(spec: &mut ObjectSpec, req: &ObjectUpdate) -> AppResu
                 *read_only = r;
             }
         }
-        ObjectSpec::Connection { options, .. } => {
+        ObjectSpec::Connection {
+            options,
+            connection_type,
+        } => {
             if let Some(new) = &req.options {
                 check_options(new)?;
+                check_type_options(*connection_type, new)?;
                 *options = new.clone();
             }
         }
