@@ -53,7 +53,12 @@ The copy never leaves the data plane: the agent's worker reads the lake with ven
 
 ## In the console
 
-The marts pane of the **SQL** area lists the marts whose source table you may `SELECT`. From it you query a mart, refresh it to the source table's current snapshot, or create one with **Create mart** (a lake table and a name); the copy runs as a job that shows up in **Jobs**. See [SQL in the tour](/get-started/tour-of-the-web-console/#sql).
+Marts have their own **Marts** area in the workspace console, next to **Databases** under *Serving*. A mart is a serving copy, not a catalog object, so it is not listed in the catalog tree. The area lists the marts whose source table you may `SELECT`:
+
+- **Create mart** picks a lake table and a name; the copy runs as a job that also shows up in **Jobs**.
+- Each row shows the source table, the served snapshot (with *copying* while a newer copy runs) and the last copy's state. **Refresh** copies the source table's current snapshot.
+- **Query in SQL editor** opens a new tab in the [SQL editor](/guides/data-warehousing/sql-editor/) with `select * from <mart> limit 100` on the **Marts (serving engine)** target.
+- A mart's details show **Permissions**: a mart has no grants of its own. Who may query it follows `SELECT` on its source table, whose row filters and column masks apply; the link opens that table's grants in the Catalog explorer.
 
 ## Next steps
 

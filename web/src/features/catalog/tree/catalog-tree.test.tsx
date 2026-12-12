@@ -39,8 +39,10 @@ describe("CatalogTree", () => {
     expect(raw).toHaveFocus();
     await user.keyboard("{ArrowLeft}");
     expect(raw).toHaveAttribute("aria-expanded", "false");
+    // Opening orders put it under Recent, which now leads the tree.
     await user.keyboard("{Home}");
-    expect(screen.getByRole("treeitem", { name: "sales" })).toHaveFocus();
+    expect(screen.getAllByRole("treeitem", { name: "orders" })[0]).toHaveFocus();
+    expect(screen.getByText("Recent")).toBeInTheDocument();
     await user.keyboard("{End}");
     expect(screen.getByRole("treeitem", { name: "hr" })).toHaveFocus();
   });

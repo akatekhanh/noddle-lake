@@ -3,15 +3,16 @@
 import { useState } from "react";
 import { Button, Dialog, ErrorBanner, Field, Input, useToast } from "@/components/kit";
 import { message } from "@/lib/api/errors";
-import { useCreateMart } from "../queries";
+import type { Mart } from "@/lib/api/types";
+import { useCreateMart } from "./queries";
 import { TablePicker, type TableChoice } from "./table-picker";
 
-type Props = { open: boolean; onOpenChange: (open: boolean) => void };
+type Props = { open: boolean; onOpenChange: (open: boolean) => void; onCreated?: (mart: Mart) => void };
 
 const NONE: TableChoice = { catalog: "", schema: "", table: "" };
 
 /** Records a mart of a lake table and queues its serve_copy job (createMart). */
-export function CreateMartDialog({ open, onOpenChange }: Props) {
+export function CreateMartDialog({ open, onOpenChange, onCreated }: Props) {
   const [source, setSource] = useState<TableChoice>(NONE);
   const [name, setName] = useState("");
   const [nameEdited, setNameEdited] = useState(false);
@@ -46,6 +47,7 @@ export function CreateMartDialog({ open, onOpenChange }: Props) {
         onSuccess: (mart) => {
           toast({ title: message("job_queued"), description: `Copying ${mart.source_table} into mart ${mart.name}.` });
           close(false);
+          onCreated?.(mart);
         },
       },
     );

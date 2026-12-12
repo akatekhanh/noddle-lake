@@ -1,10 +1,13 @@
 import { screen, within } from "@testing-library/react";
-import { db, seedCatalog, seedMart, seedSchema, seedTable } from "@/test/msw/fake-db";
+import { db, seedMart } from "@/test/msw/fake-db";
 import { gateway } from "@/test/msw/fake-gateway";
+import { currentUrl } from "@/test/navigation-mock";
 import { renderWithProviders } from "@/test/render";
 import { SqlWorkbench } from "./sql-workbench";
 
-const URL = "/w/default/sql";
+const PATH = "/w/default/sql";
+/** The Marts area's "Query in SQL editor" link for a mart. */
+const MART_LINK = (name: string) => `${PATH}?mart=${name}`;
 
 function serve(name: string, truncated = false) {
   gateway.results[name] = {
@@ -22,13 +25,14 @@ function serve(name: string, truncated = false) {
 }
 
 describe("SqlWorkbench", () => {
-  it("queries a mart through the gateway and shows a dense grid", async () => {
+  it("opens a mart from the Marts area in a new tab on the serving target and shows a dense grid", async () => {
     seedMart("orders", "sales.raw.orders");
     serve("orders");
-    const { user } = renderWithProviders(<SqlWorkbench />, { url: URL });
-    await user.click(await screen.findByRole("button", { name: "orders" }));
+    renderWithProviders(<SqlWorkbench />, { url: MART_LINK("orders") });
     const grid = await screen.findByRole("table", { name: "Query results" });
-    expect(screen.getByLabelText("SQL")).toHaveValue("SELECT * FROM orders LIMIT 100");
+    expect(screen.getByLabelText("SQL")).toHaveValue("select * from orders limit 100");
+    expect(screen.getByRole("tab", { name: /orders/ })).toHaveAttribute("aria-selected", "true");
+    expect(currentUrl().search).toBe("");
     expect(within(grid).getByText("NULL")).toHaveClass("italic");
     expect(within(grid).getAllByText("2").find((el) => el.tagName === "TD")).toHaveClass("text-right");
     expect(screen.getByRole("status")).toHaveTextContent("2 rows");
@@ -39,7 +43,7 @@ describe("SqlWorkbench", () => {
   it("runs with Ctrl+Enter, reuses the data token and copies TSV", async () => {
     seedMart("orders", "sales.raw.orders");
     serve("orders", true);
-    const { user } = renderWithProviders(<SqlWorkbench />, { url: URL });
+    const { user } = renderWithProviders(<SqlWorkbench />, { url: PATH });
     const editor = screen.getByLabelText("SQL");
     await user.type(editor, "SELECT id FROM orders");
     await user.keyboard("{Control>}{Enter}{/Control}");
@@ -58,8 +62,7 @@ describe("SqlWorkbench", () => {
     seedMart("orders", "sales.raw.orders");
     serve("orders");
     const onUnauthenticated = vi.fn();
-    const { user } = renderWithProviders(<SqlWorkbench />, { url: URL, onUnauthenticated });
-    await user.click(await screen.findByRole("button", { name: "orders" }));
+    const { user } = renderWithProviders(<SqlWorkbench />, { url: MART_LINK("orders"), onUnauthenticated });
     await screen.findByRole("table", { name: "Query results" });
     db.current.dataTokens = ["revoked"];
     await user.click(screen.getByRole("button", { name: "Run" }));
@@ -71,34 +74,19 @@ describe("SqlWorkbench", () => {
   it("shows gateway errors in business-spec words", async () => {
     seedMart("orders", "sales.raw.orders");
     gateway.force = { status: 403, code: "PERMISSION_DENIED", message: "no SELECT on sales.raw.orders" };
-    const { user } = renderWithProviders(<SqlWorkbench />, { url: URL });
-    await user.click(await screen.findByRole("button", { name: "orders" }));
+    renderWithProviders(<SqlWorkbench />, { url: MART_LINK("orders") });
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("Permission denied");
     expect(alert).toHaveTextContent("you do not have SELECT on this table.");
   });
 
-  it("creates a mart from a table picked in the catalog and tracks its copy job", async () => {
-    seedCatalog("sales");
-    seedSchema("sales", "raw");
-    seedTable("sales", "raw", "orders");
-    const { user } = renderWithProviders(<SqlWorkbench />, { url: URL });
-    expect(await screen.findByText("No marts")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Create mart" }));
-    const dialog = screen.getByRole("dialog", { name: "Create mart" });
-    await user.click(within(dialog).getByRole("combobox", { name: "Source catalog" }));
-    await user.click(await screen.findByRole("option", { name: "sales" }));
-    await user.click(within(dialog).getByRole("combobox", { name: "Source schema" }));
-    await user.click(await screen.findByRole("option", { name: "raw" }));
-    await user.click(within(dialog).getByRole("combobox", { name: "Source table" }));
-    await user.click(await screen.findByRole("option", { name: "orders" }));
-    expect(within(dialog).getByLabelText("Mart name")).toHaveValue("orders");
-    await user.click(within(dialog).getByRole("button", { name: "Create" }));
-    expect(await screen.findByText("Job queued.")).toBeInTheDocument();
-    const mart = await screen.findByRole("button", { name: "orders" });
-    const item = mart.closest("li")!;
-    expect(await within(item).findByText("Pending")).toBeInTheDocument();
-    expect(within(item).getByText("not served yet")).toBeInTheDocument();
-    expect(db.current.marts[0]!.source_table).toBe("sales.raw.orders");
+  it("has no marts pane: the side panel is the catalog tree, and mart names complete on the serving target", async () => {
+    // No warehouse: the tab runs over marts.
+    seedMart("orders", "sales.raw.orders");
+    const { user } = renderWithProviders(<SqlWorkbench />, { url: PATH });
+    expect(await screen.findByRole("tree", { name: "Catalog browser" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Create mart" })).not.toBeInTheDocument();
+    await user.type(screen.getByLabelText("SQL"), "select * from or");
+    expect(await screen.findByRole("option", { name: /^orders/ })).toBeInTheDocument();
   });
 });

@@ -15,6 +15,7 @@ const KIND_LABELS: Record<JobKind, string> = {
   oltp_provision: "Database provisioning",
   system_export: "System table export",
   vector_sync: "Vector index sync",
+  stream_ingest: "Stream ingest",
 };
 
 export const JOB_STATES: JobStatus[] = ["pending", "running", "succeeded", "failed", "cancelled"];

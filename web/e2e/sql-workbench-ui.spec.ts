@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { qa, qaShot } from "./qa";
+import { at, signInPersona, useWorkspaceHost } from "./workspace-host";
 
 // The SQL workbench and the catalog list against the dev stack's seeded
 // personas (dev/seed-personas.sh): data-engineer in workspace analytics,
@@ -12,15 +13,8 @@ const TYPES =
   "SELECT 1 AS id, CAST(2.5 AS DECIMAL(4,2)) AS amount, 'eu' AS region, TIMESTAMP '2026-01-01 10:00:00' AS created_at, " +
   "true AS paid, [1, 2] AS tags, {'k': 1} AS attrs, NULL AS note, repeat('long text ', 30) AS body";
 
-async function signInPersona(page: Page, principal: string) {
-  await page.goto("/sign-in");
-  await page.getByRole("button", { name: new RegExp(`^${principal} `) }).first().click();
-  await page.getByRole("button", { name: /^Sign in/ }).click();
-  await page.waitForURL((url) => !url.pathname.startsWith("/sign-in"));
-}
-
 async function openSql(page: Page) {
-  await page.goto("/w/analytics/sql");
+  await page.goto(at("/sql"));
   await expect(page.getByRole("heading", { name: "SQL", level: 1 })).toBeVisible({ timeout: 30_000 });
   await expect(page.getByRole("combobox", { name: "Warehouse" })).toContainText("analytics-wh", { timeout: 30_000 });
   const editor = page.getByLabel("SQL", { exact: true });
@@ -33,7 +27,8 @@ async function runAndWait(page: Page) {
   await expect(page.getByRole("table", { name: "Query results" })).toBeVisible({ timeout: 120_000 });
 }
 
-test.beforeEach(async ({ page }) => {
+test.beforeEach(async ({ page, request, baseURL }) => {
+  await useWorkspaceHost(request, baseURL);
   await signInPersona(page, "data-engineer");
 });
 
@@ -81,6 +76,9 @@ test("names complete from the catalog while typing", async ({ page }, testInfo) 
   await page.keyboard.type("select * from demo.", { delay: 20 });
   const list = page.getByRole("listbox", { name: "Suggestions" });
   await expect(list.getByRole("option", { name: /sales/ })).toBeVisible({ timeout: 30_000 });
+  // demo has more than one schema: narrow to sales before accepting.
+  await page.keyboard.type("sa", { delay: 20 });
+  await expect(list.getByRole("option").first()).toContainText("sales");
   await page.keyboard.press("Enter");
   await page.keyboard.type(".", { delay: 20 });
   await expect(list.getByRole("option", { name: /orders/ })).toBeVisible({ timeout: 30_000 });
@@ -115,12 +113,13 @@ test("the catalog list loads a page at a time", async ({ page }, testInfo) => {
   page.on("request", (request) => {
     if (/\/api\/2\.1\/unity-catalog\/catalogs\?/.test(request.url())) requests.push(request.url());
   });
-  await page.goto("/w/analytics/catalog");
+  await page.goto(at("/catalog"));
   await expect(page.getByRole("heading", { name: "Catalog", level: 1 })).toBeVisible({ timeout: 30_000 });
-  const table = page.getByRole("table", { name: "Catalogs" });
-  await expect(table.getByText("demo", { exact: true })).toBeVisible({ timeout: 60_000 });
+  // The dev DB holds ~1.5k test catalogs the persona may not browse: the first pages can hold none of its own.
+  const more = page.getByRole("button", { name: "Load more", exact: true });
+  await expect(more).toBeVisible({ timeout: 60_000 });
   expect(requests.length).toBeGreaterThan(0);
   for (const url of requests) expect(new URL(url).searchParams.get("max_results")).toBe("50");
   const tiles = page.getByText("Catalogs", { exact: true }).first().locator("..");
-  await qaShot(page, testInfo, "sql-ui-catalog-paging", [tiles, table]);
+  await qaShot(page, testInfo, "sql-ui-catalog-paging", [tiles, more]);
 });

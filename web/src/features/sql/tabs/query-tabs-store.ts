@@ -105,13 +105,23 @@ export function useQueryTabs(workspaceId: string) {
     [change],
   );
 
+  /** Opens a new tab (made active) with the given context and statement; returns its id. */
   const add = useCallback(
-    (from?: Partial<QueryTab>) =>
+    (from?: Partial<QueryTab>) => {
+      const id = `q${Date.now().toString(36)}${Math.floor(Math.random() * 1e4)}`;
       change((s) => {
-        const id = `q${Date.now().toString(36)}${Math.floor(Math.random() * 1e4)}`;
-        const tab = { ...newTab(id, nextNumber(s.tabs)), target: from?.target ?? null, catalog: from?.catalog ?? "", schema: from?.schema ?? "" };
+        const tab = {
+          ...newTab(id, nextNumber(s.tabs)),
+          target: from?.target ?? null,
+          catalog: from?.catalog ?? "",
+          schema: from?.schema ?? "",
+          sql: from?.sql ?? "",
+          ...(from?.title ? { title: from.title } : {}),
+        };
         return { tabs: [...s.tabs, tab], active: id };
-      }),
+      });
+      return id;
+    },
     [change],
   );
 

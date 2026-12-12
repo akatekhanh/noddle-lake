@@ -112,11 +112,12 @@ describe("SQL editor on a warehouse", () => {
     const { user } = renderWithProviders(<SqlWorkbench />, { url: URL });
     await ready();
     await user.type(screen.getByLabelText("SQL"), "SELECT * FROM ");
-    await user.click(await screen.findByRole("button", { name: "Expand sales" }));
-    await user.click(await screen.findByRole("button", { name: "Expand sales.raw" }));
+    await user.click(await screen.findByRole("treeitem", { name: "sales" }));
+    await user.click(await screen.findByRole("treeitem", { name: "raw" }));
     await user.click(await screen.findByRole("button", { name: "Insert sales.raw.orders" }));
     expect(screen.getByLabelText("SQL")).toHaveValue("SELECT * FROM sales.raw.orders");
-    await user.click(screen.getByRole("button", { name: "Expand sales.raw.orders" }));
+    // The insert put orders under Recent too; the tree's own node is the last one.
+    await user.click(screen.getAllByRole("treeitem", { name: "orders" }).at(-1)!);
     expect(await screen.findByRole("button", { name: "Insert region" })).toBeInTheDocument();
   });
 

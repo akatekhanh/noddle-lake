@@ -1,4 +1,4 @@
-import { Boxes, Briefcase, Database, DatabaseZap, Library, MessageSquareText, Network, Search, Server, Settings2, Table2 } from "lucide-react";
+import { Boxes, Briefcase, Database, DatabaseZap, Library, MessageSquareText, Network, Search, Server, Settings2, Store, Table2 } from "lucide-react";
 import type { ConsoleArea } from "@/components/kit";
 import { contract } from "@/generated/contract";
 
@@ -16,6 +16,7 @@ export type WorkspaceAreaId =
   | "catalog"
   | "jobs"
   | "sql"
+  | "marts"
   | "oltp"
   | "settings"
   | "models"
@@ -29,7 +30,9 @@ export const WORKSPACE_AREAS: ConsoleArea<WorkspaceAreaId>[] = [
   { id: "catalog", label: "Catalog", path: "catalog", icon: Library, group: "Data", layout: "full-bleed", ready: true },
   { id: "sql", label: "SQL", path: "sql", icon: Database, group: "Data", layout: "full-bleed", ready: true },
   { id: "jobs", label: "Jobs", path: "jobs", icon: Briefcase, group: "Workloads", layout: "padded", ready: true },
-  { id: "oltp", label: "Databases", path: "oltp", icon: DatabaseZap, group: "Workloads", layout: "padded", ready: true },
+  // Serving: copies of lake data for apps and dashboards (marts are not catalog objects).
+  { id: "marts", label: "Marts", path: "marts", icon: Store, group: "Serving", layout: "padded", ready: true },
+  { id: "oltp", label: "Databases", path: "oltp", icon: DatabaseZap, group: "Serving", layout: "padded", ready: true },
   // Phase 10: the AI product's areas (business-spec ai).
   { id: "models", label: "Models", path: "models", icon: Boxes, group: "AI", layout: "padded", ready: true },
   { id: "serving", label: "Model serving", path: "serving", icon: Server, group: "AI", layout: "padded", ready: true },

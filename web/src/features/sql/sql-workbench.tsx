@@ -1,13 +1,12 @@
 "use client";
 
 import { Database } from "lucide-react";
-import { useRef } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { useEffect, useRef } from "react";
 import { PageHeader } from "@/components/kit";
 import { useWorkspaceRoute } from "@/consoles/workspace/workspace-context";
-import type { Mart } from "@/lib/api/types";
 import { SqlEditor } from "./editor/sql-editor";
-import { MartsPane } from "./marts/marts-pane";
-import { useInvalidateWarehouses, useWarehouses } from "./queries";
+import { useInvalidateWarehouses, useMarts, useWarehouses } from "./queries";
 import { ResultsPanel } from "./results/results-panel";
 import { useStatementRuns } from "./run/use-statement-runs";
 import { SchemaBrowser } from "./schema/schema-browser";
@@ -16,15 +15,19 @@ import { MARTS_TARGET, useQueryTabs } from "./tabs/query-tabs-store";
 import { resolveTarget, TargetBar } from "./warehouse/target-bar";
 
 /**
- * Full-bleed SQL editor: catalog tree and marts on the left (stacked on top
- * on phones), query tabs, target bar, editor and results on the right.
+ * Full-bleed SQL editor: the catalog tree on the left (a sheet on phones),
+ * query tabs, target bar, editor and results on the right. Marts have their
+ * own area; their "Query in SQL editor" opens /sql?mart=<name>, which lands
+ * here as a new tab on the serving target.
  * Statements go from the browser to the query gateway of the workspace's
  * data plane with a data token - on a SQL warehouse (executeStatement), or
  * over marts in the serving engine (runServingQuery). Results never pass
  * through the control plane (data_paths.dashboard_query).
  */
 export function SqlWorkbench() {
-  const { workspace } = useWorkspaceRoute();
+  const { workspace, root } = useWorkspaceRoute();
+  const router = useRouter();
+  const params = useSearchParams();
   const warehouses = useWarehouses();
   const invalidateWarehouses = useInvalidateWarehouses();
   const tabs = useQueryTabs(workspace.id);
@@ -55,11 +58,19 @@ export function SqlWorkbench() {
     });
   };
 
-  const queryMart = (mart: Mart) => {
-    const text = `SELECT * FROM ${mart.target_table} LIMIT 100`;
-    tabs.update(tab.id, { sql: text, target: MARTS_TARGET });
-    execute(text, MARTS_TARGET);
-  };
+  // ?mart=<name> (from the Marts area): a new tab querying that mart on the serving target, once.
+  const martParam = params.get("mart");
+  const opened = useRef<string | null>(null);
+  const { add } = tabs;
+  const { runMarts } = runner;
+  useEffect(() => {
+    if (!martParam || opened.current === martParam) return;
+    opened.current = martParam;
+    const text = `select * from ${martParam} limit 100`;
+    const id = add({ title: martParam, sql: text, target: MARTS_TARGET });
+    void runMarts(id, text);
+    router.replace(`${root}/sql`);
+  }, [martParam, add, runMarts, router, root]);
 
   const insert = (text: string) => {
     const element = editor.current;
@@ -78,12 +89,13 @@ export function SqlWorkbench() {
   };
 
   const marts = target === MARTS_TARGET;
+  // Mart names complete on the serving target (marts are not in the catalog tree).
+  const martList = useMarts(marts);
   return (
     <div className="flex min-h-full flex-col md:flex-row">
-      <aside aria-label="Side panel" className="shrink-0 border-b border-border bg-subtle md:w-72 md:border-r md:border-b-0">
-        <div className="max-h-72 overflow-y-auto md:sticky md:top-0 md:h-dvh md:max-h-none">
+      <aside aria-label="Side panel" className="shrink-0 bg-subtle md:w-72 md:border-r md:border-border">
+        <div className="md:sticky md:top-0 md:h-dvh md:overflow-y-auto">
           <SchemaBrowser onInsert={insert} />
-          <MartsPane onQuery={queryMart} />
         </div>
       </aside>
       <div className="flex min-w-0 flex-1 flex-col gap-3 px-4 py-5 sm:px-6">
@@ -110,7 +122,7 @@ export function SqlWorkbench() {
           onCancel={run?.kind === "warehouse" ? () => void runner.cancel(tab.id) : undefined}
           running={running}
           ready={targetKnown}
-          defaults={{ catalog: marts ? "" : tab.catalog, schema: marts ? "" : tab.schema }}
+          defaults={marts ? { catalog: "", schema: "", marts: martList.data?.map((m) => m.target_table) ?? [] } : { catalog: tab.catalog, schema: tab.schema }}
           cancelling={run?.cancelling}
           placeholder={marts ? "SELECT * FROM my_mart LIMIT 100" : "SELECT * FROM catalog.schema.table LIMIT 100"}
           hint={

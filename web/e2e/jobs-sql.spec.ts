@@ -5,8 +5,8 @@ import { qa, qaShot } from "./qa";
 
 // Smoke over the real dev stack with a connected lake-agent, the query
 // gateway and ClickHouse: a SQL job creates and fills a table, a mart copies
-// it into the serving engine, and the SQL area queries the mart from the
-// browser through the gateway. Runs once per project (desktop, mobile).
+// it into the serving engine (Marts area), and the SQL editor queries the
+// mart from the browser through the gateway. Runs once per project (desktop, mobile).
 const CREATE = [
   "CREATE TABLE lake.sales.orders AS",
   "SELECT * FROM (VALUES (1, 'eu', 10.5), (2, NULL, 20.25), (3, 'us', 7.0)) AS t(id, region, amount)",
@@ -51,9 +51,9 @@ test("a SQL job fills a table that a mart serves to the SQL area", async ({ page
   await areaShot(page, testInfo, "jobs", "05-run-permissions");
   await page.keyboard.press("Escape");
 
-  // SQL: create a mart from that table and wait for its copy job.
-  await page.goto(`/w/${workspace}/sql`);
-  await expect(page.getByRole("heading", { name: "SQL", level: 1 })).toBeVisible();
+  // Marts: create a mart from that table and wait for its copy job.
+  await page.goto(`/w/${workspace}/marts`);
+  await expect(page.getByRole("heading", { name: "Marts", level: 1 })).toBeVisible();
   await page.getByRole("button", { name: "Create mart" }).click();
   const create = page.getByRole("dialog", { name: "Create mart" });
   await create.getByRole("combobox", { name: "Source catalog" }).click();
@@ -63,15 +63,15 @@ test("a SQL job fills a table that a mart serves to the SQL area", async ({ page
   await create.getByRole("combobox", { name: "Source table" }).click();
   await page.getByRole("option", { name: "orders" }).click();
   await expect(create.getByLabel("Mart name")).toHaveValue("orders");
-  await areaShot(page, testInfo, "sql", "01-create-mart");
+  await areaShot(page, testInfo, "marts", "01-create-mart");
   await create.getByRole("button", { name: "Create" }).click();
-  const mart = page.getByRole("region", { name: "Marts" }).getByRole("listitem").filter({ hasText: "orders" });
-  await expect(mart.getByText(/^snapshot \d+/)).toBeVisible({ timeout: 120_000 });
-  await expect(mart.getByText("Succeeded")).toBeVisible();
-  await areaShot(page, testInfo, "sql", "02-mart-served");
+  const detail = page.getByRole("dialog", { name: "orders" });
+  await expect(detail.getByText("Succeeded")).toBeVisible({ timeout: 120_000 });
+  await areaShot(page, testInfo, "marts", "02-mart-served");
 
-  // Query it: rows come from the gateway, NULL shown as a marker.
-  await page.getByRole("button", { name: "orders", exact: true }).click();
+  // Query it in the SQL editor: rows come from the gateway, NULL shown as a marker.
+  await detail.getByRole("button", { name: "Query in SQL editor" }).click();
+  await expect(page.getByRole("heading", { name: "SQL", level: 1 })).toBeVisible();
   const grid = page.getByRole("table", { name: "Query results" });
   await expect(grid.getByRole("cell", { name: "eu" })).toBeVisible({ timeout: 30_000 });
   await expect(grid.getByRole("cell", { name: "NULL" })).toBeVisible();
@@ -86,7 +86,7 @@ test("a SQL job fills a table that a mart serves to the SQL area", async ({ page
   await expect(page.getByRole("status").filter({ hasText: "2 rows" })).toBeVisible();
   await editor.fill("DROP TABLE orders");
   await editor.press("Control+Enter");
-  await expect(page.getByRole("alert").filter({ hasText: "Invalid value" })).toContainText("only SELECT");
+  await expect(page.getByRole("alert").filter({ hasText: "could not run" })).toContainText("only SELECT");
   await areaShot(page, testInfo, "sql", "04-gateway-error");
 
   // The mart copy shows up under Jobs too.

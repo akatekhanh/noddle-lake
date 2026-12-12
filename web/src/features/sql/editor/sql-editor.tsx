@@ -34,6 +34,8 @@ const PAD = 8;
 const TEXT = "m-0 border-0 px-2 py-2 font-mono text-[13px] leading-5 whitespace-pre [tab-size:4]";
 const NO_DEFAULTS: Defaults = { catalog: "", schema: "" };
 
+/** Width of the completion list (Tailwind w-72). */
+const LIST_WIDTH = 288;
 let charWidthCache = 0;
 
 /** Width of one character of the editor font, measured once (positions the completion list). */
@@ -66,9 +68,9 @@ export function SqlEditor({ value, onChange, onRun, onCancel, running, cancellin
   const [cursor, setCursor] = useState(0);
   const [selection, setSelection] = useState("");
   // Scroll offsets, box height and character width, read in event handlers for placing the completion list.
-  const [box, setBox] = useState({ top: 0, left: 0, height: 160, charWidth: 7.8 });
+  const [box, setBox] = useState({ top: 0, left: 0, height: 160, width: 0, charWidth: 7.8 });
   const measure = (element: HTMLTextAreaElement) =>
-    setBox({ top: element.scrollTop, left: element.scrollLeft, height: element.clientHeight, charWidth: charWidthIn(element.parentElement) });
+    setBox({ top: element.scrollTop, left: element.scrollLeft, height: element.clientHeight, width: element.clientWidth, charWidth: charWidthIn(element.parentElement) });
   const pendingCursor = useRef<number | null>(null);
 
   const tokens = useMemo(() => tokenize(value), [value]);
@@ -151,7 +153,11 @@ export function SqlEditor({ value, onChange, onRun, onCancel, running, cancellin
     const column = before.length - before.lastIndexOf("\n") - 1;
     const y = PAD + line * LINE - box.top;
     const above = y > box.height / 2;
-    return { left: Math.max(0, PAD + column * box.charWidth - box.left), top: above ? y : y + LINE, above };
+    // Keep the list (w-72, at most the box less 1rem) inside the editor on narrow screens.
+    const listWidth = Math.min(LIST_WIDTH, box.width - 16);
+    const x = PAD + column * box.charWidth - box.left;
+    const left = box.width > 0 ? Math.min(x, box.width - listWidth - 8) : x;
+    return { left: Math.max(0, left), top: above ? y : y + LINE, above };
   })();
 
   const position = statements.length > 1 && current ? `Statement ${statements.indexOf(current) + 1} of ${statements.length}` : null;

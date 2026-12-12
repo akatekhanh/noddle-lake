@@ -94,7 +94,7 @@ export function ResultsPanel({ run, warehouse }: Props) {
         kind="no-data"
         compact
         title="No results yet"
-        description="Pick a table or a mart on the left, or write a statement, then run it."
+        description="Insert a table from the catalog on the left, or write a statement, then run it."
       />
     );
   }

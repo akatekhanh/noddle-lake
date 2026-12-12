@@ -2,7 +2,7 @@
 
 import { Field, Select } from "@/components/kit";
 import { useCatalogs } from "@/features/catalog/queries";
-import { usePickerSchemas, usePickerTables } from "../queries";
+import { usePickerSchemas, usePickerTables } from "./queries";
 
 export type TableChoice = { catalog: string; schema: string; table: string };
 

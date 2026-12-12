@@ -108,6 +108,9 @@ securables:
     parent: account
   - type: catalog
     parent: metastore
+    notes:
+      - The catalog is the one governance layer (ADR-004). Kinds - managed (lake tables), system (read-only), foreign (federation - a read-only mirror of a database behind a connection, created with CREATE FOREIGN CATALOG on the connection; planned). Engines and data outside the lake are reached only through connections and credentials it governs.
+      - Serving marts and OLTP database instances are not catalog objects; they surface in the catalog as foreign catalogs over their connections (planned, AC-FED-01).
   - type: schema
     parent: catalog
   - type: table
@@ -962,6 +965,10 @@ acceptance_criteria:
   - id: AC-STREAM-02
     text: Redpanda Iceberg Topics register their tables through the Iceberg REST catalog as a service principal limited to one schema, and the tables are readable by every engine that reads Iceberg.
     ref: streaming
+    status: planned
+  - id: AC-FED-01
+    text: A foreign catalog created on a POSTGRESQL or MYSQL connection (CREATE FOREIGN CATALOG on it) lists the remote schemas and tables and answers SELECT through the warehouse with the caller's catalog grants, read-only; the workspace's serving marts and OLTP databases appear the same way as foreign catalogs; the connection's secret never leaves the data plane.
+    ref: securables
     status: planned
   - id: AC-WH-01
     text: A warehouse query returns only rows of tables the caller may SELECT, refuses a table whose policies are not inert for the caller, and its rows never pass through the control plane.

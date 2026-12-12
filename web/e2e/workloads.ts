@@ -26,6 +26,6 @@ export async function signIn(page: Page, principal: string) {
 }
 
 /** Screenshot named <area>-<project>-<step>.png (areas: jobs, sql). */
-export async function areaShot(page: Page, testInfo: TestInfo, area: "jobs" | "sql", step: string) {
+export async function areaShot(page: Page, testInfo: TestInfo, area: "jobs" | "sql" | "marts", step: string) {
   await page.screenshot({ path: `test-results/screenshots/${area}-${testInfo.project.name}-${step}.png`, fullPage: false });
 }

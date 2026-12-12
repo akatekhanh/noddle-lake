@@ -4387,8 +4387,8 @@ components:
         browse_only: { type: boolean }
         catalog_type:
           type: string
-          enum: [MANAGED_CATALOG, SYSTEM_CATALOG]
-          description: SYSTEM_CATALOG for the read-only system catalog (business-spec system_catalog), as in Databricks.
+          enum: [MANAGED_CATALOG, SYSTEM_CATALOG, FOREIGN_CATALOG]
+          description: SYSTEM_CATALOG for the read-only system catalog (business-spec system_catalog), as in Databricks. FOREIGN_CATALOG (planned, AC-FED-01) - a read-only mirror of a database behind a connection.
         created_at: { type: integer, description: epoch ms }
         created_by: { type: string }
         updated_at: { type: integer }

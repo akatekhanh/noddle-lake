@@ -22,7 +22,12 @@ export type Metadata = {
 
 export type Need = { kind: "schemas"; catalog: string } | { kind: "tables"; catalog: string; schema: string };
 
-export type Defaults = { catalog: string; schema: string };
+/**
+ * The tab's context: default catalog and schema on a warehouse; on the
+ * serving target `marts` holds the mart names, which are the only tables
+ * there (marts are not catalog objects, so no catalog names are offered).
+ */
+export type Defaults = { catalog: string; schema: string; marts?: string[] };
 
 const LIMIT = 50;
 const eq = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
@@ -81,7 +86,20 @@ export function suggest(context: CompletionContext, meta: Metadata, defaults: De
   };
 
   const { qualifiers: q, clause } = context;
-  if (q.length === 0) {
+  const vocabulary = () => {
+    for (const { word, kind } of VOCABULARY) {
+      const lower = context.partial !== "" && context.partial === context.partial.toLowerCase();
+      const text = lower ? word.toLowerCase() : word;
+      items.push({ label: text, insert: kind === "function" ? `${text}(` : text, kind });
+    }
+  };
+  if (defaults.marts) {
+    if (q.length === 0) {
+      for (const mart of defaults.marts) named(mart, "table", "mart");
+      if (clause !== "table") for (const ref of context.tables) if (ref.alias) items.push({ label: ref.alias, insert: quoteIdent(ref.alias), kind: "table", detail: ref.parts.join(".") });
+      if (clause !== "table" || context.partial !== "") vocabulary();
+    }
+  } else if (q.length === 0) {
     if (clause !== "table") {
       for (const ref of context.tables) columnsOf(ref);
       for (const ref of context.tables) if (ref.alias) items.push({ label: ref.alias, insert: quoteIdent(ref.alias), kind: "table", detail: ref.parts.join(".") });
@@ -91,13 +109,7 @@ export function suggest(context: CompletionContext, meta: Metadata, defaults: De
     }
     if (clause === "table" && defaults.catalog) schemasOf(defaults.catalog);
     for (const catalog of meta.catalogs ?? []) named(catalog, "catalog");
-    if (clause !== "table" || context.partial !== "") {
-      for (const { word, kind } of VOCABULARY) {
-        const lower = context.partial !== "" && context.partial === context.partial.toLowerCase();
-        const text = lower ? word.toLowerCase() : word;
-        items.push({ label: text, insert: kind === "function" ? `${text}(` : text, kind });
-      }
-    }
+    if (clause !== "table" || context.partial !== "") vocabulary();
   } else if (q.length === 1) {
     const ref = context.tables.find((t) => (t.alias && eq(t.alias, q[0]!)) || (!t.alias && eq(t.parts[t.parts.length - 1]!, q[0]!)));
     if (ref) columnsOf(ref);

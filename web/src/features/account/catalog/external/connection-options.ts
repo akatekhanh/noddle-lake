@@ -10,6 +10,7 @@ export const CONNECTION_TYPES: { value: ConnectionType; label: string }[] = [
   { value: "MYSQL", label: "MySQL" },
   { value: "HTTP", label: "HTTP service" },
   { value: "OPENAI_COMPATIBLE", label: "OpenAI-compatible model provider" },
+  { value: "KAFKA", label: "Kafka / Redpanda" },
 ];
 
 export const CONNECTION_OPTIONS: Record<ConnectionType, OptionSpec[]> = {
@@ -32,6 +33,16 @@ export const CONNECTION_OPTIONS: Record<ConnectionType, OptionSpec[]> = {
   OPENAI_COMPATIBLE: [
     { key: "base_url", label: "Base URL", placeholder: "https://provider.example.com/v1" },
     { key: "api_key", label: "API key", secret: true },
+  ],
+  // ADR-031: Redpanda first-class, any Kafka-protocol broker works.
+  KAFKA: [
+    { key: "bootstrap_servers", label: "Bootstrap servers", placeholder: "broker-1:9092,broker-2:9092" },
+    { key: "flavor", label: "Flavor (redpanda or kafka)", placeholder: "redpanda", optional: true },
+    { key: "security_protocol", label: "Security protocol", placeholder: "SASL_SSL", optional: true },
+    { key: "sasl_mechanism", label: "SASL mechanism", placeholder: "SCRAM-SHA-256", optional: true },
+    { key: "username", label: "Username", optional: true },
+    { key: "sasl_password", label: "SASL password", secret: true, optional: true },
+    { key: "schema_registry_url", label: "Schema registry URL", placeholder: "http://broker-1:8081", optional: true },
   ],
 };
 

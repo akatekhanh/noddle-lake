@@ -625,7 +625,7 @@ web_app:
     - id: workspace
       route_root: /w/[workspace]
       products:
-        lakehouse: [catalog, compute, workflows, jobs, sql, oltp, insights, settings]
+        lakehouse: [catalog, compute, workflows, jobs, sql, marts, oltp, insights, settings]
         ai: [catalog, models, serving, ai_gateway, vector_search, features, playground, compute, settings]
       who: MEMBERs of that workspace (AC-WS-01); the workspace in the URL is the calling workspace of every request
       does: Data work in one workspace; a switcher moves between the caller's workspaces and, for account admins, to /account.
@@ -635,7 +635,9 @@ web_app:
         - id: jobs
           does: Jobs - submit a SQL job, list and filter runs, run detail in a slide-over (state, attempts, result summary), cancel, job permissions.
         - id: sql
-          does: SQL over marts through the query gateway, results in a data table; marts list, create and refresh.
+          does: SQL editor - the catalog tree (catalogs only - managed, foreign and system), statements on a SQL warehouse or over serving marts through the query gateway, results in a data table. Marts are not shown in the catalog tree.
+        - id: marts
+          does: Serving marts - list, create from a lake table, refresh, served snapshot, permissions. A mart is a serving copy, not a catalog object; the catalog governs it through its source table's grants and, once federation lands, as a table of the workspace's serving foreign catalog over the ClickHouse connection (ADR-004).
         - id: oltp
           does: Database instances, synced tables, change feeds, instance permissions.
         - id: compute
@@ -1428,6 +1430,32 @@ decisions:
       - Split into separate repositories later with git filter-repo per directory, keeping history, when a trigger holds - the data plane ships to customers on its own version (hybrid or BYOC GA, agent.proto frozen as v1 with compatibility tests), the platform must become private, or separate teams own the planes.
       - code_structure and ownership paths in this file move with the directories.
     affects: [control-plane, data-plane]
+  - id: ADR-032
+    title: Catalog federation - how foreign catalogs read remote databases
+    status: open
+    question: >-
+      How a foreign catalog (AC-FED-01, ADR-004) on a POSTGRESQL or MYSQL
+      connection - and the workspace's serving marts and OLTP databases - is
+      read by the warehouse with catalog grants.
+    options:
+      - DuckDB postgres and mysql scanner extensions ATTACHed read-only in the worker sandbox, network opened only to the connection's host (recommended).
+      - Query pushdown in the query gateway itself (a Rust client per database), DuckDB untouched.
+      - Copy-on-read - sync remote tables into lake tables on a schedule, no live federation.
+    recommendation: >-
+      DuckDB postgres and mysql scanners (MIT, maintained by DuckDB), loaded
+      from the pinned extension set and ATTACHed READ_ONLY per statement; the
+      sandbox's egress allowlist gains the one host:port of the connection for
+      that run; credentials come from the data plane's connection secret
+      store and are scoped to the statement. Metadata (schemas, tables,
+      columns) is listed on demand and cached by the catalog with a TTL;
+      grants are catalog grants like managed tables, and row filters and
+      column masks apply through the warehouse rewrite. Serving marts and
+      OLTP databases are registered per workspace as system-owned foreign
+      catalogs over internal connections.
+    resolution_criteria: User accepts opening the worker sandbox's egress to a connection's host for federated reads (ADR-020 amendment).
+    default_if_unresolved: No federation - FOREIGN_CATALOG stays planned; marts and OLTP stay outside the catalog tree.
+    affects: [crates/catalog/src/application/foreign.rs, crates/worker/src/federation.rs]
+
   - id: ADR-031
     title: Streaming sources - Kafka-protocol brokers, Redpanda first-class
     status: decided
