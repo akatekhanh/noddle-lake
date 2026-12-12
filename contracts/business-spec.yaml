@@ -397,6 +397,79 @@ product_rules:
   - An operation that belongs to a product not enabled for the calling workspace is PERMISSION_DENIED whatever the caller's grants, and its objects are not listed.
   - The workspace console shows a product switcher when more than one product is enabled; navigation, the home page and create actions follow the selected product, remembered per user and workspace. The catalog explorer is in every product.
 
+platform_operations:
+  # Phase 11 (planned): what our staff run on the platform beyond tenant
+  # records - metering, pricing, billing, cost, fleet, support and lifecycle.
+  # Numbers (prices, multipliers) live in price books, never here; this fixes
+  # the shape. Billing stack: ADR-034.
+  staff_roles:
+    # Become admin_scopes.platform levels when phase 11 ships. None confers
+    # anything inside an account.
+    PLATFORM_ADMIN: Everything below, plus account lifecycle, quotas, products, releases and staff.
+    BILLING_ADMIN: Plans, price books, credits and commitments, invoices, dunning overrides; reads usage and cost.
+    SUPPORT: Reads account records, health and usage; requests support access to an account (support_access).
+    VIEWER: Reads the platform console.
+  metering:
+    unit: NU
+    unit_text: Noddle Unit - one normalized unit of platform work per hour; each meter converts to NU or bills in its own unit.
+    meters:
+      - { id: compute, unit: NU, source: agent, keys: [engine, kind, size, run_mode], text: "Job, all-purpose and workflow compute; NU per hour = size multiplier x engine factor x serverless factor." }
+      - { id: sql_warehouse, unit: NU, source: agent, keys: [size, run_mode], text: Warehouse running time, per second with a one-minute minimum per start. }
+      - { id: serving, unit: NU, source: query_gateway, keys: [], text: "Serving-engine (marts) compute time." }
+      - { id: oltp, unit: NU, source: agent, keys: [size], text: Database instance running time. }
+      - { id: streaming_ingest, unit: GB, source: agent, keys: [], text: Bytes read from brokers (ADR-031). }
+      - { id: ai_tokens, unit: 1M tokens, source: ai_gateway, keys: [provider, model, direction], text: "Platform-hosted provider keys bill tokens at provider cost plus margin; BYOK connections bill only the gateway fee per request." }
+      - { id: serving_endpoint, unit: NU, source: ai_gateway, keys: [size], text: Model serving endpoint running time. }
+      - { id: vector_search, unit: NU, source: agent, keys: [], text: Index sync and query capacity time. }
+      - { id: managed_storage, unit: GB-month, source: platform, keys: [], text: Managed lake, serving and OLTP storage on our buckets - saas only. }
+      - { id: egress, unit: GB, source: platform, keys: [], text: Data leaving our cloud - saas only. }
+    rules:
+      - The component that does the work reports usage (M1, no data) over its existing channel - agents over the stream, gateways to the control plane, a byoc deployment in its pushed billing_usage. Each record has an id; a repeated record is ignored, so usage is counted exactly once.
+      - Usage is bucketed hourly and attributed to account, workspace, meter keys, compute, job or warehouse statement, run-as principal and the object's custom tags.
+      - Every account reads its own usage and prices in system.billing.usage and system.billing.list_prices; the platform reads all accounts' usage, never anything else of theirs.
+  pricing:
+    modes:
+      saas: Every meter at list price - infrastructure and platform in one NU price, plus storage and egress.
+      hybrid: NU at the platform rate only - the customer pays its own cloud for the data plane; the control plane is included; no storage or egress meters.
+      byoc: NU at the platform rate from the deployment's pushed usage, plus a support tier fee; an annual minimum commit.
+    plans:
+      trial: Credits for 30 days, small quotas, no card; at the end the account is suspended until it picks a plan.
+      pay_as_you_go: Monthly in arrears at list price, card on file.
+      committed: Prepaid or annual commitment at a discount, drawn down by usage; overage at the committed rate.
+      enterprise: Custom price book and invoice terms.
+    rules:
+      - A price book maps (plan, mode, meter, keys) to a unit price, versioned by effective date; usage is rated with the version in force at its hour, so changing a price never re-prices the past.
+      - Credits (trial, commitment, promotion) apply before anything is billed, oldest expiry first.
+  billing:
+    rules:
+      - Each account has a monthly cycle (UTC). At close, rated usage becomes a draft invoice - line items per meter, product and workspace - finalized after a review window; corrections are credit notes, never edits of a finalized invoice.
+      - Payment and invoice delivery go through the payment provider (ADR-034); no card number ever reaches our stores.
+      - "Dunning: 14 days overdue warns the account admins in the account console; 30 days suspends the account (status suspended, reason billing) until paid or a BILLING_ADMIN overrides."
+      - Account admins set budgets on the account, a workspace or a tag with alert thresholds; an optional hard cap stops new compute starts in its scope, never deletes data or stops running queries.
+      - The account console's Billing area shows usage by day, product, workspace, compute and tag, invoices, credits, budgets and the payment method (provider-hosted page).
+  cost:
+    rules:
+      - The platform attributes our own cloud cost per account (saas data planes, shared control plane by share of usage) from tagged billing exports, and shows revenue, cost and margin per account and per plan. Accounts never see cost or margin.
+  lifecycle:
+    states: [trial, active, suspended, closing, deleted]
+    rules:
+      - An account admin requests closure; a PLATFORM_ADMIN confirms it. Closing makes the account read-only with a 30-day export window, then deletes its data and records; usage and invoices are kept for the legal retention period.
+      - Moving between plans takes effect at the next hour; a downgrade past current usage of a quota is refused until the usage fits.
+  fleet:
+    rules:
+      - The platform lists managed data planes and byoc deployments with health, capacity and version.
+      - A release goes out by channel (stable, preview) and rings (canary accounts, then the rest), with each account's maintenance window respected; byoc deployments pull it within their contractual window and report the version they run.
+      - Feature flags enable preview features per account.
+  support_access:
+    rules:
+      - A SUPPORT or PLATFORM_ADMIN staff member requests access to an account with a reason and a duration (at most 72 hours); an account admin approves it in the account console. Access is read-only to records, job and query metadata and system tables - never table data unless the account admin also grants it - and every call is audited in the account's audit log.
+  notices:
+    rules:
+      - Staff publish notices (maintenance, incidents, announcements) to all accounts or chosen ones; they show as a banner in the account and workspace consoles.
+  audit:
+    rules:
+      - Every staff action is recorded in the platform's own audit log (who, which account, before and after); actions on an account also appear in that account's audit log.
+
 identity_objects:
   # Phase 9 - the account's identities and the roles on them (the Databricks
   # model: users, service principals, account groups; rule-set roles).
@@ -969,6 +1042,30 @@ acceptance_criteria:
   - id: AC-FED-01
     text: A foreign catalog created on a POSTGRESQL or MYSQL connection (CREATE FOREIGN CATALOG on it) lists the remote schemas and tables and answers SELECT through the warehouse with the caller's catalog grants, read-only; the workspace's serving marts and OLTP databases appear the same way as foreign catalogs; the connection's secret never leaves the data plane.
     ref: securables
+    status: planned
+  - id: AC-BILL-01
+    text: Usage from agents, gateways and byoc deployments is counted exactly once - a resent record changes nothing - and every hour of it is attributed to account, workspace, meter keys and tags; system.billing.usage shows an account only its own rows.
+    ref: platform_operations
+    status: planned
+  - id: AC-BILL-02
+    text: An invoice equals the account's usage rated with the price-book versions in force at each hour, minus credits applied oldest expiry first; changing a price never changes a past invoice; hybrid and byoc invoices carry only platform NU and support fees.
+    ref: platform_operations
+    status: planned
+  - id: AC-BILL-03
+    text: A budget alert fires once per threshold crossing; a hard cap refuses new compute starts in its scope and nothing else; 30 days of non-payment suspends the account until paid or overridden.
+    ref: platform_operations
+    status: planned
+  - id: AC-PLAT-01
+    text: BILLING_ADMIN, SUPPORT and VIEWER can do exactly what platform_operations.staff_roles lists; no staff role reads an account's catalogs, data, identities or jobs; every staff action is in the platform audit log and, for account actions, in the account's.
+    ref: platform_operations
+    status: planned
+  - id: AC-PLAT-02
+    text: Support access exists only after an account admin approves it, ends at its expiry, is read-only and never includes table data without a grant, and every call is audited in the account.
+    ref: platform_operations
+    status: planned
+  - id: AC-PLAT-03
+    text: Closing an account makes it read-only for the export window and then deletes its data and records while usage and invoices stay; a release reaches canary accounts first and respects maintenance windows.
+    ref: platform_operations
     status: planned
   - id: AC-WH-01
     text: A warehouse query returns only rows of tables the caller may SELECT, refuses a table whose policies are not inert for the caller, and its rows never pass through the control plane.

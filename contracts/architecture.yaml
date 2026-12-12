@@ -279,6 +279,12 @@ components:
     tech: Rust
     does: Releases, health, billing usage, and tenant provisioning behind the platform console (ADR-024); in byoc the only part we keep
     placement: { saas: ours, hybrid: ours, byoc: ours }
+  - id: billing
+    plane: platform
+    tech: Rust (crates/billing, ADR-034)
+    does: Usage ledger (idempotent, hourly), rating against versioned price books, credits, invoices and dunning through the payment provider, cost attribution and margin; feeds system.billing tables back to each account
+    holds: [usage records, price books, invoices]
+    placement: { saas: ours, hybrid: ours, byoc: ours }
   - id: metastore
     plane: control
     tech: Rust (ADR-003)
@@ -606,6 +612,8 @@ web_app:
           does: The account's audit log - filter by time, principal, action, workspace and outcome; an event's details (request parameters) in a slide-over.
         - id: system_tables
           does: The system tables with columns, export lag and last export job, and how to grant SELECT on them.
+        - id: billing
+          does: "Phase 11 (planned): usage by day, product, workspace, compute and tag; invoices and credits; budgets and alerts; payment method through the provider's hosted page; support access approvals."
     - id: platform
       route_root: /platform
       who: PLATFORM_ADMIN (business-spec admin_scopes.platform) - our staff, never a customer
@@ -619,6 +627,16 @@ web_app:
       areas:
         - id: accounts
           does: List, filter and create accounts; account detail with suspend / reactivate and the account's quotas (business-spec tenancy.quotas) with current usage.
+        - id: billing
+          does: "Phase 11 (planned): plans and price books (versioned), credits and commitments, invoices with line items and status, dunning queue, revenue (MRR, usage trends)."
+        - id: cost
+          does: "Phase 11 (planned): our cloud cost per account and plan, revenue and margin; never shown to accounts."
+        - id: fleet
+          does: "Phase 11 (planned): managed data planes and byoc deployments - health, capacity, version; releases by channel and ring; maintenance windows; feature flags per account."
+        - id: support
+          does: "Phase 11 (planned): support access requests and their state; notices and banners to accounts."
+        - id: staff
+          does: "Phase 11 (planned): staff and their roles (business-spec platform_operations.staff_roles); the platform audit log."
     # Product switcher (business-spec products): the workspace console has one
     # shell whose navigation is picked by the selected product; areas marked
     # with a product appear only under it, the rest under every product.
@@ -1430,9 +1448,58 @@ decisions:
       - Split into separate repositories later with git filter-repo per directory, keeping history, when a trigger holds - the data plane ships to customers on its own version (hybrid or BYOC GA, agent.proto frozen as v1 with compatibility tests), the platform must become private, or separate teams own the planes.
       - code_structure and ownership paths in this file move with the directories.
     affects: [control-plane, data-plane]
+  - id: ADR-034
+    title: Billing stack - metering, rating, invoicing and payment
+    status: open
+    question: Build metering and rating ourselves, adopt an open-source billing system, or rate in the payment provider.
+    options:
+      - Own usage ledger and rating in Rust (Postgres, append-only, idempotent ids), Stripe for payment, invoice delivery and tax behind a port (recommended).
+      - Lago (AGPL-3.0) as the billing engine.
+      - OpenMeter (Apache-2.0) for metering - needs Kafka and ClickHouse of its own - plus Stripe.
+      - Stripe metered billing for rating as well.
+    recommendation: >-
+      The ledger and rating are ours - usage must be exactly once, attributable
+      to workspace and tag, re-ratable against versioned price books, and the
+      same for saas, hybrid and byoc (byoc pushes usage); that is a few
+      tables and a rating job, and it also feeds system.billing back to each
+      account. Money is not ours: Stripe (customers, payment methods, invoices
+      as documents, tax, dunning emails) behind a PaymentProvider port so a
+      second provider can follow. Lago's AGPL and OpenMeter's extra Kafka and
+      ClickHouse are more than this needs; Stripe-side rating loses
+      attribution and re-rating.
+    resolution_criteria: User picks the payment provider (Stripe or another) and accepts building rating in-house.
+    default_if_unresolved: Metering and system.billing.usage only - no prices, invoices or payments.
+    affects: [crates/billing]
+
+  - id: ADR-033
+    title: SQL editor component
+    status: decided
+    decided_by: user
+    date: "2026-12-12"
+    choice: >-
+      CodeMirror 6 (the recommendation), keeping our lexer, statement splitter and suggestion sources; palette through CSS variables; bundle under 300 kB gz.
+    rationale: User accepted the recommendation (2026-12-12, "chốt ADR-032 và ADR-033 theo đề xuất").
+    question: Keep the hand-written SQL editor (textarea over a highlight layer, own lexer, statement splitting, autocomplete) or adopt an editor library.
+    options:
+      - CodeMirror 6 (MIT) - modular, about 150-250 kB gz for view, state, lang-sql and autocomplete; reliable undo, multi-cursor, folding, accessible; themed with CSS variables (recommended).
+      - Monaco (MIT) - several MB plus web workers, awkward in Next.js.
+      - Keep the hand-written editor - no dependency; weak undo, no folding, slow on large scripts.
+    recommendation: >-
+      CodeMirror 6, keeping our lexer, statement splitter and suggestion
+      sources as its language support and completion source; palette P-UI-01
+      through CSS variables.
+    resolution_criteria: User accepts the dependency; the bundle stays under 300 kB gz and the keyboard and a11y tests pass.
+    default_if_unresolved: Keep the hand-written editor.
+    affects: [web/src/features/sql/editor/codemirror]
+
   - id: ADR-032
     title: Catalog federation - how foreign catalogs read remote databases
-    status: open
+    status: decided
+    decided_by: user
+    date: "2026-12-12"
+    choice: >-
+      DuckDB postgres and mysql scanners ATTACHed READ_ONLY in the worker (the recommendation); the sandbox's egress opens to the connection's one host:port for that run only (amends ADR-020); serving marts and OLTP databases register as system-owned foreign catalogs per workspace.
+    rationale: User accepted the recommendation (2026-12-12, "chốt ADR-032 và ADR-033 theo đề xuất").
     question: >-
       How a foreign catalog (AC-FED-01, ADR-004) on a POSTGRESQL or MYSQL
       connection - and the workspace's serving marts and OLTP databases - is
@@ -1813,5 +1880,17 @@ rollout:
     exit_criteria:
       - AC-PROD-01 covered in saas, hybrid and byoc; every ai operation carries its product in openapi (x-product) and a guard keeps the gate equal to it.
       - Models, endpoints and indexes are catalog securables governed by the same grants and audit; prompts and completions are M2 and stay in the data plane in hybrid and byoc.
-  phase_order: [phase_4, phase_4b, phase_5, phase_6, phase_7, phase_8, phase_9, phase_10]
+  phase_11:
+    goal: >-
+      Run the platform as a business (business-spec platform_operations):
+      metering from every component into one usage ledger, versioned price
+      books and plans per mode, credits, monthly invoices and payment through
+      the provider (ADR-034), budgets and dunning, our cost and margin per
+      account, staff roles, support access, account lifecycle, fleet releases
+      by ring, notices; the account console's Billing area and
+      system.billing tables.
+    exit_criteria:
+      - AC-BILL-01 to 03 and AC-PLAT-01 to 03 covered in saas, hybrid and byoc.
+      - No staff role reads anything inside an account beyond records, health and usage, except through approved support access.
+  phase_order: [phase_4, phase_4b, phase_5, phase_6, phase_7, phase_8, phase_9, phase_10, phase_11]
 
