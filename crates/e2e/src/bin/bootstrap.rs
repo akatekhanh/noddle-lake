@@ -15,7 +15,11 @@
 //!   4. proves AssumeRole with a prefix session policy works for `lake-sts`;
 //!   5. prints the phase-2 lines: LAKE_TOKEN_KEY / LAKE_DATA_TOKEN_KEY (random
 //!      dev keys, kept when already set), ClickHouse, agent stream, gateway.
-//!      Run dev/pki.sh for the LAKE_AGENT_TLS_* lines.
+//!      Run dev/pki.sh for the LAKE_AGENT_TLS_* lines;
+//!   6. the control-plane service passwords (ADR-036 default, DB1):
+//!      LAKE_PG_{MIGRATOR,APP,SCHEDULER,PLATFORM,OPENFGA}_PASSWORD, random,
+//!      kept when already set. They are written, never printed (shown as
+//!      `<hidden>`); dev/db-roles.sh gives the roles LOGIN with them.
 //!
 //! RustFS 1.0.7 also lets the root user AssumeRole; we still use a non-root
 //! parent so a session policy is intersected with a bucket-scoped policy.
@@ -123,8 +127,14 @@ async fn main() -> Result<()> {
         ),
     ];
     lines.extend(phase_two_lines(&env));
-    for (k, v) in &lines {
-        println!("{k}={v}");
+    let shown = lines.len();
+    lines.extend(service_passwords(&env));
+    for (i, (k, v)) in lines.iter().enumerate() {
+        if i < shown {
+            println!("{k}={v}");
+        } else {
+            println!("{k}=<hidden; dev/bootstrap.sh --write>");
+        }
     }
     if write {
         merge_env_file(&lines)?;
@@ -180,6 +190,25 @@ fn phase_two_lines(env: &Env) -> Vec<(&'static str, String)> {
             format!("http://127.0.0.1:{gateway_port}"),
         ),
     ]
+}
+
+/// The control-plane service logins' passwords (kept when already set).
+fn service_passwords(env: &Env) -> Vec<(&'static str, String)> {
+    [
+        "LAKE_PG_MIGRATOR_PASSWORD",
+        "LAKE_PG_APP_PASSWORD",
+        "LAKE_PG_SCHEDULER_PASSWORD",
+        "LAKE_PG_PLATFORM_PASSWORD",
+        "LAKE_PG_OPENFGA_PASSWORD",
+    ]
+    .into_iter()
+    .map(|k| {
+        let v = env
+            .opt(k)
+            .unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string());
+        (k, v)
+    })
+    .collect()
 }
 
 fn check(r: Response, what: &str) -> Result<()> {

@@ -27,6 +27,10 @@ pub const DATABASE_OPTION: &str = "database";
 /// plane is asked again.
 pub const METADATA_TTL_SECS: i64 = 600;
 
+/// How long a failed listing is kept before the data plane is asked again
+/// (a database instance still provisioning, a remote database briefly down).
+pub const ERROR_RETRY_SECS: i64 = 60;
+
 /// How long a data plane may hold a claimed listing before another may take it.
 pub const SYNC_LEASE_SECS: i64 = 60;
 
@@ -42,14 +46,54 @@ pub const READ_ONLY: &str = "PERMISSION_DENIED: a foreign catalog is a read-only
 /// REST or storage credentials (it has no files in the lake).
 pub const NOT_A_LAKE_TABLE: &str = "INVALID_PARAMETER_VALUE: a foreign table has no Iceberg metadata or storage; read it with SELECT on a SQL warehouse.";
 
+/// How the data plane reaches a foreign catalog's database.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ForeignOrigin {
+    /// A POSTGRESQL or MYSQL connection (createCatalog with
+    /// connection_name); its password stays in the data plane's store.
+    Connection {
+        id: Uuid,
+        /// The connection's current name (resolved when the catalog is read).
+        name: String,
+    },
+    /// A database instance's own database, registered by the platform
+    /// (ADR-032 part 3, `foreign_managed`): the data plane reads it with a
+    /// short-lived read-only login it issues itself.
+    DatabaseInstance { id: Uuid },
+}
+
 /// What a foreign catalog mirrors.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ForeignSource {
-    pub connection_id: Uuid,
-    /// The connection's current name (resolved when the catalog is read).
-    pub connection_name: String,
+    pub origin: ForeignOrigin,
     /// The remote database (options.database).
     pub database: String,
+}
+
+impl ForeignSource {
+    /// The connection it reads through, if any.
+    pub fn connection_id(&self) -> Option<Uuid> {
+        match &self.origin {
+            ForeignOrigin::Connection { id, .. } => Some(*id),
+            ForeignOrigin::DatabaseInstance { .. } => None,
+        }
+    }
+
+    /// The connection's name (CatalogInfo.connection_name), if any.
+    pub fn connection_name(&self) -> Option<&str> {
+        match &self.origin {
+            ForeignOrigin::Connection { name, .. } => Some(name),
+            ForeignOrigin::DatabaseInstance { .. } => None,
+        }
+    }
+
+    /// The database instance it mirrors, when the platform registered it.
+    pub fn instance_id(&self) -> Option<Uuid> {
+        match &self.origin {
+            ForeignOrigin::DatabaseInstance { id } => Some(*id),
+            ForeignOrigin::Connection { .. } => None,
+        }
+    }
 }
 
 /// Whether a connection of this type can back a foreign catalog.
@@ -136,8 +180,13 @@ pub fn freshness(state: Option<&SyncState>, now: DateTime<Utc>) -> Freshness {
     if s.requested_at.is_some() {
         return Freshness::Pending { listed_before };
     }
+    let ttl = if s.error.is_some() {
+        ERROR_RETRY_SECS
+    } else {
+        METADATA_TTL_SECS
+    };
     match s.synced_at {
-        Some(at) if now - at < Duration::seconds(METADATA_TTL_SECS) => Freshness::Fresh,
+        Some(at) if now - at < Duration::seconds(ttl) => Freshness::Fresh,
         _ => Freshness::Stale { listed_before },
     }
 }
@@ -317,6 +366,17 @@ mod tests {
             freshness(Some(&pending), now),
             Freshness::Pending {
                 listed_before: false
+            }
+        );
+        let failed = SyncState {
+            synced_at: Some(now - Duration::seconds(ERROR_RETRY_SECS + 1)),
+            error: Some("connection refused".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            freshness(Some(&failed), now),
+            Freshness::Stale {
+                listed_before: true
             }
         );
     }

@@ -429,10 +429,9 @@ fn hmac_tokens(cfg: &Config) -> HmacTokens {
 /// schema `platform` as lake_platform (its own pool); the tenant sources
 /// and data planes as lake_scheduler.
 async fn platform_stores(
-    cfg: &Config,
+    platform: sqlx::PgPool,
     scheduler: sqlx::PgPool,
 ) -> anyhow::Result<(Arc<PgSystemTables>, PlatformPorts)> {
-    let platform = postgres::connect_platform(&cfg.database_url).await?;
     let system = Arc::new(PgSystemTables::new(scheduler.clone(), platform.clone()));
     let ports = PlatformPorts {
         usage: Arc::new(postgres::PgUsageLedger::new(
@@ -448,10 +447,18 @@ async fn platform_stores(
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     init_tracing();
-    let cfg = Config::from_env()?;
+    // `lake-metastore migrate`: migrations as a separate step (ADR-036).
+    if std::env::args().nth(1).as_deref() == Some("migrate") {
+        let url = postgres::migrate_url_from_env().context("set LAKE_MIGRATE_DATABASE_URL")?;
+        return postgres::migrate(&url).await;
+    }
+    run(Config::from_env()?).await
+}
 
-    let pool = postgres::connect(&cfg.database_url).await?;
-    let scheduler_pool = postgres::connect_scheduler(&cfg.database_url).await?;
+/// The metastore process, until it ends.
+async fn run(cfg: Config) -> anyhow::Result<()> {
+    let pools = postgres::open(&cfg.database).await?;
+    let (pool, scheduler_pool) = (pools.app, pools.scheduler);
     let fga = Arc::new(
         OpenFga::connect(&cfg.openfga_url, &pool)
             .await
@@ -466,7 +473,7 @@ async fn main() -> anyhow::Result<()> {
     let relay = Arc::new(PgOutboxRelay::new(pool.clone(), fga.clone()));
     let tokens = Arc::new(hmac_tokens(&cfg));
 
-    let (system, platform) = platform_stores(&cfg, scheduler_pool.clone()).await?;
+    let (system, platform) = platform_stores(pools.platform, scheduler_pool.clone()).await?;
     let registry = Arc::new(AgentRegistry::new());
     let services = Arc::new(Services::new(Deps {
         uow,

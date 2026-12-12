@@ -8,7 +8,7 @@ use sqlx::types::Json;
 use uuid::Uuid;
 
 use super::{PgUnitOfWork, db_err};
-use lake_catalog::domain::foreign::ForeignSource;
+use lake_catalog::domain::foreign::{ForeignOrigin, ForeignSource};
 use lake_catalog::domain::securable::Audit;
 use lake_catalog::domain::{
     BindingType, Catalog, CatalogBinding, IsolationMode, Metastore, Schema,
@@ -34,17 +34,23 @@ struct CatalogRow {
     connection_id: Option<Uuid>,
     foreign_database: Option<String>,
     connection_name: Option<String>,
+    database_instance_id: Option<Uuid>,
 }
 
 impl From<CatalogRow> for Catalog {
     fn from(r: CatalogRow) -> Self {
-        // Migration 0027: both or neither (CHECK).
-        let foreign = match (r.connection_id, r.foreign_database) {
-            (Some(connection_id), Some(database)) => Some(ForeignSource {
-                connection_id,
-                connection_name: r.connection_name.unwrap_or_default(),
-                database,
+        // Migration 0028: the database with exactly one of the connection
+        // and the database instance, or none of the three (CHECK).
+        let origin = match (r.connection_id, r.database_instance_id) {
+            (Some(id), _) => Some(ForeignOrigin::Connection {
+                id,
+                name: r.connection_name.unwrap_or_default(),
             }),
+            (None, Some(id)) => Some(ForeignOrigin::DatabaseInstance { id }),
+            (None, None) => None,
+        };
+        let foreign = match (origin, r.foreign_database) {
+            (Some(origin), Some(database)) => Some(ForeignSource { origin, database }),
             _ => None,
         };
         Catalog {
@@ -106,7 +112,8 @@ impl From<SchemaRow> for Schema {
 }
 
 const CATALOG_COLS: &str = "id, metastore_id, name, comment, properties, storage_root, isolation_mode, owner, owner_subject, created_at, created_by, updated_at, updated_by, \
-     connection_id, foreign_database, (SELECT o.name FROM uc_objects o WHERE o.id = catalogs.connection_id) AS connection_name";
+     connection_id, foreign_database, (SELECT o.name FROM uc_objects o WHERE o.id = catalogs.connection_id) AS connection_name, \
+     database_instance_id";
 const SCHEMA_SELECT: &str = "SELECT s.id, s.catalog_id, c.name AS catalog_name, s.name, s.comment, s.properties, s.owner, \
      s.created_at, s.created_by, s.updated_at, s.updated_by FROM schemas s JOIN catalogs c ON c.id = s.catalog_id";
 
@@ -167,7 +174,8 @@ impl CatalogRepository for PgUnitOfWork {
     async fn insert_catalog(&mut self, c: &Catalog) -> AppResult<()> {
         sqlx::query(
             "INSERT INTO catalogs (id, account_id, metastore_id, name, comment, properties, storage_root, owner, created_at, created_by, isolation_mode, owner_subject, \
-             connection_id, foreign_database) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
+             connection_id, foreign_database, database_instance_id) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
         )
         .bind(c.id)
         .bind(self.tenant.account_id)
@@ -181,8 +189,9 @@ impl CatalogRepository for PgUnitOfWork {
         .bind(&c.audit.created_by)
         .bind(c.isolation_mode.as_str())
         .bind(&c.owner_subject)
-        .bind(c.foreign.as_ref().map(|f| f.connection_id))
+        .bind(c.foreign.as_ref().and_then(ForeignSource::connection_id))
         .bind(c.foreign.as_ref().map(|f| f.database.as_str()))
+        .bind(c.foreign.as_ref().and_then(ForeignSource::instance_id))
         .execute(&mut *self.tx)
         .await
         .map_err(db_err)?;

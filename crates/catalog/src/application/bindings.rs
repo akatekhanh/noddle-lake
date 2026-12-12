@@ -72,6 +72,9 @@ impl BindingService {
             Target::of(SecurableKind::Catalog, c.id),
         )
         .await?;
+        if req.owner.is_some() || mode.is_some() {
+            super::foreign_managed::ensure_follows_instance(&c)?;
+        }
         let mut ops = Vec::new();
         if let Some(owner) = req.owner.as_deref() {
             ops.extend(transfer_owner(uow.as_mut(), &mut c, owner).await?);
@@ -129,6 +132,7 @@ impl BindingService {
             Target::of(SecurableKind::Catalog, c.id),
         )
         .await?;
+        super::foreign_managed::ensure_follows_instance(&c)?;
         let mut ops = Vec::new();
         for ws in remove {
             ops.extend(unbind(uow.as_mut(), c.id, ws).await?);

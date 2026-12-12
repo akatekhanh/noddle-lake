@@ -3607,7 +3607,7 @@ paths:
       operationId: deleteConnection
       tags: [catalog]
       x-authz: [check connection MANAGE]
-      description: A connection that foreign catalogs still read through is refused with FAILED_PRECONDITION; drop those catalogs first.
+      description: A connection that foreign catalogs still read through is refused with FAILED_PRECONDITION naming them; drop those catalogs first (force does not apply).
       parameters:
         - { name: name, in: path, required: true, schema: { type: string } }
         - { name: force, in: query, schema: { type: boolean, default: false } }
@@ -4608,7 +4608,22 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/NoticeList" }
         default: { $ref: "#/components/responses/Error" }
-x-planned-operations: {}
+x-planned-operations:
+  /2.1/unity-catalog/catalogs/{name}:
+    delete:
+      operationId: deleteCatalog
+      tags: [catalog]
+      x-authz: [check catalog MANAGE]
+      description: >-
+        Drops a catalog (with force, its schemas and tables too). The system
+        catalog and a database instance's catalog are refused with
+        FAILED_PRECONDITION - the latter is dropped with its instance.
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+        - { name: force, in: query, schema: { type: boolean, default: false } }
+      responses:
+        "200": { description: Deleted. }
+        default: { $ref: "#/components/responses/Error" }
   # x-product (business-spec product_rules): an operation that belongs to one
   # product carries `x-product: lakehouse` or `x-product: ai`; the gate
   # refuses it with PERMISSION_DENIED in a workspace without that product.
@@ -4795,7 +4810,7 @@ components:
           enum: [OPEN, ISOLATED]
           description: Extension (ADR-003 layer 3).
         browse_only: { type: boolean }
-        connection_name: { type: [string, "null"], description: The connection a FOREIGN_CATALOG reads through; null otherwise. }
+        connection_name: { type: [string, "null"], description: The connection a FOREIGN_CATALOG reads through; null for other catalogs and for a database instance's catalog. }
         options: { type: object, additionalProperties: { type: string }, description: "Foreign catalog options, e.g. database." }
         catalog_type:
           type: string

@@ -26,8 +26,8 @@ use super::catalogs::{CatalogService, CreateCatalog};
 use super::objects::resolve_object;
 use super::resolve;
 use crate::domain::foreign::{
-    self, ForeignSource, Freshness, NOT_A_LAKE_TABLE, READ_ONLY, connection_type_name, freshness,
-    supports_foreign_catalog,
+    self, ForeignOrigin, ForeignSource, Freshness, NOT_A_LAKE_TABLE, READ_ONLY,
+    connection_type_name, freshness, supports_foreign_catalog,
 };
 use crate::domain::securable::Audit;
 use crate::domain::{
@@ -83,25 +83,58 @@ fn foreign_connection(
     Ok((connection_type_name(*connection_type), options))
 }
 
-/// The sync request for a foreign catalog over `conn`.
-fn sync_request(
+/// The scanner a database instance's catalog is read with.
+pub const INSTANCE_CONNECTION_TYPE: &str = "POSTGRESQL";
+
+/// How the data plane reaches a foreign catalog's database.
+#[derive(Clone, Debug)]
+pub enum ForeignReach {
+    /// Through a connection, with its type name.
+    Connection {
+        conn: Box<UcObject>,
+        kind: &'static str,
+    },
+    /// A database instance's own database (ADR-032 part 3).
+    DatabaseInstance { id: uuid::Uuid },
+}
+
+impl ForeignReach {
+    /// data_source_format of the catalog's tables, the scanner's type.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            ForeignReach::Connection { kind, .. } => kind,
+            ForeignReach::DatabaseInstance { .. } => INSTANCE_CONNECTION_TYPE,
+        }
+    }
+}
+
+/// The sync request for a foreign catalog reached through `reach`, asked
+/// from `workspace` (the listing lands in its tenant).
+pub fn sync_request(
     c: &Catalog,
-    conn: &UcObject,
-    p: &Principal,
+    reach: &ForeignReach,
+    workspace: uuid::Uuid,
     at: chrono::DateTime<chrono::Utc>,
 ) -> AppResult<SyncRequest> {
-    let (connection_type, options) = foreign_connection(conn)?;
     let database = c
         .foreign
         .as_ref()
         .map(|f| f.database.clone())
         .ok_or_else(|| AppError::internal("not a foreign catalog"))?;
+    let (connection_id, instance_id, options) = match reach {
+        ForeignReach::Connection { conn, .. } => {
+            let (_, options) = foreign_connection(conn)?;
+            (Some(conn.id), None, options.clone())
+        }
+        ForeignReach::DatabaseInstance { id } => (None, Some(*id), Default::default()),
+    };
     Ok(SyncRequest {
         catalog_id: c.id,
-        workspace_id: p.tenant.workspace_id,
-        connection_id: conn.id,
-        connection_type: connection_type.to_string(),
-        options: options.clone(),
+        workspace_id: workspace,
+        connection_id,
+        instance_id,
+        connection_type: reach.kind().to_string(),
+        options,
         database,
         at,
     })
@@ -142,14 +175,20 @@ impl CatalogService {
             isolation_mode: IsolationMode::Open,
             owner_subject: Some(user(&p.name)),
             foreign: Some(ForeignSource {
-                connection_id: conn.id,
-                connection_name: conn.name.clone(),
+                origin: ForeignOrigin::Connection {
+                    id: conn.id,
+                    name: conn.name.clone(),
+                },
                 database,
             }),
             audit: Audit::new(&p.name, now),
         };
         uow.catalogs().insert_catalog(&catalog).await?;
-        let request = sync_request(&catalog, &conn, p, now)?;
+        let reach = ForeignReach::Connection {
+            kind: foreign_connection(&conn)?.0,
+            conn: Box::new(conn),
+        };
+        let request = sync_request(&catalog, &reach, p.tenant.workspace_id, now)?;
         uow.foreign().request_sync(&request).await?;
         uow.outbox()
             .enqueue(&[
@@ -179,9 +218,9 @@ impl CatalogService {
     ) -> AppResult<Option<Freshness>> {
         let mut uow = self.core.begin(p.tenant).await?;
         let c = resolve::catalog(uow.as_mut(), catalog).await?;
-        let Some(source) = &c.foreign else {
+        if c.foreign.is_none() {
             return Ok(None);
-        };
+        }
         let state = uow.foreign().sync_state(c.id).await?;
         let now = self.core.now();
         let found = freshness(state.as_ref(), now);
@@ -190,13 +229,10 @@ impl CatalogService {
         };
         // The workspace gate (AC-WS-01) before anything is written.
         self.core.guard(op, p).await?;
-        let (conn, _) = resolve_object(
-            uow.as_mut(),
-            SecurableKind::Connection,
-            &source.connection_name,
-        )
-        .await?;
-        let request = sync_request(&c, &conn, p, now)?;
+        let reach = reach_of(uow.as_mut(), &c)
+            .await?
+            .ok_or_else(|| AppError::internal("not a foreign catalog"))?;
+        let request = sync_request(&c, &reach, p.tenant.workspace_id, now)?;
         uow.foreign().request_sync(&request).await?;
         self.core.commit(uow, p.tenant).await?;
         Ok(Some(Freshness::Pending { listed_before }))
@@ -215,16 +251,27 @@ impl CatalogService {
     }
 }
 
-/// The connection of a foreign catalog in `uow`, with its type name and
-/// non-secret options (for the data plane's read path).
-pub async fn connection_of(
+/// How the data plane reaches a foreign catalog in `uow`: its connection
+/// (with type name and non-secret options) or its database instance. None
+/// for a catalog that is not foreign.
+pub async fn reach_of(
     uow: &mut dyn CatalogUnitOfWork,
     c: &Catalog,
-) -> AppResult<Option<(UcObject, &'static str)>> {
+) -> AppResult<Option<ForeignReach>> {
     let Some(source) = &c.foreign else {
         return Ok(None);
     };
-    let (conn, _) = resolve_object(uow, SecurableKind::Connection, &source.connection_name).await?;
-    let (kind, _) = foreign_connection(&conn)?;
-    Ok(Some((conn, kind)))
+    match &source.origin {
+        ForeignOrigin::Connection { name, .. } => {
+            let (conn, _) = resolve_object(uow, SecurableKind::Connection, name).await?;
+            let (kind, _) = foreign_connection(&conn)?;
+            Ok(Some(ForeignReach::Connection {
+                conn: Box::new(conn),
+                kind,
+            }))
+        }
+        ForeignOrigin::DatabaseInstance { id } => {
+            Ok(Some(ForeignReach::DatabaseInstance { id: *id }))
+        }
+    }
 }

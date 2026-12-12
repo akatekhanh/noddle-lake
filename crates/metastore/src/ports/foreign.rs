@@ -16,7 +16,12 @@ pub struct ForeignSyncWork {
     pub account_id: Uuid,
     /// The workspace whose caller asked (the listing lands in its tenant).
     pub workspace_id: Uuid,
-    pub connection_id: Uuid,
+    /// The connection it reads through; None for a database instance's
+    /// catalog.
+    pub connection_id: Option<Uuid>,
+    /// The database instance it mirrors (ADR-032 part 3): the data plane
+    /// lists it with a login it issues itself.
+    pub instance_id: Option<Uuid>,
     /// `POSTGRESQL` or `MYSQL`.
     pub connection_type: String,
     /// The connection's non-secret options (host, port, user, ...).

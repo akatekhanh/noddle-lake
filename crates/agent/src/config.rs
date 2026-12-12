@@ -4,6 +4,9 @@ use lake_oltp::adapters::ServerConfig;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
+pub mod clickhouse;
+pub use clickhouse::{ClickHouseConfig, Login, READER_LIMITS};
+
 #[derive(Debug, thiserror::Error, PartialEq)]
 pub enum ConfigError {
     #[error("{0} is not set")]
@@ -18,23 +21,6 @@ pub struct TlsFiles {
     pub ca: PathBuf,
     pub cert: PathBuf,
     pub key: PathBuf,
-}
-
-#[derive(Clone, PartialEq)]
-pub struct ClickHouseConfig {
-    pub url: String,
-    pub user: String,
-    /// Admin password of the serving engine; stays in the data plane.
-    pub password: String,
-}
-
-impl std::fmt::Debug for ClickHouseConfig {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ClickHouseConfig")
-            .field("url", &self.url)
-            .field("user", &self.user)
-            .finish_non_exhaustive()
-    }
 }
 
 /// The data plane's storage identities (hybrid). In saas the metastore holds
@@ -223,11 +209,7 @@ impl AgentConfig {
                 || std::env::temp_dir().join(format!("lake-agent-{}", std::process::id())),
                 PathBuf::from,
             ),
-            clickhouse: ClickHouseConfig {
-                url: or("LAKE_CLICKHOUSE_URL", "http://127.0.0.1:8123"),
-                user: or("LAKE_CLICKHOUSE_USER", "lake_admin"),
-                password: need("LAKE_CLICKHOUSE_PASSWORD")?,
-            },
+            clickhouse: ClickHouseConfig::from_env(env)?,
             serving_secret_dir: or("LAKE_SERVING_SECRET_DIR", ".local/serving-secrets").into(),
             oltp: ServerConfig::from_env(env).map_err(|e| ConfigError::Invalid {
                 key: e.key,

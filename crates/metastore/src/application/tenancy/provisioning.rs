@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use super::super::Core;
 use super::super::bootstrap::{Admins, BootstrapService};
+use super::super::oltp::OltpService;
 use super::super::system::SystemService;
 use crate::domain::data_plane::managed_plane_id;
 use crate::domain::tenancy::{Product, Quotas, bootstrap_workspace_id};
@@ -57,6 +58,10 @@ pub(crate) async fn provision(
     describe_metastore(core, account, &ms, admins, by).await?;
     SystemService::new(core.clone())
         .ensure_catalog(tenant)
+        .await?;
+    // ADR-032 part 3: instances made before their catalogs existed.
+    OltpService::new(core.clone())
+        .ensure_catalogs(tenant)
         .await?;
     if account.mode.uses_managed_plane() || is_bootstrap(core, account) {
         core.deps

@@ -312,7 +312,9 @@ impl ObjectService {
     }
 
     /// Drop an object, its grants and its tuples (MANAGE). A storage
-    /// credential still used by an external location needs `force`.
+    /// credential still used by an external location needs `force`; a
+    /// connection foreign catalogs still read through is refused, with or
+    /// without it.
     pub async fn delete(
         &self,
         p: &Principal,
@@ -333,6 +335,17 @@ impl ObjectService {
                 return Err(AppError::FailedPrecondition(format!(
                     "FAILED_PRECONDITION: external locations {} use this credential; pass force=true",
                     users.join(", ")
+                )));
+            }
+        }
+        if kind == SecurableKind::Connection {
+            // openapi deleteConnection: force does not apply here.
+            let users = uow.foreign().catalogs_using(o.id).await?;
+            if !users.is_empty() {
+                return Err(AppError::FailedPrecondition(format!(
+                    "FAILED_PRECONDITION: foreign catalogs {} read through connection {}; drop those catalogs first",
+                    users.join(", "),
+                    o.name
                 )));
             }
         }

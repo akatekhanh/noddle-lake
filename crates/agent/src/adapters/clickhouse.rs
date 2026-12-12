@@ -1,38 +1,26 @@
-//! ClickHouse over HTTP as the data plane's admin user (ADR-007). Creates the
-//! workspace database and its read-only user, and swaps mart snapshots in
-//! atomically: load into a staging table, then EXCHANGE (or RENAME).
+//! ClickHouse over HTTP (ADR-007). Creates the workspace database and its
+//! read-only user as the DDL login, and swaps mart snapshots in atomically
+//! as the loader login: load into a staging table, then EXCHANGE (or
+//! RENAME). Both logins are the bootstrap admin until the split users exist
+//! (ADR-041 default; `clickhouse_reconcile.rs`).
 
+use super::clickhouse_profile::{
+    READER_PROFILE, ROW_POLICY_SETTING, STAGING_DATABASE, create_profile, host_clause,
+    profile_clause, reader_settings,
+};
 use super::secrets::ReaderPasswords;
-use crate::config::ClickHouseConfig;
+use crate::config::{ClickHouseConfig, Login};
 use crate::domain::serving::{ServingColumn, WorkspaceDatabase};
 use crate::ports::{MartLoad, ServingError, ServingStore};
 
-/// Staging tables live outside every workspace database, so a reader never
-/// sees a half-loaded mart.
-const STAGING_DATABASE: &str = "lake_staging";
-/// Deny rows when no row policy matches (only in versions that have it).
-const ROW_POLICY_SETTING: &str = "throw_on_unmatched_row_policies";
-/// The settings profile of every workspace reader user.
-const READER_PROFILE: &str = "lake_serving_reader";
-/// Read-only, and the optimisations that would run a caller's predicate
-/// below a policy rewrite's row filter (on rows it hides, leaking them
-/// through an error or a delay) pinned off with CONST constraints, so a
-/// reader can never turn them back on (R-04). The query gateway sends the
-/// same values with every query (its BARRIER_SETTINGS).
-const READER_SETTINGS: &str = "readonly = 2, \
-    enable_optimize_predicate_expression = 0 CONST, \
-    query_plan_filter_push_down = 0 CONST, \
-    optimize_move_to_prewhere = 0 CONST, \
-    short_circuit_function_evaluation = 'force_enable' CONST";
-/// Names of workspace reader users (`ws_<uuid simple>_ro`).
-const READER_NAME_PATTERN: &str = "^ws_[0-9a-f]{32}_ro$";
-
 pub struct ClickHouse {
     http: reqwest::Client,
-    config: ClickHouseConfig,
+    pub(super) config: ClickHouseConfig,
     passwords: ReaderPasswords,
-    /// Set once the profile is current and every existing reader uses it.
-    readers_migrated: tokio::sync::OnceCell<()>,
+    /// Set once the reader profile exists. The agent only creates it on a
+    /// fresh server; changing it (and moving existing readers onto it) is
+    /// the explicit reconcile's job, never a side effect of a job.
+    profile_ready: tokio::sync::OnceCell<()>,
 }
 
 /// A backtick-quoted identifier.
@@ -55,17 +43,23 @@ impl ClickHouse {
             http,
             config,
             passwords,
-            readers_migrated: tokio::sync::OnceCell::new(),
+            profile_ready: tokio::sync::OnceCell::new(),
         }
     }
 
-    /// Runs one statement (with an optional body after it); returns the text.
-    async fn exec(&self, sql: &str, body: Option<Vec<u8>>) -> Result<String, ServingError> {
+    /// Runs one statement as `login` (with an optional body after it);
+    /// returns the text.
+    pub(super) async fn exec_as(
+        &self,
+        login: &Login,
+        sql: &str,
+        body: Option<Vec<u8>>,
+    ) -> Result<String, ServingError> {
         let request = self
             .http
             .post(&self.config.url)
-            .header("X-ClickHouse-User", &self.config.user)
-            .header("X-ClickHouse-Key", &self.config.password);
+            .header("X-ClickHouse-User", &login.user)
+            .header("X-ClickHouse-Key", &login.password);
         let request = match body {
             Some(bytes) => request.query(&[("query", sql)]).body(bytes),
             None => request.body(sql.to_string()),
@@ -83,52 +77,44 @@ impl ClickHouse {
         Ok(text)
     }
 
-    async fn has_setting(&self, name: &str) -> Result<bool, ServingError> {
-        let sql = format!(
-            "SELECT count() FROM system.settings WHERE name = {}",
-            literal(name)
-        );
-        Ok(self.exec(&sql, None).await?.trim() == "1")
+    /// DDL and access management.
+    pub(super) async fn ddl(&self, sql: &str) -> Result<String, ServingError> {
+        self.exec_as(&self.config.ddl, sql, None).await
     }
 
-    /// Creates or updates the reader profile, then puts every reader user
-    /// that already exists on it (users created before the profile existed
-    /// carried their settings inline). Idempotent; runs once per process.
-    async fn migrate_readers(&self) -> Result<(), ServingError> {
-        let mut settings = READER_SETTINGS.to_string();
-        if self.has_setting(ROW_POLICY_SETTING).await? {
-            settings.push_str(&format!(", {ROW_POLICY_SETTING} = 1 CONST"));
-        }
-        let profile = ident(READER_PROFILE);
-        self.exec(
-            &format!("CREATE SETTINGS PROFILE IF NOT EXISTS {profile} SETTINGS {settings}"),
-            None,
-        )
-        .await?;
-        // ALTER keeps the profile's id, so users that name it stay on it.
-        self.exec(
-            &format!("ALTER SETTINGS PROFILE {profile} SETTINGS {settings}"),
-            None,
-        )
-        .await?;
-        let list = format!(
-            "SELECT name FROM system.users WHERE match(name, {}) ORDER BY name",
-            literal(READER_NAME_PATTERN)
+    /// Mart loads.
+    async fn load(&self, sql: &str, body: Option<Vec<u8>>) -> Result<String, ServingError> {
+        self.exec_as(&self.config.loader, sql, body).await
+    }
+
+    /// The reader profile's settings for this server and the configured limits.
+    pub(super) async fn reader_profile_settings(&self) -> Result<String, ServingError> {
+        let sql = format!(
+            "SELECT count() FROM system.settings WHERE name = {}",
+            literal(ROW_POLICY_SETTING)
         );
-        for user in self.exec(&list, None).await?.lines() {
-            let alter = format!("ALTER USER {} {}", ident(user.trim()), profile_clause());
-            self.exec(&alter, None).await?;
+        let row_policy = self.ddl(&sql).await?.trim() == "1";
+        Ok(reader_settings(&self.config.reader_limits, row_policy))
+    }
+
+    /// Creates the reader profile when it is missing; warns when an older
+    /// one has no limits yet (`lake-clickhouse-reconcile --readers`).
+    async fn ensure_profile(&self) -> Result<(), ServingError> {
+        let settings = self.reader_profile_settings().await?;
+        self.ddl(&create_profile(&settings)).await?;
+        let shown = format!("SHOW CREATE SETTINGS PROFILE {}", ident(READER_PROFILE));
+        if !self.ddl(&shown).await?.contains("max_memory_usage") {
+            tracing::warn!(
+                profile = READER_PROFILE,
+                "the reader profile has no resource limits; run lake-clickhouse-reconcile --readers"
+            );
         }
-        tracing::info!(
-            profile = READER_PROFILE,
-            "workspace reader users are on the barrier profile"
-        );
         Ok(())
     }
 
     async fn ensure_reader(&self, workspace: &WorkspaceDatabase) -> Result<(), ServingError> {
-        self.readers_migrated
-            .get_or_try_init(|| self.migrate_readers())
+        self.profile_ready
+            .get_or_try_init(|| self.ensure_profile())
             .await?;
         let password = self
             .passwords
@@ -136,18 +122,18 @@ impl ClickHouse {
             .map_err(|e| ServingError(format!("reader password store: {e}")))?;
         let user = ident(&workspace.reader);
         let auth = format!("IDENTIFIED WITH sha256_password BY {}", literal(&password));
+        let host = host_clause(&self.config.reader_hosts);
         let profile = profile_clause();
-        self.exec(
-            &format!("CREATE USER IF NOT EXISTS {user} {auth} {profile}"),
-            None,
-        )
+        self.ddl(&format!(
+            "CREATE USER IF NOT EXISTS {user} {auth} {host} {profile}"
+        ))
         .await?;
         // The stored password is authoritative, also for a user created
         // earlier; the profile replaces any settings it carried inline.
-        self.exec(&format!("ALTER USER {user} {auth} {profile}"), None)
+        self.ddl(&format!("ALTER USER {user} {auth} {host} {profile}"))
             .await?;
         let grant = format!("GRANT SELECT ON {}.* TO {user}", ident(&workspace.database));
-        self.exec(&grant, None).await?;
+        self.ddl(&grant).await?;
         Ok(())
     }
 
@@ -168,35 +154,30 @@ impl ClickHouse {
     }
 
     async fn create_staging(&self, staging: &str, load: &MartLoad) -> Result<(), ServingError> {
-        self.exec(&format!("DROP TABLE IF EXISTS {staging}"), None)
+        self.load(&format!("DROP TABLE IF EXISTS {staging}"), None)
             .await?;
         let columns = column_list(&load.columns);
         let create = format!(
             "CREATE TABLE {staging} ({columns}) ENGINE = MergeTree ORDER BY tuple() COMMENT {}",
             literal(&load.comment)
         );
-        self.exec(&create, None).await?;
+        self.load(&create, None).await?;
         Ok(())
     }
 
     /// Puts `staging` in place of `target` in one step.
     async fn swap_in(&self, staging: &str, target: &str) -> Result<(), ServingError> {
-        let exists = self.exec(&format!("EXISTS TABLE {target}"), None).await?;
+        let exists = self.load(&format!("EXISTS TABLE {target}"), None).await?;
         if exists.trim() == "1" {
-            self.exec(&format!("EXCHANGE TABLES {staging} AND {target}"), None)
+            self.load(&format!("EXCHANGE TABLES {staging} AND {target}"), None)
                 .await?;
-            self.exec(&format!("DROP TABLE {staging}"), None).await?;
+            self.load(&format!("DROP TABLE {staging}"), None).await?;
         } else {
-            self.exec(&format!("RENAME TABLE {staging} TO {target}"), None)
+            self.load(&format!("RENAME TABLE {staging} TO {target}"), None)
                 .await?;
         }
         Ok(())
     }
-}
-
-/// A reader user's whole settings list: the barrier profile only.
-fn profile_clause() -> String {
-    format!("SETTINGS PROFILE {}", literal(READER_PROFILE))
 }
 
 fn column_list(columns: &[ServingColumn]) -> String {
@@ -216,7 +197,7 @@ impl ServingStore for ClickHouse {
     async fn ensure_workspace(&self, workspace: &WorkspaceDatabase) -> Result<(), ServingError> {
         for database in [STAGING_DATABASE, workspace.database.as_str()] {
             let sql = format!("CREATE DATABASE IF NOT EXISTS {}", ident(database));
-            self.exec(&sql, None).await?;
+            self.ddl(&sql).await?;
         }
         self.ensure_reader(workspace).await
     }
@@ -228,9 +209,9 @@ impl ServingStore for ClickHouse {
             .await
             .map_err(|e| ServingError(format!("read export: {e}")))?;
         let insert = format!("INSERT INTO {staging} FORMAT Parquet");
-        self.exec(&insert, Some(parquet)).await?;
+        self.load(&insert, Some(parquet)).await?;
         let count = self
-            .exec(&format!("SELECT count() FROM {staging}"), None)
+            .load(&format!("SELECT count() FROM {staging}"), None)
             .await?;
         let target = format!("{}.{}", ident(&load.workspace.database), ident(&load.table));
         self.swap_in(&staging, &target).await?;
@@ -244,20 +225,6 @@ impl ServingStore for ClickHouse {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn reader_profile_pins_every_barrier_setting_as_const() {
-        for name in [
-            "enable_optimize_predicate_expression = 0 CONST",
-            "query_plan_filter_push_down = 0 CONST",
-            "optimize_move_to_prewhere = 0 CONST",
-            "short_circuit_function_evaluation = 'force_enable' CONST",
-            "readonly = 2",
-        ] {
-            assert!(READER_SETTINGS.contains(name), "{name}");
-        }
-        assert_eq!(profile_clause(), "SETTINGS PROFILE 'lake_serving_reader'");
-    }
 
     #[test]
     fn quotes_identifiers_and_literals() {

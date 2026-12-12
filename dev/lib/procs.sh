@@ -65,8 +65,8 @@ storage_env() {
 metastore_env() {
   local mode=$1 key
   metastore_base_env "127.0.0.1:$META_PORT" "127.0.0.1:$AGENT_PORT"
-  for key in LAKE_DATABASE_URL LAKE_ACCOUNT_ADMINS LAKE_TOKEN_KEY LAKE_DATA_TOKEN_KEY \
-    LAKE_ACCOUNT_NAME; do
+  database_env metastore
+  for key in LAKE_ACCOUNT_ADMINS LAKE_TOKEN_KEY LAKE_DATA_TOKEN_KEY LAKE_ACCOUNT_NAME; do
     pass "$key"
   done
   # Data tokens hand the browser its gateways (DataToken.gateway_url,
@@ -92,6 +92,75 @@ database_url_for() {
   printf '%s/%s%s' "${url%/*}" "$1" "$query"
 }
 
+# The control-plane service logins (ADR-036 default; DB1): role, the .env
+# setting holding its password, the metastore setting its URL goes to.
+SERVICE_LOGINS="lake_app:LAKE_PG_APP_PASSWORD:LAKE_DATABASE_URL_APP
+lake_scheduler:LAKE_PG_SCHEDULER_PASSWORD:LAKE_DATABASE_URL_SCHEDULER
+lake_platform:LAKE_PG_PLATFORM_PASSWORD:LAKE_DATABASE_URL_PLATFORM
+lake_migrator:LAKE_PG_MIGRATOR_PASSWORD:LAKE_MIGRATE_DATABASE_URL"
+
+# Percent-encodes $1 for the user-info part of a URL.
+urlencode() {
+  local s=$1 out="" c i
+  for ((i = 0; i < ${#s}; i++)); do
+    c=${s:i:1}
+    case "$c" in [A-Za-z0-9._~-]) out="$out$c" ;; *) out="$out$(printf '%%%02X' "'$c")" ;; esac
+  done
+  printf '%s' "$out"
+}
+
+# LAKE_DATABASE_URL logging in as role $1 with password setting $2, on
+# database $3.
+login_url_for() {
+  local url scheme rest
+  url=$(database_url_for "$3")
+  scheme=${url%%://*}
+  rest=${url#*://}
+  case "$rest" in *@*) rest=${rest##*@} ;; esac
+  printf '%s://%s:%s@%s' "$scheme" "$1" "$(urlencode "$(setting "$2")")" "$rest"
+}
+
+# True when every service password is in .env and every service role can
+# log in (dev/db-roles.sh, or dev/postgres-init.sql on a fresh volume).
+# Asked once; a fallback is reported once.
+DB_LOGINS=""
+db_logins_ready() {
+  if [ -z "$DB_LOGINS" ]; then
+    DB_LOGINS=0
+    local line role key ready=1 n
+    while IFS= read -r line; do
+      key=${line#*:}; key=${key%%:*}
+      [ -n "$(setting "$key")" ] || ready=0
+    done <<< "$SERVICE_LOGINS"
+    if [ "$ready" = 1 ]; then
+      n=$("${COMPOSE[@]}" exec -T postgres psql -X -U lake -d postgres -tA -c \
+        "SELECT count(*) FROM pg_roles WHERE rolname IN ('lake_app', 'lake_scheduler', 'lake_platform', 'lake_migrator') AND rolcanlogin AND NOT rolsuper AND NOT rolbypassrls" 2> /dev/null || true)
+      [ "$n" = 4 ] && DB_LOGINS=1
+    fi
+    if [ "$DB_LOGINS" = 1 ]; then
+      say "database: metastores log in as lake_app, lake_scheduler, lake_platform; migrations as lake_migrator"
+    else
+      say "database: metastores log in as the superuser with SET ROLE (ADR-036 fallback); dev/db-roles.sh gives the service roles LOGIN"
+    fi
+  fi
+  [ "$DB_LOGINS" = 1 ]
+}
+
+# Database settings of a metastore on database $1: the service logins when
+# they are ready, else the superuser URL (the metastore warns). Never both.
+database_env() {
+  local line role key var
+  if db_logins_ready; then
+    while IFS= read -r line; do
+      role=${line%%:*}; key=${line#*:}; var=${key#*:}; key=${key%%:*}
+      put "$var" "$(login_url_for "$role" "$key" "$1")"
+    done <<< "$SERVICE_LOGINS"
+    put LAKE_DEV_AUTO_MIGRATE 1
+  else
+    put LAKE_DATABASE_URL "$(database_url_for "$1")"
+  fi
+}
+
 # One byoc token key (64 hex characters), created once under BYOC_KEYS_DIR.
 # A dedicated deployment shares no key with the platform plane.
 byoc_key() {
@@ -108,7 +177,7 @@ byoc_key() {
 # a file - the token is never in its environment or argv.
 byoc_metastore_env() {
   metastore_base_env "127.0.0.1:$BYOC_META_PORT" "127.0.0.1:$BYOC_AGENT_PORT"
-  put LAKE_DATABASE_URL "$(database_url_for "$BYOC_DATABASE")"
+  database_env "$BYOC_DATABASE"
   put LAKE_TOKEN_KEY "$(byoc_key token-key)"
   put LAKE_DATA_TOKEN_KEY "$(byoc_key data-token-key)"
   put LAKE_GATEWAY_URL "http://localhost:$BYOC_GATEWAY_PORT"
@@ -138,6 +207,17 @@ agent_env_for() {
   put LAKE_CLICKHOUSE_USER "$(setting LAKE_CLICKHOUSE_USER lake_admin)"
   put LAKE_CLICKHOUSE_PASSWORD "$(setting LAKE_CLICKHOUSE_PASSWORD "$(setting CLICKHOUSE_PASSWORD)")"
   put LAKE_SERVING_SECRET_DIR "$5"
+  # ClickHouse limits (DB5, ADR-041 default): split DDL/loader logins, host
+  # restrictions and reader MAX overrides; unset = lake_admin as before.
+  for key in LAKE_CLICKHOUSE_DDL_PASSWORD LAKE_CLICKHOUSE_LOADER_PASSWORD \
+    LAKE_CLICKHOUSE_AGENT_HOSTS LAKE_CLICKHOUSE_READER_HOSTS \
+    LAKE_CLICKHOUSE_READER_MAX_BYTES_TO_READ LAKE_CLICKHOUSE_READER_MAX_CONCURRENT_QUERIES_FOR_USER \
+    LAKE_CLICKHOUSE_READER_MAX_EXECUTION_TIME LAKE_CLICKHOUSE_READER_MAX_MEMORY_USAGE \
+    LAKE_CLICKHOUSE_READER_MAX_MEMORY_USAGE_FOR_USER LAKE_CLICKHOUSE_READER_MAX_RESULT_BYTES \
+    LAKE_CLICKHOUSE_READER_MAX_RESULT_ROWS LAKE_CLICKHOUSE_READER_MAX_ROWS_TO_READ \
+    LAKE_CLICKHOUSE_READER_MAX_THREADS; do
+    pass "$key"
+  done
   # vector_sync embeddings (phase 10): the data plane's AI gateway.
   put LAKE_AI_GATEWAY_URL "$(setting LAKE_AI_GATEWAY_URL "$AI_GATEWAY_URL_")"
   # ai.gateway_requests exports read the AI gateway's payload log.

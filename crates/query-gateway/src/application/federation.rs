@@ -8,7 +8,9 @@
 //! under its usual alias with the connection's password from this data
 //! plane's secret store - read per statement, held only by the statement's
 //! DuckDB connection, never logged - and only the other catalogs go
-//! through Iceberg REST.
+//! through Iceberg REST. A database instance's catalog (ADR-032 part 3) is
+//! attached the same way with a read login this data plane issues
+//! (`instance_reads`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -16,6 +18,7 @@ use std::sync::Arc;
 use lake_worker::federation::ForeignAttach;
 use uuid::Uuid;
 
+use super::instance_reads::InstanceReads;
 use super::query::{NO_SELECT, QueryError};
 use crate::domain::federation::{ForeignRule, engine_name, govern};
 use crate::domain::secrets::Namespace;
@@ -34,6 +37,51 @@ pub struct Federation {
     pub policies: Arc<dyn PolicySource>,
     /// This data plane's secret store; None when it stores no secrets.
     pub secrets: Option<Arc<dyn SecretStore>>,
+    /// Read logins on database instances; None without operational Postgres.
+    pub instances: Option<Arc<InstanceReads>>,
+}
+
+/// A foreign catalog's attachment under `alias`: the connection's password
+/// from the secret store, or a read login on a database instance's database.
+pub(super) async fn foreign_attach(
+    alias: &str,
+    c: &ForeignConnection,
+    secrets: Option<&Arc<dyn SecretStore>>,
+    instances: Option<&Arc<InstanceReads>>,
+) -> Result<ForeignAttach, QueryError> {
+    let invalid = |e: lake_worker::federation::FederationError| {
+        QueryError::Invalid(format!(
+            "INVALID_PARAMETER_VALUE: foreign catalog {}: {e}",
+            c.catalog
+        ))
+    };
+    if c.instance_id.is_some() {
+        let reads = instances.ok_or_else(|| {
+            QueryError::FailedPrecondition(
+                "FAILED_PRECONDITION: this data plane reads no database instances".into(),
+            )
+        })?;
+        let login = reads.login(&c.database).await?;
+        let password = Some(login.password.clone());
+        return ForeignAttach::new(
+            alias,
+            &c.connection_type,
+            &login.options(),
+            &c.database,
+            password,
+        )
+        .map_err(invalid);
+    }
+    let password = match secrets {
+        Some(store) => {
+            store
+                .get(&Namespace::Connection(c.connection_id), PASSWORD_OPTION)
+                .await?
+        }
+        None => None,
+    };
+    ForeignAttach::new(alias, &c.connection_type, &c.options, &c.database, password)
+        .map_err(invalid)
 }
 
 /// A statement ready for the engine.
@@ -127,28 +175,14 @@ impl Federation {
         Ok(rules)
     }
 
-    /// One catalog's attachment, with the password from the secret store.
+    /// One catalog's attachment under its usual alias.
     async fn attach(&self, c: &ForeignConnection) -> Result<ForeignAttach, QueryError> {
-        let password = match &self.secrets {
-            Some(store) => {
-                store
-                    .get(&Namespace::Connection(c.connection_id), PASSWORD_OPTION)
-                    .await?
-            }
-            None => None,
-        };
-        ForeignAttach::new(
+        foreign_attach(
             &alias(&c.catalog),
-            &c.connection_type,
-            &c.options,
-            &c.database,
-            password,
+            c,
+            self.secrets.as_ref(),
+            self.instances.as_ref(),
         )
-        .map_err(|e| {
-            QueryError::Invalid(format!(
-                "INVALID_PARAMETER_VALUE: foreign catalog {}: {e}",
-                c.catalog
-            ))
-        })
+        .await
     }
 }

@@ -14,7 +14,11 @@ use super::warehouse::ControlError;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ForeignConnection {
     pub catalog: String,
+    /// The nil UUID for a database instance's catalog.
     pub connection_id: Uuid,
+    /// A database instance's catalog (ADR-032 part 3): the database is
+    /// read with a login this data plane issues, not a stored password.
+    pub instance_id: Option<Uuid>,
     /// `POSTGRESQL` or `MYSQL`.
     pub connection_type: String,
     pub options: BTreeMap<String, String>,

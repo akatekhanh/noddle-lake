@@ -1,4 +1,4 @@
-//! Foreign catalogs' listing state (migration 0027): ForeignRepository in
+//! Foreign catalogs' listing state (migrations 0027, 0028): ForeignRepository in
 //! the tenant's transaction, and the claim of pending listings across
 //! accounts as lake_scheduler for the query gateways' channel.
 
@@ -20,12 +20,13 @@ use lake_kernel::application::AppResult;
 #[async_trait]
 impl ForeignRepository for PgUnitOfWork {
     async fn foreign_catalog_name(&mut self, catalog: Uuid) -> AppResult<Option<String>> {
-        let row: Option<(String,)> =
-            sqlx::query_as("SELECT name FROM catalogs WHERE id = $1 AND connection_id IS NOT NULL")
-                .bind(catalog)
-                .fetch_optional(&mut *self.tx)
-                .await
-                .map_err(db_err)?;
+        let row: Option<(String,)> = sqlx::query_as(
+            "SELECT name FROM catalogs WHERE id = $1 AND foreign_database IS NOT NULL",
+        )
+        .bind(catalog)
+        .fetch_optional(&mut *self.tx)
+        .await
+        .map_err(db_err)?;
         Ok(row.map(|(name,)| name))
     }
 
@@ -48,9 +49,10 @@ impl ForeignRepository for PgUnitOfWork {
     async fn request_sync(&mut self, r: &SyncRequest) -> AppResult<()> {
         sqlx::query(
             "INSERT INTO foreign_catalog_syncs (catalog_id, account_id, workspace_id, connection_id, connection_type, \
-             options, database, requested_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
+             options, database, requested_at, database_instance_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
              ON CONFLICT (catalog_id) DO UPDATE SET workspace_id = EXCLUDED.workspace_id, \
-             connection_id = EXCLUDED.connection_id, connection_type = EXCLUDED.connection_type, \
+             connection_id = EXCLUDED.connection_id, database_instance_id = EXCLUDED.database_instance_id, \
+             connection_type = EXCLUDED.connection_type, \
              options = EXCLUDED.options, database = EXCLUDED.database, \
              requested_at = COALESCE(foreign_catalog_syncs.requested_at, EXCLUDED.requested_at)",
         )
@@ -62,6 +64,7 @@ impl ForeignRepository for PgUnitOfWork {
         .bind(Json(&r.options))
         .bind(&r.database)
         .bind(r.at)
+        .bind(r.instance_id)
         .execute(&mut *self.tx)
         .await
         .map_err(db_err)?;
@@ -114,6 +117,37 @@ impl ForeignRepository for PgUnitOfWork {
             .map_err(db_err)?;
         Ok(())
     }
+
+    async fn catalogs_using(&mut self, connection: Uuid) -> AppResult<Vec<String>> {
+        let rows: Vec<(String,)> = sqlx::query_as(
+            "SELECT name FROM catalogs WHERE connection_id = $1 ORDER BY name COLLATE \"C\"",
+        )
+        .bind(connection)
+        .fetch_all(&mut *self.tx)
+        .await
+        .map_err(db_err)?;
+        Ok(rows.into_iter().map(|(n,)| n).collect())
+    }
+
+    async fn catalog_of_instance(&mut self, instance: Uuid) -> AppResult<Option<String>> {
+        let row: Option<(String,)> =
+            sqlx::query_as("SELECT name FROM catalogs WHERE database_instance_id = $1")
+                .bind(instance)
+                .fetch_optional(&mut *self.tx)
+                .await
+                .map_err(db_err)?;
+        Ok(row.map(|(n,)| n))
+    }
+
+    async fn delete_catalog(&mut self, catalog: Uuid) -> AppResult<()> {
+        // Bindings and the listing state cascade (0002, 0027).
+        sqlx::query("DELETE FROM catalogs WHERE id = $1 AND foreign_database IS NOT NULL")
+            .bind(catalog)
+            .execute(&mut *self.tx)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
 }
 
 /// Pending listings of every account, claimed as lake_scheduler.
@@ -133,7 +167,8 @@ struct WorkRow {
     catalog_id: Uuid,
     account_id: Uuid,
     workspace_id: Uuid,
-    connection_id: Uuid,
+    connection_id: Option<Uuid>,
+    database_instance_id: Option<Uuid>,
     connection_type: String,
     options: Json<BTreeMap<String, String>>,
     database: String,
@@ -155,8 +190,8 @@ impl ForeignSyncQueue for PgForeignSyncQueue {
                WHERE requested_at IS NOT NULL AND ($1::uuid IS NULL OR account_id = $1) \
                  AND (claimed_at IS NULL OR claimed_at < now() - make_interval(secs => $2)) \
                ORDER BY requested_at LIMIT $3 FOR UPDATE SKIP LOCKED) \
-             RETURNING f.catalog_id, f.account_id, f.workspace_id, f.connection_id, f.connection_type, \
-               f.options, f.database, f.claimed_at",
+             RETURNING f.catalog_id, f.account_id, f.workspace_id, f.connection_id, f.database_instance_id, \
+               f.connection_type, f.options, f.database, f.claimed_at",
         )
         .bind(account)
         .bind(lease.num_seconds() as f64)
@@ -171,6 +206,7 @@ impl ForeignSyncQueue for PgForeignSyncQueue {
                 account_id: r.account_id,
                 workspace_id: r.workspace_id,
                 connection_id: r.connection_id,
+                instance_id: r.database_instance_id,
                 connection_type: r.connection_type,
                 options: r.options.0,
                 database: r.database,

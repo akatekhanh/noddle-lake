@@ -2,12 +2,22 @@
 # Usage: cp .env.example .env && docker compose -f dev/compose.yaml --env-file .env up -d
 name: noddle-lake
 services:
+  # Control-plane Postgres. lake is the bootstrap superuser only (ADR-036
+  # default): dev/postgres-init.sql (fresh volume; dev/db-roles.sh on an
+  # existing one) creates lake_owner, the service logins lake_migrator,
+  # lake_app, lake_scheduler, lake_platform and openfga_owner, with LOGIN
+  # when their LAKE_PG_*_PASSWORD is set.
   postgres:
     image: postgres:17
     environment:
       POSTGRES_USER: lake
       POSTGRES_PASSWORD: ${LAKE_PG_PASSWORD:?set in .env}
       POSTGRES_DB: metastore
+      LAKE_PG_MIGRATOR_PASSWORD: ${LAKE_PG_MIGRATOR_PASSWORD:-}
+      LAKE_PG_APP_PASSWORD: ${LAKE_PG_APP_PASSWORD:-}
+      LAKE_PG_SCHEDULER_PASSWORD: ${LAKE_PG_SCHEDULER_PASSWORD:-}
+      LAKE_PG_PLATFORM_PASSWORD: ${LAKE_PG_PLATFORM_PASSWORD:-}
+      LAKE_PG_OPENFGA_PASSWORD: ${LAKE_PG_OPENFGA_PASSWORD:-}
     ports: ["127.0.0.1:${LAKE_PG_PORT:-5442}:5432"]
     volumes:
       - pg:/var/lib/postgresql/data
@@ -17,12 +27,16 @@ services:
       interval: 2s
       retries: 30
 
+  # OpenFGA logs in as openfga_owner once dev/db-roles.sh has written
+  # LAKE_OPENFGA_DATASTORE_URI to .env; until then as the superuser. The
+  # migration lifts openfga_owner's statement timeout (pgx passes unknown
+  # URI parameters to the server as session settings).
   openfga-migrate:
     image: openfga/openfga:v1.23.1
     command: migrate
     environment:
       OPENFGA_DATASTORE_ENGINE: postgres
-      OPENFGA_DATASTORE_URI: postgres://lake:${LAKE_PG_PASSWORD}@postgres:5432/openfga?sslmode=disable
+      OPENFGA_DATASTORE_URI: ${LAKE_OPENFGA_DATASTORE_URI:-postgres://lake:${LAKE_PG_PASSWORD}@postgres:5432/openfga?sslmode=disable}&statement_timeout=0
     depends_on:
       postgres: { condition: service_healthy }
 
@@ -31,7 +45,7 @@ services:
     command: run
     environment:
       OPENFGA_DATASTORE_ENGINE: postgres
-      OPENFGA_DATASTORE_URI: postgres://lake:${LAKE_PG_PASSWORD}@postgres:5432/openfga?sslmode=disable
+      OPENFGA_DATASTORE_URI: ${LAKE_OPENFGA_DATASTORE_URI:-postgres://lake:${LAKE_PG_PASSWORD}@postgres:5432/openfga?sslmode=disable}
       OPENFGA_PLAYGROUND_ENABLED: "false"
       # Check caches (R-09): checks that share a sub-problem (the caller's
       # workspace membership through the metastore) resolve it once instead
@@ -66,18 +80,26 @@ services:
     volumes:
       - rustfs:/data
 
+  # Serving (ADR-007, ADR-041 default). The image's own user setup would write
+  # lake_admin with a plaintext password open to ::/0; it is skipped, and
+  # clickhouse/users.d/lake.xml defines lake_admin with a sha256 hash
+  # (clickhouse/entrypoint.sh derives it) on loopback and private networks only.
+  # The agent's split users and the workspace readers are SQL-managed
+  # (lake-clickhouse-reconcile; crates/agent/src/adapters/clickhouse*.rs).
   clickhouse:
     image: clickhouse/clickhouse-server:26.8
+    entrypoint: ["/bin/bash", "/lake/entrypoint.sh"]
     environment:
-      CLICKHOUSE_USER: lake_admin
-      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?set in .env}
-      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+      CLICKHOUSE_SKIP_USER_SETUP: "1"
+      LAKE_CH_ADMIN_PASSWORD: ${CLICKHOUSE_PASSWORD:?set in .env}
     ports:
       - "127.0.0.1:${CLICKHOUSE_HTTP_PORT:-8123}:8123"
     ulimits:
       nofile: { soft: 262144, hard: 262144 }
     volumes:
       - clickhouse:/var/lib/clickhouse
+      - ./clickhouse/entrypoint.sh:/lake/entrypoint.sh:ro
+      - ./clickhouse/users.d/lake.xml:/etc/clickhouse-server/users.d/lake.xml:ro
 
   # Operational Postgres for database instances (ADR-014; stands in for
   # CloudNativePG). Logical decoding feeds the change feed (core only, no extensions).

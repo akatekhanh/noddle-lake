@@ -15,7 +15,7 @@ use lake_kernel::domain::{AuthzKind, RelationTuple, TupleOp};
 use lake_kernel::ports::IdGenerator;
 use uuid::Uuid;
 
-use super::foreign::connection_of;
+use super::foreign::reach_of;
 use super::iceberg::IcebergService;
 use crate::domain::foreign::{
     FOREIGN_TABLE_TYPE, RemoteSchema, RemoteTable, bounded, table_metadata,
@@ -34,7 +34,7 @@ pub struct ListingContext<'a> {
 }
 
 /// Every schema of a catalog, by name.
-async fn all_schemas(
+pub(super) async fn all_schemas(
     uow: &mut dyn CatalogUnitOfWork,
     catalog: Uuid,
 ) -> AppResult<BTreeMap<String, Schema>> {
@@ -83,8 +83,8 @@ pub async fn apply_listing(
     listing: Vec<RemoteSchema>,
     ctx: &ListingContext<'_>,
 ) -> AppResult<Vec<TupleOp>> {
-    let format = match connection_of(uow, c).await? {
-        Some((_, kind)) => kind,
+    let format = match reach_of(uow, c).await? {
+        Some(reach) => reach.kind(),
         None => return Ok(vec![]),
     };
     let listing = bounded(listing);
@@ -227,9 +227,12 @@ async fn new_table(
     ])
 }
 
-/// Remove a schema the remote database no longer has: its tables, its
-/// grants and its tuples, then the row.
-async fn drop_schema(uow: &mut dyn CatalogUnitOfWork, s: &Schema) -> AppResult<Vec<TupleOp>> {
+/// Remove a schema the remote database no longer has (or of a dropped
+/// catalog): its tables, its grants and its tuples, then the row.
+pub(super) async fn drop_schema(
+    uow: &mut dyn CatalogUnitOfWork,
+    s: &Schema,
+) -> AppResult<Vec<TupleOp>> {
     let mut ops = Vec::new();
     for t in all_tables(uow, s.id).await?.into_values() {
         ops.extend(IcebergService::drop_in(uow, &t).await?);

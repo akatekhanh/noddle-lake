@@ -35,6 +35,12 @@ impl LoginIssuer for OltpLogins {
         Ok((self.host.clone().unwrap_or(host), self.port.unwrap_or(port)))
     }
 
+    /// Where the admin login connects: this process reaches the server
+    /// there, whatever host apps are told.
+    fn engine_endpoint(&self) -> Result<(String, u16), IssueError> {
+        Ok(self.admin()?.endpoint())
+    }
+
     async fn issue(&self, request: &LoginRequest) -> Result<(), IssueError> {
         let login = Login {
             database: request.database.clone(),

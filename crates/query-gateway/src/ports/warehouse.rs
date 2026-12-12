@@ -232,6 +232,11 @@ pub enum IssueError {
 pub trait LoginIssuer: Send + Sync {
     /// Host and port apps connect to.
     fn endpoint(&self) -> Result<(String, u16), IssueError>;
+    /// Host and port this gateway's own engine connects to (federated
+    /// reads of instances' databases, ADR-032); apps' endpoint by default.
+    fn engine_endpoint(&self) -> Result<(String, u16), IssueError> {
+        self.endpoint()
+    }
     /// Drop the database's expired roles, then create this one.
     async fn issue(&self, request: &LoginRequest) -> Result<(), IssueError>;
 }

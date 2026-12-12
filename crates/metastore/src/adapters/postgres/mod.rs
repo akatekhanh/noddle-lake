@@ -3,7 +3,8 @@
 //!
 //! Every transaction runs as role lake_app with lake.account_id and
 //! lake.workspace_id set locally, so forced row-level security scopes every
-//! statement to the tenant (P-TENANT-01).
+//! statement to the tenant (P-TENANT-01). How the pools log in and when
+//! migrations run: `logins` and `migrate` (ADR-036 default).
 
 mod account_admins;
 mod accounts;
@@ -23,8 +24,10 @@ mod groups;
 mod identity;
 mod insights;
 mod jobs;
+mod logins;
 mod marts;
 mod metastores;
+mod migrate;
 mod objects;
 mod oltp;
 mod oltp_daily;
@@ -46,13 +49,13 @@ mod workspaces;
 mod wsobjects;
 
 pub use backfill::backfill_subjects;
-
-use std::time::Duration;
+pub use logins::{DatabaseConfig, Logins, Pools, migrate_url_from_env, open};
+pub use migrate::migrate;
 
 use anyhow::Context;
 use async_trait::async_trait;
-use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
-use sqlx::{Connection, Executor, PgConnection, PgPool, Postgres, Transaction};
+use sqlx::postgres::PgConnectOptions;
+use sqlx::{PgPool, Postgres, Transaction};
 
 pub use accounts::PgAccounts;
 pub use ai_fleet::PgAiFleet;
@@ -82,54 +85,28 @@ use crate::ports::{
     UnitOfWork, UnitOfWorkFactory, WorkspaceRepository,
 };
 
-static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
-
-/// Apply pending migrations (versioned; never a fresh database), then open a
-/// pool whose sessions run as lake_app.
+/// Fallback helpers on a superuser URL (tests; the metastore itself uses
+/// `open`). Apply pending migrations, then open a pool whose sessions run
+/// as lake_app.
 pub async fn connect(database_url: &str) -> anyhow::Result<PgPool> {
+    migrate(database_url).await?;
     let opts: PgConnectOptions = database_url.parse().context("LAKE_DATABASE_URL")?;
-    let mut admin = PgConnection::connect_with(&opts)
-        .await
-        .context("connecting to the metastore database")?;
-    MIGRATOR
-        .run(&mut admin)
-        .await
-        .context("running migrations")?;
-    admin.close().await?;
-    pool_as(opts, "SET ROLE lake_app", 16).await
+    logins::set_role_pool(opts, "SET ROLE lake_app", 16).await
 }
 
-/// A pool for the scheduler (lake_scheduler, migration 0002). Call after `connect`.
+/// A pool for the scheduler (lake_scheduler, migration 0002) on a superuser
+/// URL. Call after `connect`.
 pub async fn connect_scheduler(database_url: &str) -> anyhow::Result<PgPool> {
     let opts: PgConnectOptions = database_url.parse().context("LAKE_DATABASE_URL")?;
-    pool_as(opts, "SET ROLE lake_scheduler", 4).await
+    logins::set_role_pool(opts, "SET ROLE lake_scheduler", 4).await
 }
 
 /// A pool for the platform plane's own records (role lake_platform,
-/// migration 0026: schema `platform`, which the tenant roles cannot reach).
-/// Only the platform services use it. Call after `connect`.
+/// migration 0026: schema `platform`, which the tenant roles cannot reach)
+/// on a superuser URL. Call after `connect`.
 pub async fn connect_platform(database_url: &str) -> anyhow::Result<PgPool> {
     let opts: PgConnectOptions = database_url.parse().context("LAKE_DATABASE_URL")?;
-    pool_as(opts, "SET ROLE lake_platform", 4).await
-}
-
-async fn pool_as(
-    opts: PgConnectOptions,
-    set_role: &'static str,
-    size: u32,
-) -> anyhow::Result<PgPool> {
-    let pool = PgPoolOptions::new()
-        .max_connections(size)
-        .acquire_timeout(Duration::from_secs(10))
-        .after_connect(move |conn, _| {
-            Box::pin(async move {
-                conn.execute(set_role).await?;
-                Ok(())
-            })
-        })
-        .connect_with(opts)
-        .await?;
-    Ok(pool)
+    logins::set_role_pool(opts, "SET ROLE lake_platform", 4).await
 }
 
 pub(crate) fn db_err(e: sqlx::Error) -> AppError {

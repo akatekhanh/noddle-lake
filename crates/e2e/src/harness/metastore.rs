@@ -253,7 +253,7 @@ fn start() -> Result<String> {
         }
     }
     storage_env(&mut cmd, &env)?;
-    cmd.env("LAKE_DATABASE_URL", database::ensure(&env)?)
+    cmd.envs(database::service_env(&env, &database::ensure(&env)?)?)
         .env("LAKE_DEV_AUTH", "1")
         .env("LAKE_LISTEN", &addr)
         .env("LAKE_PLATFORM_ADMINS", platform_admin(&env))

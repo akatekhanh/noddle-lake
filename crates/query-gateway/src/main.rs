@@ -19,13 +19,14 @@ use lake_query_gateway::application::credentials::CredentialService;
 use lake_query_gateway::application::federation::Federation;
 use lake_query_gateway::application::foreign_sync::ForeignLister;
 use lake_query_gateway::application::gate::TokenGate;
+use lake_query_gateway::application::instance_reads::InstanceReads;
 use lake_query_gateway::application::query::QueryService;
 use lake_query_gateway::application::secret_sweep::SecretSweeper;
 use lake_query_gateway::application::secrets::SecretService;
 use lake_query_gateway::application::statements::{Clock, StatementDeps, StatementService};
 use lake_query_gateway::config::GatewayConfig;
 use lake_query_gateway::ports::secrets::SecretStore;
-use lake_query_gateway::ports::warehouse::ControlPlane;
+use lake_query_gateway::ports::warehouse::{ControlPlane, LoginIssuer};
 use lake_query_gateway::ports::{Authorizer, PolicySource};
 use std::sync::Arc;
 
@@ -37,12 +38,31 @@ fn clock() -> Clock {
     })
 }
 
+/// Logins on operational Postgres (generateDatabaseCredential), and read
+/// logins on instances' databases for their catalogs (ADR-032 part 3) when
+/// this data plane has one.
+fn oltp_logins(config: &GatewayConfig) -> (Arc<OltpLogins>, Option<Arc<InstanceReads>>) {
+    let s = &config.statements;
+    let admin = s
+        .oltp
+        .clone()
+        .map(|c| Arc::new(StaticServer::new(c)) as Arc<dyn DatabaseAdmin>);
+    let logins = Arc::new(OltpLogins::new(admin, s.oltp_host.clone(), s.oltp_port));
+    let issuer: Arc<dyn LoginIssuer> = logins.clone();
+    let reads = s
+        .oltp
+        .is_some()
+        .then(|| Arc::new(InstanceReads::new(issuer, clock())));
+    (logins, reads)
+}
+
 /// The statement and credential services.
 fn warehouse_services(
     config: &GatewayConfig,
     http: reqwest::Client,
     authorizer: Arc<dyn Authorizer>,
     federation: Federation,
+    logins: Arc<OltpLogins>,
 ) -> (StatementService, CredentialService) {
     let s = &config.statements;
     let gate = TokenGate::new(config.data_token_key.clone())
@@ -69,12 +89,7 @@ fn warehouse_services(
         ttl: s.ttl,
     })
     .with_federation(federation);
-    let admin = s
-        .oltp
-        .clone()
-        .map(|c| Arc::new(StaticServer::new(c)) as Arc<dyn DatabaseAdmin>);
-    let logins = OltpLogins::new(admin, s.oltp_host.clone(), s.oltp_port);
-    let credentials = CredentialService::new(gate, authorizer, control, Arc::new(logins), clock());
+    let credentials = CredentialService::new(gate, authorizer, control, logins, clock());
     (statements, credentials)
 }
 
@@ -115,12 +130,14 @@ fn spawn_foreign_lister(
     config: &GatewayConfig,
     channel: Arc<ControlChannel>,
     store: Option<Arc<dyn SecretStore>>,
+    instances: Option<Arc<InstanceReads>>,
 ) {
     if config.foreign_sync_secs == 0 {
         return;
     }
     let lister = DuckDbLister::new(config.statements.extension_dir.clone());
-    let lister = ForeignLister::new(channel, Arc::new(lister), store, config.account_id);
+    let lister = ForeignLister::new(channel, Arc::new(lister), store, config.account_id)
+        .with_instances(instances);
     let every = std::time::Duration::from_secs(config.foreign_sync_secs);
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(every);
@@ -197,13 +214,16 @@ async fn main() -> anyhow::Result<()> {
         spawn_sweeper(&config, channel.clone(), files.clone());
     }
     let stored = store.clone().map(|s| s as Arc<dyn SecretStore>);
-    spawn_foreign_lister(&config, channel.clone(), stored.clone());
+    let (logins, instances) = oltp_logins(&config);
+    spawn_foreign_lister(&config, channel.clone(), stored.clone(), instances.clone());
     let federation = Federation {
         policies,
         secrets: stored,
+        instances,
     };
     let secrets = secret_service(&config, channel, authorizer.clone(), store);
-    let (statements, credentials) = warehouse_services(&config, http, authorizer, federation);
+    let (statements, credentials) =
+        warehouse_services(&config, http, authorizer, federation, logins);
     let services = Services {
         query: Arc::new(query),
         statements: Arc::new(statements),

@@ -14,6 +14,7 @@ mod daily;
 mod deployment_names;
 mod entitlements;
 mod fakes;
+mod foreign;
 mod job_history;
 mod job_list;
 mod oltp;

@@ -246,7 +246,6 @@ fn process_vars(
         ("LAKE_METASTORE_ADMINS", FIRST_ADMIN.to_string()),
         ("LAKE_ACCOUNT_ADMINS", FIRST_ADMIN.to_string()),
         ("LAKE_MANAGED_AGENTS", agent_id.to_string()),
-        ("LAKE_DATABASE_URL", database::ensure_byoc(env)?),
         ("LAKE_DEV_AUTH", "1".to_string()),
         ("LAKE_LISTEN", format!("127.0.0.1:{http}")),
         (
@@ -269,6 +268,7 @@ fn process_vars(
         ("RUST_LOG", env.or("RUST_LOG", "info")),
     ]
     .into_iter()
+    .chain(database::service_env(env, &database::ensure_byoc(env)?)?)
     .map(|(k, v)| (k.to_string(), v))
     .collect();
     for key in STORAGE_VARS {

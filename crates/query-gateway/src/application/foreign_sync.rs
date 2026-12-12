@@ -3,17 +3,17 @@
 //! plane (P-BOUNDARY-01): a stale listing leaves a request there, and this
 //! lister claims pending ones through the gateway channel, attaches each
 //! database READ_ONLY with the connection's password from this data
-//! plane's secret store, and reports schemas, tables and column types (M1)
+//! plane's secret store (or, for a database instance's catalog, a read
+//! login it issues), and reports schemas, tables and column types (M1)
 //! back. Rows and the password never leave the data plane; a failure is
 //! reported with the password removed.
 
 use std::sync::Arc;
 
-use lake_worker::federation::ForeignAttach;
 use uuid::Uuid;
 
-use super::federation::PASSWORD_OPTION;
-use crate::domain::secrets::Namespace;
+use super::federation::foreign_attach;
+use super::instance_reads::InstanceReads;
 use crate::ports::foreign::{ListingChannel, ListingWork, RemoteLister};
 use crate::ports::secrets::SecretStore;
 use crate::ports::warehouse::ControlError;
@@ -28,6 +28,8 @@ pub struct ForeignLister {
     secrets: Option<Arc<dyn SecretStore>>,
     /// The only account served, when pinned.
     account: Option<Uuid>,
+    /// Read logins on database instances (their catalogs, ADR-032 part 3).
+    instances: Option<Arc<InstanceReads>>,
 }
 
 impl ForeignLister {
@@ -42,7 +44,14 @@ impl ForeignLister {
             lister,
             secrets,
             account,
+            instances: None,
         }
+    }
+
+    /// Also list database instances' catalogs, with read logins from `reads`.
+    pub fn with_instances(mut self, reads: Option<Arc<InstanceReads>>) -> Self {
+        self.instances = reads;
+        self
     }
 
     /// Run every pending listing once; returns how many were reported.
@@ -64,21 +73,13 @@ impl ForeignLister {
         &self,
         w: &ListingWork,
     ) -> Result<Vec<crate::ports::foreign::ListedSchema>, String> {
-        let c = &w.connection;
-        let password = match &self.secrets {
-            Some(store) => store
-                .get(&Namespace::Connection(c.connection_id), PASSWORD_OPTION)
-                .await
-                .map_err(|e| e.to_string())?,
-            None => None,
-        };
-        let attach = ForeignAttach::new(
+        let attach = foreign_attach(
             LISTING_ALIAS,
-            &c.connection_type,
-            &c.options,
-            &c.database,
-            password,
+            &w.connection,
+            self.secrets.as_ref(),
+            self.instances.as_ref(),
         )
+        .await
         .map_err(|e| e.to_string())?;
         tracing::debug!(catalog = %w.catalog_id, egress = %attach.egress, "listing a remote database");
         self.lister.list(attach).await

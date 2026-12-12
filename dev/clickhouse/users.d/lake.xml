@@ -1,0 +1,27 @@
+<clickhouse>
+  <!-- Dev users from XML (ADR-041 default, F7). Only the bootstrap admin lives
+       here: lake_ch_ddl, lake_ch_loader and the workspace readers are
+       SQL-managed (lake-clickhouse-reconcile and the agent create them). -->
+  <users>
+    <!-- No passwordless default user. -->
+    <default remove="remove"></default>
+
+    <!-- Bootstrap admin: sha256 hash only (dev/clickhouse/entrypoint.sh
+         derives it), reachable from loopback and private networks only (the
+         compose port is bound to 127.0.0.1; host processes arrive through
+         the compose network gateway). -->
+    <lake_admin>
+      <password_sha256_hex from_env="CLICKHOUSE_ADMIN_PASSWORD_SHA256"></password_sha256_hex>
+      <networks>
+        <ip>::1</ip>
+        <ip>127.0.0.1</ip>
+        <ip>10.0.0.0/8</ip>
+        <ip>172.16.0.0/12</ip>
+        <ip>192.168.0.0/16</ip>
+      </networks>
+      <profile>default</profile>
+      <quota>default</quota>
+      <access_management>1</access_management>
+    </lake_admin>
+  </users>
+</clickhouse>

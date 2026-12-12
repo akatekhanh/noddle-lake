@@ -4,7 +4,8 @@
 //!
 //! - `POST foreign-tables {tables}` (and the caller's data token): which of
 //!   a statement's tables are in foreign catalogs, with their ids, cached
-//!   columns and each catalog's connection (never a secret).
+//!   columns and each catalog's connection (never a secret), or the
+//!   database instance whose database it mirrors (`database_instance_id`).
 //! - `POST foreign-listings/claim {account_id}`: pending listings of
 //!   remote databases for this data plane to run.
 //! - `POST foreign-listings/report {account_id, workspace_id, catalog_id,
@@ -40,10 +41,14 @@ pub struct TablesRequest {
     pub tables: Vec<String>,
 }
 
+/// `connection_id` is the nil UUID for a database instance's catalog, so a
+/// gateway that predates `database_instance_id` still parses the reply.
 #[derive(Serialize)]
 pub struct ConnectionDto {
     pub catalog: String,
     pub connection_id: Uuid,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub database_instance_id: Option<Uuid>,
     pub connection_type: String,
     pub options: BTreeMap<String, String>,
     pub database: String,
@@ -76,7 +81,8 @@ async fn foreign_tables(
             .into_iter()
             .map(|c| ConnectionDto {
                 catalog: c.catalog,
-                connection_id: c.connection_id,
+                connection_id: c.connection_id.unwrap_or_default(),
+                database_instance_id: c.instance_id,
                 connection_type: c.connection_type,
                 options: c.options,
                 database: c.database,
@@ -102,12 +108,15 @@ pub struct ClaimRequest {
     pub account_id: Option<Uuid>,
 }
 
+/// `connection_id` as in ConnectionDto.
 #[derive(Serialize)]
 pub struct ListingDto {
     pub catalog_id: Uuid,
     pub account_id: Uuid,
     pub workspace_id: Uuid,
     pub connection_id: Uuid,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub database_instance_id: Option<Uuid>,
     pub connection_type: String,
     pub options: BTreeMap<String, String>,
     pub database: String,
@@ -138,7 +147,8 @@ async fn claim(
             catalog_id: w.catalog_id,
             account_id: w.account_id,
             workspace_id: w.workspace_id,
-            connection_id: w.connection_id,
+            connection_id: w.connection_id.unwrap_or_default(),
+            database_instance_id: w.instance_id,
             connection_type: w.connection_type,
             options: w.options,
             database: w.database,

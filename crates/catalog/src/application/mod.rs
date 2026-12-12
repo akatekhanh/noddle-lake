@@ -9,6 +9,7 @@ pub mod catalogs;
 pub mod credentials;
 pub mod foreign;
 pub mod foreign_listing;
+pub mod foreign_managed;
 pub mod iceberg;
 pub mod objects;
 pub mod permissions;

@@ -95,7 +95,8 @@ bootstrap_if_needed() {
   local key missing=""
   for key in LAKE_DATABASE_URL LAKE_OPENFGA_URL LAKE_S3_ENDPOINT LAKE_S3_ACCESS_KEY \
     LAKE_S3_SECRET_KEY LAKE_STS_SECRET_KEY LAKE_TOKEN_KEY LAKE_DATA_TOKEN_KEY \
-    LAKE_SERVING_SECRET_DIR LAKE_METASTORE_ADMINS; do
+    LAKE_SERVING_SECRET_DIR LAKE_METASTORE_ADMINS LAKE_PG_MIGRATOR_PASSWORD LAKE_PG_APP_PASSWORD \
+    LAKE_PG_SCHEDULER_PASSWORD LAKE_PG_PLATFORM_PASSWORD LAKE_PG_OPENFGA_PASSWORD; do
     [ -n "$(setting "$key")" ] || missing="$missing $key"
   done
   if [ -z "$missing" ]; then
@@ -265,14 +266,18 @@ byoc_account() {
 # (never dropped).
 byoc_database() {
   local psql=("${COMPOSE[@]}" exec -T postgres psql -U lake -d metastore -v ON_ERROR_STOP=1 -tA)
-  local found
+  local found owner
   found=$("${psql[@]}" -c "SELECT 1 FROM pg_database WHERE datname = '$BYOC_DATABASE'") ||
     die "byoc: cannot query the dev Postgres"
   if [ "$found" = 1 ]; then
     say "byoc: database $BYOC_DATABASE exists"
     return
   fi
-  "${psql[@]}" -c "CREATE DATABASE $BYOC_DATABASE OWNER lake" > /dev/null ||
+  # lake_owner once the roles exist (migration 0029), so lake_migrator can
+  # migrate it.
+  owner=$("${psql[@]}" -c "SELECT coalesce((SELECT rolname FROM pg_roles WHERE rolname = 'lake_owner'), 'lake')") ||
+    die "byoc: cannot query the dev Postgres"
+  "${psql[@]}" -c "CREATE DATABASE $BYOC_DATABASE OWNER $owner" > /dev/null ||
     die "byoc: CREATE DATABASE $BYOC_DATABASE failed"
   say "byoc: database $BYOC_DATABASE created"
 }

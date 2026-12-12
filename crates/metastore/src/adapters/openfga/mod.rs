@@ -100,14 +100,21 @@ impl OpenFga {
             .timeout(Duration::from_secs(8))
             .build()?;
         let base = base.trim_end_matches('/').to_string();
-        let mut conn = pool.acquire().await?;
-        sqlx::query("SELECT pg_advisory_lock(hashtext('noddle-lake:fga-bootstrap'))")
-            .execute(&mut *conn)
+        // Transaction-level: no session state survives on a pooled login
+        // (ADR-036). The bootstrap's HTTP calls run inside the transaction,
+        // so its timeouts are lifted locally above the role's.
+        let mut tx = pool.begin().await?;
+        sqlx::query(
+            "SELECT set_config('statement_timeout', '120s', true), \
+                    set_config('idle_in_transaction_session_timeout', '120s', true)",
+        )
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext('noddle-lake:fga-bootstrap'))")
+            .execute(&mut *tx)
             .await?;
         let result = stores::bootstrap(&http, &base).await;
-        sqlx::query("SELECT pg_advisory_unlock(hashtext('noddle-lake:fga-bootstrap'))")
-            .execute(&mut *conn)
-            .await?;
+        tx.commit().await?;
         let bootstrap = result?;
         Ok(OpenFga {
             http,

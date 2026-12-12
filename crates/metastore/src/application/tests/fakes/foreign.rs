@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use super::MemUow;
 use crate::ports::{ForeignSyncQueue, ForeignSyncWork};
-use lake_catalog::domain::foreign::SyncState;
+use lake_catalog::domain::foreign::{ForeignSource, SyncState};
 use lake_catalog::ports::{ForeignRepository, SyncRequest};
 use lake_kernel::application::AppResult;
 
@@ -49,6 +49,40 @@ impl ForeignRepository for MemUow {
     }
     async fn delete_schema(&mut self, schema: Uuid) -> AppResult<()> {
         self.work.schemas.retain(|s| s.id != schema);
+        Ok(())
+    }
+    async fn catalogs_using(&mut self, connection: Uuid) -> AppResult<Vec<String>> {
+        let mut names: Vec<String> = self
+            .work
+            .catalogs
+            .iter()
+            .filter(|c| {
+                c.foreign
+                    .as_ref()
+                    .and_then(ForeignSource::connection_id)
+                    .is_some_and(|id| id == connection)
+            })
+            .map(|c| c.name.clone())
+            .collect();
+        names.sort();
+        Ok(names)
+    }
+    async fn catalog_of_instance(&mut self, instance: Uuid) -> AppResult<Option<String>> {
+        Ok(self
+            .work
+            .catalogs
+            .iter()
+            .find(|c| {
+                c.foreign
+                    .as_ref()
+                    .and_then(ForeignSource::instance_id)
+                    .is_some_and(|id| id == instance)
+            })
+            .map(|c| c.name.clone()))
+    }
+    async fn delete_catalog(&mut self, catalog: Uuid) -> AppResult<()> {
+        self.work.catalogs.retain(|c| c.id != catalog);
+        self.work.bindings.retain(|(c, _)| *c != catalog);
         Ok(())
     }
 }

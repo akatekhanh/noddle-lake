@@ -166,7 +166,8 @@ fn tenancy_from_env(mode: DeploymentMode) -> Result<TenancyConfig> {
 
 #[derive(Clone, Debug)]
 pub struct Config {
-    pub database_url: String,
+    /// Service logins or the superuser fallback (ADR-036 default).
+    pub database: crate::adapters::postgres::DatabaseConfig,
     pub openfga_url: String,
     pub mode: DeploymentMode,
     /// Bucket of managed table locations.
@@ -339,7 +340,7 @@ impl Config {
             .parse()
             .context("LAKE_LIST_SCAN_BUDGET")?;
         let cfg = Config {
-            database_url: var("LAKE_DATABASE_URL")?,
+            database: crate::adapters::postgres::DatabaseConfig::from_env()?,
             openfga_url,
             mode,
             bucket,

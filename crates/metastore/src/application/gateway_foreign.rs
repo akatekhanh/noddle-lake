@@ -19,8 +19,9 @@ use chrono::Duration;
 use uuid::Uuid;
 
 use super::gateway::{GatewayService, TokenCaller};
+use crate::domain::InstanceState;
 use crate::ports::{ForeignSyncWork, UnitOfWork};
-use lake_catalog::application::foreign::connection_of;
+use lake_catalog::application::foreign::{ForeignReach, reach_of};
 use lake_catalog::application::foreign_listing::{ListingContext, apply_listing};
 use lake_catalog::application::resolve;
 use lake_catalog::domain::foreign::{
@@ -42,7 +43,11 @@ const MAX_ERROR_LEN: usize = 2000;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ForeignConnection {
     pub catalog: String,
-    pub connection_id: Uuid,
+    /// None for a database instance's catalog.
+    pub connection_id: Option<Uuid>,
+    /// A database instance's catalog (ADR-032 part 3): the data plane reads
+    /// the instance's database with a login it issues itself.
+    pub instance_id: Option<Uuid>,
     pub connection_type: String,
     pub options: BTreeMap<String, String>,
     pub database: String,
@@ -72,6 +77,24 @@ pub struct ForeignReport {
     pub workspace_id: Uuid,
     pub catalog_id: Uuid,
     pub result: Result<Vec<RemoteSchema>, String>,
+}
+
+/// A database instance's catalog is read only while its database takes
+/// connections.
+async fn ensure_available(
+    uow: &mut dyn UnitOfWork,
+    instance: Uuid,
+    catalog: &str,
+) -> AppResult<()> {
+    let state = uow.oltp().instance(instance).await?.map(|i| i.state);
+    match state {
+        Some(InstanceState::Available) => Ok(()),
+        Some(other) => Err(AppError::FailedPrecondition(format!(
+            "FAILED_PRECONDITION: catalog {catalog} mirrors a database instance that is {}; start it first",
+            other.as_str()
+        ))),
+        None => Err(AppError::not_found(Missing::Catalog, catalog)),
+    }
 }
 
 impl GatewayService {
@@ -146,19 +169,29 @@ impl GatewayService {
             }
             Err(e) => return Err(e),
         };
-        let found = connection_of(uow, &c).await?;
-        let (Some((conn, kind)), Some(source)) = (found, c.foreign.as_ref()) else {
+        let found = reach_of(uow, &c).await?;
+        let (Some(reach), Some(source)) = (found, c.foreign.as_ref()) else {
             seen.insert(catalog.to_string(), false);
             return Ok(false);
         };
-        let ObjectSpec::Connection { options, .. } = &conn.spec else {
-            return Err(AppError::internal("a connection without a connection spec"));
+        let (connection_id, instance_id, options) = match &reach {
+            ForeignReach::Connection { conn, .. } => {
+                let ObjectSpec::Connection { options, .. } = &conn.spec else {
+                    return Err(AppError::internal("a connection without a connection spec"));
+                };
+                (Some(conn.id), None, options.clone())
+            }
+            ForeignReach::DatabaseInstance { id } => {
+                ensure_available(uow, *id, catalog).await?;
+                (None, Some(*id), BTreeMap::new())
+            }
         };
         reads.connections.push(ForeignConnection {
             catalog: catalog.to_string(),
-            connection_id: conn.id,
-            connection_type: kind.to_string(),
-            options: options.clone(),
+            connection_id,
+            instance_id,
+            connection_type: reach.kind().to_string(),
+            options,
             database: source.database.clone(),
         });
         seen.insert(catalog.to_string(), true);

@@ -95,7 +95,10 @@ impl From<Catalog> for CatalogInfo {
         } else {
             "MANAGED_CATALOG"
         };
-        let connection_name = c.foreign.as_ref().map(|f| f.connection_name.clone());
+        let connection_name = c
+            .foreign
+            .as_ref()
+            .and_then(|f| f.connection_name().map(String::from));
         let options = c.foreign.as_ref().map(|f| {
             BTreeMap::from([(
                 lake_catalog::domain::foreign::DATABASE_OPTION.to_string(),

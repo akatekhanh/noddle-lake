@@ -18,6 +18,8 @@ use crate::ports::warehouse::ControlError;
 struct ConnectionDto {
     catalog: String,
     connection_id: Uuid,
+    #[serde(default)]
+    database_instance_id: Option<Uuid>,
     connection_type: String,
     #[serde(default)]
     options: BTreeMap<String, String>,
@@ -29,6 +31,7 @@ impl From<ConnectionDto> for ForeignConnection {
         ForeignConnection {
             catalog: c.catalog,
             connection_id: c.connection_id,
+            instance_id: c.database_instance_id,
             connection_type: c.connection_type,
             options: c.options,
             database: c.database,
@@ -57,6 +60,8 @@ struct ListingDto {
     account_id: Uuid,
     workspace_id: Uuid,
     connection_id: Uuid,
+    #[serde(default)]
+    database_instance_id: Option<Uuid>,
     connection_type: String,
     #[serde(default)]
     options: BTreeMap<String, String>,
@@ -131,6 +136,7 @@ impl ListingChannel for ControlChannel {
                     // The listing attaches under its own alias.
                     catalog: String::new(),
                     connection_id: l.connection_id,
+                    instance_id: l.database_instance_id,
                     connection_type: l.connection_type,
                     options: l.options,
                     database: l.database,

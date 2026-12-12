@@ -110,7 +110,7 @@ securables:
     parent: metastore
     notes:
       - The catalog is the one governance layer (ADR-004). Kinds - managed (lake tables), system (read-only), foreign (federation - a read-only mirror of a database behind a connection, created with CREATE FOREIGN CATALOG on the connection; planned). Engines and data outside the lake are reached only through connections and credentials it governs.
-      - Serving marts and OLTP database instances are not catalog objects; they surface in the catalog as foreign catalogs over their connections (planned, AC-FED-01).
+      - Each database instance's database is registered as foreign catalog oltp_<instance>, owned by system, ISOLATED and bound read-only to its workspace; the instance owner gets USE CATALOG, USE SCHEMA, SELECT and MANAGE; owner, isolation and bindings follow the instance, and it is dropped with it. Serving marts are not foreign catalogs - a mart is a copy governed by its source table's SELECT and policies.
   - type: schema
     parent: catalog
   - type: table
@@ -1047,7 +1047,7 @@ acceptance_criteria:
     ref: streaming
     status: planned
   - id: AC-FED-01
-    text: A foreign catalog created on a POSTGRESQL or MYSQL connection (CREATE FOREIGN CATALOG on it) lists the remote schemas and tables and answers SELECT through the warehouse with the caller's catalog grants, read-only; the workspace's serving marts and OLTP databases appear the same way as foreign catalogs; the connection's secret never leaves the data plane.
+    text: A foreign catalog created on a POSTGRESQL or MYSQL connection (CREATE FOREIGN CATALOG on it) lists the remote schemas and tables and answers SELECT through the warehouse with the caller's catalog grants, read-only; each OLTP database instance appears the same way as foreign catalog oltp_<instance> (marts stay governed by their source table); the connection's secret never leaves the data plane.
     ref: securables
     status: planned
   - id: AC-BILL-01

@@ -11,6 +11,10 @@
 //! idempotent and retried like any job; if it still fails, nothing is left
 //! that blocks deleteDatabaseInstance, whose drop removes the database's
 //! slots and the database itself.
+//!
+//! Each instance's database also appears in the catalog as a read-only
+//! foreign catalog (ADR-032 part 3, catalog `foreign_managed`), registered
+//! with the instance and dropped with it in the same unit of work.
 
 mod acl;
 pub mod claims;
@@ -27,6 +31,10 @@ use super::Core;
 use super::jobs::{DEFAULT_MAX_ATTEMPTS, enqueue_as};
 use crate::domain::{CleanupTarget, DatabaseInstance, InstanceState, JobKind, OltpCleanup};
 use crate::ports::UnitOfWork;
+use lake_catalog::application::foreign_listing::ListingContext;
+use lake_catalog::application::foreign_managed::{
+    InstanceCatalog, drop_instance_catalog, register_instance_catalog,
+};
 use lake_catalog::domain::Table;
 use lake_kernel::application::PageRequest;
 use lake_kernel::application::paging::PageCursor;
@@ -115,6 +123,29 @@ async fn queue_cleanup(
     Ok(job)
 }
 
+/// Register the instance's catalog; returns the tuples to write.
+async fn register_catalog(
+    core: &Core,
+    uow: &mut dyn UnitOfWork,
+    i: &DatabaseInstance,
+) -> AppResult<Vec<TupleOp>> {
+    let request = InstanceCatalog {
+        instance_id: i.id,
+        instance_name: i.name.clone(),
+        workspace_id: i.workspace_id,
+        database: i.database(),
+        owner: i.owner.clone(),
+    };
+    let ctx = ListingContext {
+        now: core.now(),
+        ids: core.deps.ids.as_ref(),
+    };
+    Ok(register_instance_catalog(uow, &request, &ctx)
+        .await?
+        .map(|(_, ops)| ops)
+        .unwrap_or_default())
+}
+
 fn provision_payload(i: &DatabaseInstance, drop: bool) -> Value {
     json!({
         "instance_id": i.id.to_string(),
@@ -195,16 +226,16 @@ impl OltpService {
         uow.oltp().insert_instance(&instance).await?;
         let on = object(AuthzKind::DatabaseInstance, instance.id);
         let ws = object(AuthzKind::Workspace, instance.workspace_id);
-        uow.outbox()
-            .enqueue(&[
-                TupleOp::Write(RelationTuple::owner(
-                    &p.name,
-                    AuthzKind::DatabaseInstance,
-                    instance.id,
-                )),
-                TupleOp::Write(RelationTuple::new(ws, "workspace", on)),
-            ])
-            .await?;
+        let mut ops = vec![
+            TupleOp::Write(RelationTuple::owner(
+                &p.name,
+                AuthzKind::DatabaseInstance,
+                instance.id,
+            )),
+            TupleOp::Write(RelationTuple::new(ws, "workspace", on)),
+        ];
+        ops.extend(register_catalog(&self.core, uow.as_mut(), &instance).await?);
+        uow.outbox().enqueue(&ops).await?;
         self.core.commit(uow, p.tenant).await?;
         Ok(instance)
     }
@@ -220,6 +251,37 @@ impl OltpService {
         )
         .await?;
         Ok(instance)
+    }
+
+    /// Idempotent startup step: every instance of `tenant`'s workspace that
+    /// predates its catalog (ADR-032 part 3) gets one. Returns how many.
+    pub async fn ensure_catalogs(&self, tenant: lake_kernel::domain::Tenant) -> AppResult<usize> {
+        let mut uow = self.core.begin(tenant).await?;
+        let mut after: Option<String> = None;
+        let mut ops = Vec::new();
+        let mut added = 0;
+        loop {
+            let batch = uow
+                .oltp()
+                .list_instances(after.as_deref(), MAX_OLTP_ITEMS)
+                .await?;
+            let done = batch.len() < MAX_OLTP_ITEMS;
+            after = batch.last().map(|i| i.name.clone());
+            for i in &batch {
+                let new = register_catalog(&self.core, uow.as_mut(), i).await?;
+                added += usize::from(!new.is_empty());
+                ops.extend(new);
+            }
+            if done {
+                break;
+            }
+        }
+        if added == 0 {
+            return Ok(0);
+        }
+        uow.outbox().enqueue(&ops).await?;
+        self.core.commit(uow, tenant).await?;
+        Ok(added)
     }
 
     /// Drop the record and queue the drop of its database. An instance that
@@ -245,6 +307,7 @@ impl OltpService {
         };
         queue_cleanup(&self.core, uow.as_mut(), p, target, payload).await?;
         let mut ops = acl::revoke_all(uow.as_mut(), instance.id).await?;
+        ops.extend(drop_instance_catalog(uow.as_mut(), instance.id).await?);
         uow.oltp().delete_instance(instance.id).await?;
         let on = object(AuthzKind::DatabaseInstance, instance.id);
         let ws = object(AuthzKind::Workspace, instance.workspace_id);
