@@ -3,7 +3,7 @@ title: Quickstart (local stack)
 description: Start the metastore, a data-plane agent, the query gateway and the web console with one command, create an Iceberg table, run a job and query a served mart.
 ---
 
-This walkthrough runs every built component on your machine: the metastore (with the scheduler and agent stream), one data-plane agent with DuckDB workers, the query gateway and the web console, on top of the development stack (Postgres, OpenFGA, RustFS, ClickHouse, operational Postgres) in Docker. Everything binds to `127.0.0.1`.
+This walkthrough runs every built component on your machine: the metastore (with the scheduler and agent stream), one data-plane agent with DuckDB workers, the query gateway and the web console, on top of the development stack (Postgres, OpenFGA, RustFS, ClickHouse, operational Postgres, Redpanda) in Docker. Everything binds to `127.0.0.1`.
 
 One command starts it all. Then you create a catalog, a schema and an Iceberg table with `curl`, read it from your own DuckDB, write to it through a job, copy it into ClickHouse as a mart, and query the mart through the gateway.
 
@@ -20,7 +20,7 @@ The stack uses static development tokens (`Bearer dev:<name>`), which the metast
 - The DuckDB 2.0 command-line client, for the step that attaches the catalog from outside.
 - A clone of the repository; run every command from its root.
 
-The stack takes host ports 5442 (Postgres), 8090 and 8091 (OpenFGA), 9100 and 9101 (RustFS), 8123 (ClickHouse) and 5443 (operational Postgres) in Docker, and 8480 (metastore), 8490 (agent stream), 8485 (query gateway) and 3470 (web console) for the services. In hybrid mode the agent also takes 8492 (its loopback catalog proxy).
+The stack takes host ports 5442 (Postgres), 8090 and 8091 (OpenFGA), 9100 and 9101 (RustFS), 8123 (ClickHouse) and 5443 (operational Postgres) in Docker, plus Redpanda on 19092 (Kafka API), 19093 (Kafka API with SASL), 18081 (schema registry) and 19644 (admin API), and 8480 (metastore), 8490 (agent stream), 8485 (query gateway) and 3470 (web console) for the services. In hybrid mode the agent also takes 8492 (its loopback catalog proxy).
 
 ## Start the stack
 
@@ -56,7 +56,10 @@ Logs go to `.local/logs/<component>.log` and pid files to `.local/run/`. Running
 | Option | Effect |
 | --- | --- |
 | `--saas` / `--hybrid` | Deployment mode (default: `LAKE_DEPLOYMENT_MODE` in `.env`, else `saas`). In hybrid mode the metastore gets no storage setting and signs grants; the agent holds the storage identities. See [Deployment modes](/guides/admin/deployment-modes/). |
+| `--byoc` | Also start a dedicated BYOC deployment of the platform account `byoc-dev` (`LAKE_BYOC_ACCOUNT_NAME`): its own metastore on 8580, agent stream 8590, an `agent-byoc` and a gateway on 8585. The main stack acts as its platform plane. |
 | `--no-web` | Do not start the web console. |
+| `--no-web-hosts` | Serve every console on `localhost:3470` under its path root (`/platform`, `/account`, `/w/<workspace>`) instead of one host per console. |
+| `--no-seed` | Skip `dev/seed-personas.sh`, so the sign-in page's dev users are not created. |
 | `--no-build` | Skip `cargo build` and use the binaries already in `target/b`. |
 | `--restart` | Stop the managed processes first, so they pick up newly built code. |
 
@@ -80,13 +83,45 @@ PASS  gateway query on smoke_mart_20261211182721 returns [[3,25.75]]
 
 ## Open the web console
 
-Open `http://localhost:3470` and sign in with a principal name, for example `admin`. The console calls the metastore through its own `/api` proxy and the query gateway directly at `http://localhost:8485`.
+Each console has its own host. Browsers resolve `*.localhost` to loopback, so nothing needs configuring; the port stays in the URL:
 
-Both ports listen on loopback only. To use the console from another machine, forward both through SSH:
+| Console | Host |
+| --- | --- |
+| Platform | `http://platform.localhost:3470` |
+| Account | `http://<account>.admin.localhost:3470` |
+| Workspace | `http://<deployment_name>.localhost:3470` |
+
+Open `http://localhost:3470/sign-in`, pick a persona (or type a principal name, for example `admin`) and you are sent to that persona's host. Moving between hosts of one account, for example from the account console to a workspace, hands the session over with a one-time code; sessions are host-only cookies. A workspace's `deployment_name` is returned by the workspace API. With `dev/up.sh --no-web-hosts` everything stays on `localhost:3470` under `/platform`, `/account` and `/w/<workspace>`. See [Accounts and workspaces](/guides/admin/accounts-and-workspaces/#console-hosts).
+
+The console calls the metastore through its own `/api` proxy and the query gateway directly at `http://localhost:8485`.
+
+### Dev personas
+
+`dev/up.sh` runs `dev/seed-personas.sh`, which creates the users, groups, grants, a `demo` catalog with `sales.orders`, the `analytics` workspace with a SQL warehouse `analytics-wh`, and a second tenant `acme` through the public API. The list is `web/src/lib/session/dev-personas.json`; the sign-in page shows it. Re-run `dev/seed-personas.sh --check` to call each persona's representative endpoints and print PASS or FAIL.
+
+| Persona | Console | Role |
+| --- | --- | --- |
+| `platform` | Platform | Creates, suspends and reactivates accounts; sees no account data. |
+| `admin` | Account | Account and metastore admin; first name in `LAKE_METASTORE_ADMINS`. |
+| `ops-admin` | Account | Account admin, not a metastore admin. |
+| `outsider` | Account | Account user with no workspace assignment; refused in `analytics`. |
+| `acme-admin` | Account | First admin of the second tenant `acme`. |
+| `ws-admin` | Workspace | Workspace admin of `analytics`; no data access. |
+| `data-engineer` | Workspace | Creates tables, workflows and computes; reads and writes `demo`. |
+| `analyst` | Workspace | Runs SQL on `analytics-wh` and reads `demo.sales`. |
+| `viewer` | Workspace | Browses `demo` metadata; every table read is refused. |
+| `ai-dev` | Workspace | Registers models and functions in `demo.ml`; creates serving endpoints. |
+| `sp-etl` | Workspace | Service principal for ETL jobs; OAuth client credentials only, its secret is in `.local/dev-personas/` (mode 600). |
+
+### Use it from another machine
+
+The services listen on loopback only. Forward the console, the query gateway, the AI gateway and (if you read the docs there) the docs site, and keep using `localhost` names, not `127.0.0.1` - the per-console hosts and the gateways' CORS allowlist depend on them:
 
 ```sh
-ssh -L 3470:127.0.0.1:3470 -L 8485:127.0.0.1:8485 <dev-host>
+ssh -L 3470:127.0.0.1:3470 -L 8485:127.0.0.1:8485 -L 8487:127.0.0.1:8487 -L 4321:127.0.0.1:4321 <dev-host>
 ```
+
+Then open `http://localhost:3470/sign-in` on your own machine; `platform.localhost:3470` and the other hosts resolve to the tunnel.
 
 ## Stop the stack
 

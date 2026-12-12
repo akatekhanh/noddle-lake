@@ -698,7 +698,7 @@ docs_site:
     - section: Guides
       groups:
         - title: Data engineering
-          pages: [Ingest data, Transform with SQL, Jobs and schedules, Workflows, Data quality]
+          pages: [Ingest data, Stream ingest, Transform with SQL, Jobs and schedules, Workflows, Data quality]
         - title: Compute
           pages: [Computes and engines]
         - title: Data warehousing
@@ -708,7 +708,7 @@ docs_site:
         - title: AI
           pages: [Serving endpoints, AI gateway, Vector search, Feature tables, Playground]
         - title: Data governance with the catalog
-          pages: [Catalog model, Privileges and ownership, Workspaces and bindings, "Volumes, functions and models", Storage credentials, Lineage]
+          pages: [Catalog model, Table formats, Privileges and ownership, Workspaces and bindings, "Volumes, functions and models", Storage credentials, Lineage]
         - title: Administration
           pages: [Accounts and workspaces, "Users, groups and service principals", Workspace permissions, Deployment modes, System tables]
         - title: Security and compliance
@@ -718,7 +718,7 @@ docs_site:
     - section: Reference
       pages: [REST API, Privileges, Error codes, Deployment modes, Glossary]
     - section: Release notes
-      pages: [Phase 1, Phase 2, Phase 3, Web console, Phase 4, Phase 5]
+      pages: [Phase 1, Phase 2, Phase 3, Web console, Phase 4, Phase 5, "2026-12-12"]
   generated:
     - page: Reference/REST API
       from: contracts/openapi.yaml

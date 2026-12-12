@@ -17,6 +17,8 @@ Multi-account tenancy is being built in phase 5. Until it ships, the metastore s
 | Account | One metastore per region (one region for now), its workspaces, users, service principals and groups, data planes, audit log and usage. |
 | Workspace | A team's or an environment's place to work, attached to the account's metastore. Catalogs live in the metastore and are shared across the account's workspaces unless a catalog is [isolated](/guides/governance/workspaces-and-bindings/). |
 
+Each level has its own console and host: the platform console, the account console and one workspace console per workspace (see [Console hosts](#console-hosts)).
+
 Users, service principals and groups are account-level; a workspace sees only the principals assigned to it. The same person in two accounts is two principals with separate grants.
 
 ## Deployment modes
@@ -54,7 +56,7 @@ A `createWorkspace` call past either quota is refused with `429 RESOURCE_EXHAUST
 | Metastore admin | metastore | Manages grants and ownership of any securable; creates catalogs. No data access by default. |
 | `WORKSPACE_ADMIN` | workspace | Manages the workspace's members and every job in it. No data access. |
 
-None of these roles reads data by itself; data access always comes from grants. Account admins come from the account's own role assignments, starting with the first admin named at provisioning. The specification is in the [Privileges reference](/reference/generated/privileges/#administrative-scopes).
+None of these roles reads data by itself; data access always comes from grants. Account admins come from the account's own role assignments, starting with the first admin named at provisioning; an account admin can give or remove the `account_admin` role of a user, service principal or group with a SCIM `PATCH` on `roles`, and the change applies at once. Removing the last account admin is refused with `FAILED_PRECONDITION`. The specification is in the [Privileges reference](/reference/generated/privileges/#administrative-scopes).
 
 ## Data planes in hybrid accounts
 
@@ -88,6 +90,24 @@ curl -s "$LAKE/1.0/lake/workspaces/$WS/members" -H 'Authorization: Bearer dev:ad
 A workspace name is unique in the account and is also the workspace part of development tokens. In a hybrid account, `createWorkspace` also takes the `data_plane_id` of one of the account's data planes. A workspace's creator becomes its `WORKSPACE_ADMIN`; add or remove `MEMBER` and `WORKSPACE_ADMIN` with `updateWorkspaceMembers`. A member who is not `WORKSPACE_ADMIN` cannot change membership.
 
 `listWorkspaces` returns only workspaces the caller is a member of. Workspaces cannot be renamed or deleted through the API yet.
+
+## Console hosts
+
+Each console lives on its own host, as in Databricks' accounts and per-workspace deployment hosts:
+
+| Console | Host |
+| --- | --- |
+| Platform | `platform.<domain>` |
+| Account | `<account name>.admin.<domain>` |
+| Workspace | `<deployment_name>.<domain>` |
+
+`<domain>` is `LAKE_WEB_DOMAIN`; on the local stack it is `localhost`, so the hosts are `platform.localhost:3470` and so on.
+
+A workspace's **`deployment_name`** is a DNS label (lowercase letters, digits and hyphens, 3 to 40 characters), unique across the platform, set at creation and never changed. Pass it to `createWorkspace`, or leave it out and the name is derived from the workspace name plus a random six-character suffix. The labels `platform`, `admin`, `www`, `api`, `auth`, `static` and `docs` are reserved; a reserved name is `INVALID_PARAMETER_VALUE` and a taken one `ALREADY_EXISTS`. The workspace API returns it with each workspace.
+
+The platform console lists every SaaS and hybrid account with its console URL, ready to hand to the account's admins. A BYOC account's console is on its own deployment's domain, which the platform does not know.
+
+The host decides the zone and the tenant. A session is a host-only cookie: a platform session never exists on an account or workspace host, and a host never accepts another account's session. A mismatch goes to that host's sign-in, never to a read of another tenant's data. With `LAKE_WEB_DOMAIN` unset, the path roots `/platform`, `/account` and `/w/<workspace>` work on the bare domain (tests, single-host deployments).
 
 ## Isolation
 

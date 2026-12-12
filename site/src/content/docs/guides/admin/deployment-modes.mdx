@@ -25,6 +25,16 @@ Pick the mode for the whole platform below to see where the main components run:
 	}}
 />
 
+## Local (dev)
+
+For development, every plane runs as local processes against a Docker Compose stack, started with `dev/up.sh` ([Quickstart](/get-started/quickstart-local-stack/)). `--saas` (default) and `--hybrid` choose the main metastore's mode, and `--byoc` adds a dedicated BYOC deployment next to it, with the main stack as its platform plane. The consoles use per-console hosts under `localhost` (`platform.localhost:3470`, and so on). This is a development setup, not a deployment.
+
+The architecture diagram shows the planes and components, and the request-paths diagram shows how a dashboard query, a job and a sign-in travel:
+
+![Architecture: planes, components and where each runs](/diagrams/architecture.svg)
+
+![Request paths: how requests move between browser, control plane and data plane](/diagrams/request-paths.svg)
+
 ## Accounts in every mode
 
 The mode is a property of each customer account, set when the account is created (ADR-024). The account model is the same in every mode - an account with its admins, identities, metastore and workspaces; only the placement differs. SaaS and hybrid accounts share our multi-tenant control plane - metastore included - isolated per account; a BYOC account gets a dedicated control plane in its own cloud account, which serves only that account. See [Accounts and workspaces](/guides/admin/accounts-and-workspaces/#deployment-modes).

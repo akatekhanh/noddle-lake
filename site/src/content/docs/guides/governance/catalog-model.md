@@ -15,6 +15,24 @@ An account has one metastore (a phase-1 scope cut). Under it:
 
 The full list of securable types and their parents is in the [Privileges reference](/reference/generated/privileges/#securable-hierarchy). Phase 1 and 2 serve catalogs, schemas and tables; the other types are specified but not served yet.
 
+## The catalog is the one governance layer
+
+Catalogs, schemas, tables, volumes, functions, models, connections and credentials are all governed here (ADR-004). Engines and data outside the lake are reached only through [connections and credentials](/guides/governance/storage-credentials/) that the catalog governs, so grants, ownership and audit apply to them too.
+
+Catalogs come in three kinds:
+
+| Kind | What it holds |
+| --- | --- |
+| Managed | Lake tables in the metastore's managed storage. Everything above. |
+| System | The read-only `system` catalog of operational tables; see [System tables](/guides/admin/system-tables/). |
+| Foreign | A read-only mirror of a database behind a connection, created with `CREATE FOREIGN CATALOG` on the connection. |
+
+:::note[Federation is in progress]
+Foreign catalogs on `POSTGRESQL` and `MYSQL` connections (ADR-032, AC-FED-01) are being built. The design reads them through DuckDB's Postgres and MySQL scanners attached read-only, with the connection's secret staying in the data plane and catalog grants (including row filters and column masks) applying as for managed tables. A workspace's serving marts and OLTP databases will surface the same way, as system-owned foreign catalogs. Until it ships, marts live in their own **Marts** area of the console and are not catalog objects.
+:::
+
+A **connection** names an external system - `POSTGRESQL`, `MYSQL`, `HTTP`, `OPENAI_COMPATIBLE` or `KAFKA` - with non-secret options; its secrets are stored in the data plane with `putConnectionSecrets`. Using a connection needs `USE CONNECTION`. See [Stream ingest](/guides/data-engineering/stream-ingest/) for a `KAFKA` example and [Table formats](/guides/governance/table-formats/) for what each engine may do with each format.
+
 ## Managed tables are Iceberg
 
 Every managed table is an Iceberg table (ADR-013), created and committed through the Iceberg REST catalog and stored under the metastore's managed location in object storage. Delta is meant to be read-only, for external and registered tables, and is not served yet. External tables and external locations come after phase 2.

@@ -31,6 +31,8 @@ Warehouses are created and sized in [Compute](/get-started/tour-of-the-web-conso
 - **Run**, or `Cmd+Enter` / `Ctrl+Enter`, runs the statement under the cursor (statements are split on `;`), or the whole editor when it holds one.
 - Select part of the text and **Run selection** (or the same shortcut) runs only that part.
 - While a statement runs, **Cancel** stops it (`cancelStatement`).
+- The editor is CodeMirror 6 (ADR-033), with SQL syntax highlighting, bracket matching and reliable undo and redo (`Cmd+Z` / `Cmd+Shift+Z`).
+- `Cmd+F` / `Ctrl+F` opens search and replace inside the editor; folding arrows in the gutter collapse a block, and `Alt`-drag or `Cmd+D` adds cursors.
 - Names complete as you type - catalogs, schemas, tables and their columns, keywords and functions. `Ctrl+Space` opens the list; `Enter` or `Tab` accepts.
 - Query tabs above the editor keep several statements apart. Their text and context are remembered in your browser; results and statement ids are not.
 
