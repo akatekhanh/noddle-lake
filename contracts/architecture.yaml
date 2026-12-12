@@ -168,6 +168,32 @@ principles:
     status: proposed
     enforced_by: none
 
+  - id: P-DATA-01
+    rule: >-
+      No runtime connection to any data store authenticates as a superuser, a
+      BYPASSRLS role, or an engine admin able to manage other tenants' users;
+      runtime roles are login roles of their own, never reached by SET ROLE
+      from a privileged session.
+    status: proposed
+    enforced_by: none
+  - id: P-PLANE-02
+    rule: >-
+      Platform-plane records (account registry, usage ledger, billing, staff,
+      fleet) live outside every tenant store; a tenant request path holds no
+      privilege on them and reads its own account only through the account
+      projection under row-level security.
+    status: proposed
+    enforced_by: none
+  - id: P-TENANT-02
+    rule: >-
+      Every tenant resource outside the metastore (storage prefix, OLTP
+      database, serving database and user, secret namespace, authorization
+      store) is named or prefixed so it can be found from its account id, and
+      the account purge and export plans cover every tenant table (generated
+      from the foreign-key graph).
+    status: proposed
+    enforced_by: none
+
 ownership:
   # Exactly one owner per file. USER = the human maintainer; agents report
   # problems with these files instead of editing them.
@@ -732,6 +758,48 @@ docs_site:
       from: contracts/architecture.yaml#planes
   diagrams_from: assets/diagrams
 
+persistence:
+  # Where state lives, who may touch it, and how it is isolated (DBA review 2026-12-12).
+  data_stores:
+    - id: platform_db
+      plane: platform
+      engine: Postgres (CloudNativePG)
+      holds: [account registry, account closures, usage ledger, price books, invoices, platform audit, support access, notices, releases, feature flags, fleet snapshots, staff identities and MFA seeds]
+      placement: { saas: ours, hybrid: ours, byoc: ours }
+      isolation: global; never deployed in a customer account; tenant request paths hold no grant on it (P-PLANE-02)
+    - id: metastore_db
+      plane: control
+      engine: Postgres (CloudNativePG)
+      holds: [M1, job queue, outbox, audit events, account projection, usage outbox]
+      placement: { saas: ours, hybrid: ours, byoc: customer }
+      isolation: { saas: shared cell, forced RLS on account_id/workspace_id, dedicated cell optional, hybrid: as saas, byoc: dedicated cluster, same schema }
+    - id: openfga_db
+      plane: control
+      engine: Postgres (CloudNativePG)
+      holds: [OpenFGA tuples, models, changelog]
+      placement: { saas: ours, hybrid: ours, byoc: customer }
+      isolation: own database and owner role; one store per account (unique); rebuildable from metastore_db (P-SOT-02)
+    - id: oltp_clusters
+      plane: data
+      isolation: database per instance with PUBLIC revoked and an owner role per database; dedicated cluster from CU_4 (ADR-037)
+    - id: serving_clickhouse
+      plane: data
+      isolation: database and read-only user per workspace, settings-profile constraints and a quota per reader (ADR-041)
+    - id: object_storage
+      plane: data
+      isolation: prefix accounts/<account_id>/ with an STS parent policy scoped to it (ADR-038)
+    - id: secret_store
+      plane: data
+      isolation: envelope encryption, one data key per account wrapped by the plane key (ADR-039)
+  roles:
+    runtime: [lake_app, lake_scheduler, lake_exporter, lake_purger, lake_platform, lake_platform_relay, openfga_owner]
+    privileged: [lake_owner (NOLOGIN, owns objects, BYPASSRLS), lake_migrator (LOGIN, member of lake_owner)]
+    rules:
+      - No runtime service logs in as a superuser or a BYPASSRLS role, or reaches one by SET ROLE (P-DATA-01).
+      - Migrations run as lake_migrator in a separate step before rollout; a process whose schema is behind refuses to start.
+      - Every role has statement_timeout, lock_timeout and idle_in_transaction_session_timeout set on the role.
+  environments: dev, test and e2e never share a database, OpenFGA datastore, OLTP database, ClickHouse database or bucket prefix; production environments never share a cluster.
+
 runtime:
   diagram: |
     [ SaaS | hybrid | BYOC ]  deployment mode = where each plane runs (components[].placement)
@@ -931,6 +999,25 @@ risks:
       tuple naming the request's workspace, or a relation checked once), so
       the cost no longer grows with attached workspaces. Needs a model change
       and its tests (authz/model.fga.yaml), decided as an ADR first.
+
+  - id: R-17
+    detail: Runtime services connect to the metastore cluster as its superuser; RLS rests on a reversible SET ROLE, and OpenFGA shares the superuser login (DBA review 2026-12-12, F1).
+    fix: Open. ADR-036 - login roles per service, lake_migrator for migrations, openfga_owner for OpenFGA, P-DATA-01 guard.
+  - id: R-18
+    detail: Platform records share the tenant metastore database; the request role reads and writes every account's record, and phase 11 adds the usage ledger and platform audit there without RLS (F2).
+    fix: Open. ADR-035 - platform database; until then a platform schema without lake_app grants and RLS on the accounts projection.
+  - id: R-19
+    detail: OLTP databases keep PUBLIC CONNECT until their first login is issued, so any tenant login can connect to other tenants' databases; the provider administers them as superuser (F3).
+    fix: Open. Revoke at provision, owner role per database, non-superuser admin (ADR-037), reconciler for existing databases.
+  - id: R-20
+    detail: Managed storage has one root and one STS parent for every account; only per-table session policies separate tenants, and nothing can be exported or deleted per account by prefix (F4).
+    fix: Open. ADR-038 - accounts/<id>/ layout and per-account parent policy; old catalogs keep their roots.
+  - id: R-21
+    detail: Deleting an account or catalog removes rows but leaves storage, OLTP databases, serving databases, OpenFGA tuples and changelog; OpenFGA store deletion is soft (F5, F6, G15).
+    fix: Open. Account purge (ADR-039), unique fga_store, orphan reconciler, OpenFGA physical cleanup pinned to its version.
+  - id: R-22
+    detail: Serving readers have no memory, thread, concurrency or quota limits and can raise them themselves (readonly=2); one workspace can starve the shared serving cluster (F7).
+    fix: Open. ADR-041 - profile MAX constraints, per-reader quota, host restriction, admin split.
 
 decisions:
   - id: ADR-001
@@ -1457,6 +1544,78 @@ decisions:
       - Split into separate repositories later with git filter-repo per directory, keeping history, when a trigger holds - the data plane ships to customers on its own version (hybrid or BYOC GA, agent.proto frozen as v1 with compatibility tests), the platform must become private, or separate teams own the planes.
       - code_structure and ownership paths in this file move with the directories.
     affects: [control-plane, data-plane]
+  - id: ADR-035
+    title: Platform records in their own database
+    status: open
+    question: Where the platform plane's records live relative to tenant metastore data.
+    options:
+      - Separate platform database (global), metastore keeps a pulled account projection; usage crosses through an outbox relay (recommended).
+      - Schema platform inside the metastore database with separate roles.
+      - Keep public tables with application-level checks (today).
+    recommendation: >-
+      Separate database. The control plane pulls account records the way a byoc deployment already does, so
+      all modes share one mechanism; usage goes through usage_outbox to a relay. Platform data never reaches byoc.
+    resolution_criteria: User accepts a second database for the platform plane and the account projection.
+    default_if_unresolved: Schema platform in the metastore database, owned by lake_owner, no lake_app grants; accounts under RLS for lake_app with a SECURITY DEFINER resolver.
+    affects: [crates/metastore/src/adapters/postgres/platform_db.rs]
+  - id: ADR-036
+    title: Database roles, connection model and tenant cells
+    status: open
+    options:
+      - Login role per service, migrations as a separate step, PgBouncer transaction pooling, shared cells with forced RLS, dedicated cell or byoc cluster for isolation tiers (recommended).
+      - Keep the superuser login with SET ROLE.
+      - Database per account.
+    recommendation: First option; per-role timeouts; RLS kept in byoc as defense in depth.
+    resolution_criteria: User accepts separate DB credentials per service and a migrate step before rollout.
+    default_if_unresolved: Login roles per service and per-role timeouts in dev and e2e; in-process migrations stay in dev behind LAKE_DEV_AUTO_MIGRATE with their own URL.
+    affects: [crates/metastore/src/adapters/postgres/roles.rs]
+  - id: ADR-037
+    title: OLTP tenancy - shared cluster versus cluster per instance
+    status: open
+    options:
+      - Database per instance on a shared CNPG cluster for CU_1/CU_2, a cluster per instance from CU_4 (recommended).
+      - Cluster per instance always.
+      - Database per instance always.
+    recommendation: First option, with PUBLIC revoked at provision, owner and group roles per database, non-superuser admin.
+    resolution_criteria: User accepts capacity tiers as the isolation boundary.
+    default_if_unresolved: Database per instance on one cluster per data plane, hardened as in the recommendation.
+    affects: [crates/oltp/src/adapters/cnpg]
+  - id: ADR-038
+    title: Managed storage layout and STS parent per account
+    status: open
+    options:
+      - Shared regional bucket, prefix accounts/<id>/, parent policy per account (recommended).
+      - Bucket per account.
+      - Today's single prefix.
+    recommendation: First option; new catalogs only (expand/contract); byoc and hybrid keep the same layout in the customer bucket.
+    resolution_criteria: User accepts the layout change for new catalogs.
+    default_if_unresolved: New catalogs under accounts/<id>/catalogs/; one STS parent kept until per-account IAM is automated.
+    affects: [crates/agent/src/adapters/storage/account_roles.rs]
+  - id: ADR-039
+    title: Account purge and crypto-shredding
+    status: open
+    options:
+      - Hard purge job (data plane, authorization store, records in a generated FK order under RLS), per-account data key in the secret store, tombstone and usage kept in the platform (recommended).
+      - Soft delete only (status deleted, data kept).
+    recommendation: First option; resumable, verified by a report; external locations never touched.
+    resolution_criteria: User accepts hard deletion after the 30-day export window.
+    default_if_unresolved: The purge stub (status only) plus the dev-only purge for fixture accounts.
+    affects: [crates/metastore/src/application/platform/purge.rs]
+  - id: ADR-040
+    title: Backup, PITR and per-tenant restore
+    status: open
+    recommendation: CNPG barman-cloud with a 14-day PITR window in another account; per-tenant restore through side-restore and account export; OpenFGA rebuilt from the metastore; ClickHouse not backed up.
+    resolution_criteria: User sets RPO/RTO per offering; depends on ADR-017.
+    default_if_unresolved: Dev only - pg_dump to .local/backups before destructive operations.
+    affects: [deploy/helm/cnpg]
+  - id: ADR-041
+    title: Serving resource isolation in ClickHouse
+    status: open
+    recommendation: Reader profile MAX constraints, a quota per workspace reader, host restriction, admin split into DDL and loader users; workload scheduling evaluated later.
+    resolution_criteria: User sets default per-plan limits.
+    default_if_unresolved: Profile constraints with conservative defaults; no quota.
+    affects: [crates/agent/src/adapters/clickhouse_limits.rs]
+
   - id: ADR-034
     title: Billing stack - metering, rating, invoicing and payment
     status: open

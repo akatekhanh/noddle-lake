@@ -369,6 +369,7 @@ tenancy:
     - Account admins manage identities, workspaces and data planes the same way in every mode; the platform console sets an account's mode at creation.
     - The platform is the source of truth for an account's record, mode and quotas. A byoc deployment pulls them (it accepts no inbound call from the platform) and enforces them itself; nothing else of the account flows back but health and usage.
     - A hybrid account registers its data planes in the account console; a workspace is assigned to one of them when it is created, and its jobs, marts and databases run only there.
+    - An account's managed data and backups stay in its region; the platform keeps only its record and usage outside the region.
     - createWorkspace past either quota of the account is refused with RESOURCE_EXHAUSTED and creates nothing; the account console shows usage against each quota, and only a platform admin changes a quota.
   data_planes:
     # Where an account's workspaces run (R-11). Registered agents only.
@@ -455,6 +456,9 @@ platform_operations:
     rules:
       - An account admin requests closure; a PLATFORM_ADMIN confirms it. Closing makes the account read-only with a 30-day export window, then deletes its data and records; usage and invoices are kept for the legal retention period.
       - Moving between plans takes effect at the next hour; a downgrade past current usage of a quota is refused until the usage fits.
+      - Deletion after the export window removes, in every mode the platform can reach, the account's records, its authorization store, its serving and OLTP databases, its managed storage prefix and its secrets (whose data key is destroyed); external locations and tables are never touched. A purge resumes after a failure and ends with a verification report in the platform audit.
+      - A deleted account stays as a tombstone (id, name, mode, dates); its name is never reused; usage and invoices stay for the legal retention period.
+      - In hybrid, data-plane resources are deleted by the customer's agent; if the plane stays unreachable, the platform deletes its own records and tells the account contact what remains in their cloud.
   fleet:
     rules:
       - The platform lists managed data planes and byoc deployments with health, capacity and version.
