@@ -1,7 +1,7 @@
 "use client";
 
 import { useQueryClient, type InfiniteData } from "@tanstack/react-query";
-import { useCallback, useRef, useState } from "react";
+import { useMemo } from "react";
 import { loadedRows, pagedKeys, type Page } from "@/features/catalog/paging";
 import { catalogKeys } from "@/features/catalog/queries";
 import { listSchemas, listTables } from "@/lib/api/endpoints/catalog";
@@ -24,34 +24,34 @@ function toTables(tables: TableInfo[]): TableMeta[] {
   }));
 }
 
+const needId = (need: Need) => (need.kind === "schemas" ? `s:${need.catalog}` : `t:${need.catalog}.${need.schema}`);
+
+/** Stable accessors: `metadata()` reads the cache as it is now, `load(needs)` resolves once the listings are in. */
 export function useCatalogMetadata() {
   const client = useQueryClient();
-  const [version, setVersion] = useState(0);
-  const failed = useRef(new Set<string>());
-  const inFlight = useRef(new Set<string>());
+  return useMemo(() => {
+    const failed = new Set<string>();
+    const inFlight = new Map<string, Promise<void>>();
 
-  // Read from the cache on every render (the editor re-renders per keystroke, and `version` after each load).
-  void version;
-  const metadata: Metadata = {
-    catalogs: loadedRows(client.getQueryData<InfiniteData<Page<CatalogInfo>>>(pagedKeys.catalogs()))?.map((c) => c.name),
-    schemas: (catalog) => {
-      if (failed.current.has(`s:${catalog}`)) return [];
-      return client.getQueryData<SchemaInfo[]>(catalogKeys.schemas(catalog))?.map((s) => s.name);
-    },
-    tables: (catalog, schema) => {
-      if (failed.current.has(`t:${catalog}.${schema}`)) return [];
-      const tables = client.getQueryData<TableInfo[]>(catalogKeys.tables(catalog, schema));
-      return tables ? toTables(tables) : undefined;
-    },
-  };
+    const metadata = (): Metadata => ({
+      catalogs: loadedRows(client.getQueryData<InfiniteData<Page<CatalogInfo>>>(pagedKeys.catalogs()))?.map((c) => c.name),
+      schemas: (catalog) => {
+        if (failed.has(`s:${catalog}`)) return [];
+        return client.getQueryData<SchemaInfo[]>(catalogKeys.schemas(catalog))?.map((s) => s.name);
+      },
+      tables: (catalog, schema) => {
+        if (failed.has(`t:${catalog}.${schema}`)) return [];
+        const tables = client.getQueryData<TableInfo[]>(catalogKeys.tables(catalog, schema));
+        return tables ? toTables(tables) : undefined;
+      },
+    });
 
-  /** Loads the listed metadata; the returned metadata changes once any arrives. */
-  const load = useCallback(
-    (needs: Need[]) => {
-      for (const need of needs) {
-        const id = need.kind === "schemas" ? `s:${need.catalog}` : `t:${need.catalog}.${need.schema}`;
-        if (inFlight.current.has(id) || failed.current.has(id)) continue;
-        inFlight.current.add(id);
+    const load = async (needs: Need[]): Promise<void> => {
+      const waits = needs.flatMap((need) => {
+        const id = needId(need);
+        if (failed.has(id)) return [];
+        const pending = inFlight.get(id);
+        if (pending) return [pending];
         const request =
           need.kind === "schemas"
             ? client.fetchQuery({ queryKey: catalogKeys.schemas(need.catalog), queryFn: () => listSchemas(need.catalog), staleTime: STALE_MS })
@@ -60,16 +60,16 @@ export function useCatalogMetadata() {
                 queryFn: () => listTables(need.catalog, need.schema),
                 staleTime: STALE_MS,
               });
-        request
-          .catch(() => failed.current.add(id))
-          .finally(() => {
-            inFlight.current.delete(id);
-            setVersion((v) => v + 1);
-          });
-      }
-    },
-    [client],
-  );
+        const done = request.then(
+          () => undefined,
+          () => void failed.add(id),
+        ).finally(() => inFlight.delete(id));
+        inFlight.set(id, done);
+        return [done];
+      });
+      await Promise.all(waits);
+    };
 
-  return { metadata, load };
+    return { metadata, load };
+  }, [client]);
 }

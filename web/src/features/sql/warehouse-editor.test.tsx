@@ -1,8 +1,9 @@
-import { fireEvent, screen, within } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
 import { computeState } from "@/test/msw/fake-compute";
 import { db, seedCatalog, seedSchema, seedTable } from "@/test/msw/fake-db";
 import { seedWarehouse, warehouseState } from "@/test/msw/fake-warehouse";
 import { renderWithProviders } from "@/test/render";
+import { findSqlEditor, selectSql, sqlText, typeSql } from "./editor/codemirror/testing";
 import { SqlWorkbench } from "./sql-workbench";
 
 const URL = "/w/default/sql";
@@ -23,7 +24,7 @@ describe("SQL editor on a warehouse", () => {
     await user.click(await screen.findByRole("option", { name: "sales" }));
     await user.click(screen.getByRole("combobox", { name: "Schema" }));
     await user.click(await screen.findByRole("option", { name: "raw" }));
-    await user.type(screen.getByLabelText("SQL"), "SELECT id, region FROM orders");
+    await typeSql("SELECT id, region FROM orders");
     await user.keyboard("{Control>}{Enter}{/Control}");
 
     expect(await screen.findByRole("button", { name: "Cancel" })).toBeInTheDocument();
@@ -46,7 +47,7 @@ describe("SQL editor on a warehouse", () => {
     warehouseState().next = { polls: 1000 };
     const { user } = renderWithProviders(<SqlWorkbench />, { url: URL });
     await ready();
-    await user.type(screen.getByLabelText("SQL"), "SELECT 1");
+    await typeSql("SELECT 1");
     await user.click(screen.getByRole("button", { name: "Run" }));
     expect(await screen.findByText(/^Running - /)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Cancel" }));
@@ -60,7 +61,7 @@ describe("SQL editor on a warehouse", () => {
     warehouseState().next = { polls: 1 };
     const { user } = renderWithProviders(<SqlWorkbench />, { url: URL });
     expect(await screen.findByText(/Stopped. Your first statement starts it/)).toBeInTheDocument();
-    await user.type(screen.getByLabelText("SQL"), "SELECT 1");
+    await typeSql("SELECT 1");
     await user.click(screen.getByRole("button", { name: "Run" }));
     expect(await screen.findByText(/Waiting for warehouse analytics to start/)).toBeInTheDocument();
     await screen.findByRole("table", { name: "Query results" }, { timeout: 4000 });
@@ -72,7 +73,7 @@ describe("SQL editor on a warehouse", () => {
     warehouseState().next = { error: { error_code: "PERMISSION_DENIED", message: "PERMISSION_DENIED: no SELECT on sales.raw.orders" } };
     const { user } = renderWithProviders(<SqlWorkbench />, { url: URL });
     await ready();
-    await user.type(screen.getByLabelText("SQL"), "SELECT * FROM sales.raw.orders");
+    await typeSql("SELECT * FROM sales.raw.orders");
     await user.click(screen.getByRole("button", { name: "Run" }));
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("Permission denied");
@@ -95,10 +96,8 @@ describe("SQL editor on a warehouse", () => {
     seedWarehouse();
     const { user } = renderWithProviders(<SqlWorkbench />, { url: URL });
     await ready();
-    const editor = screen.getByLabelText<HTMLTextAreaElement>("SQL");
-    await user.type(editor, "SELECT 1; SELECT 2");
-    editor.setSelectionRange(10, 18);
-    fireEvent.select(editor);
+    await typeSql("SELECT 1; SELECT 2");
+    selectSql(10, 18);
     await user.click(await screen.findByRole("button", { name: "Run selection" }));
     await screen.findByRole("table", { name: "Query results" });
     expect(warehouseState().executes[0]!.statement).toBe("SELECT 2");
@@ -111,11 +110,11 @@ describe("SQL editor on a warehouse", () => {
     seedTable("sales", "raw", "orders");
     const { user } = renderWithProviders(<SqlWorkbench />, { url: URL });
     await ready();
-    await user.type(screen.getByLabelText("SQL"), "SELECT * FROM ");
+    await typeSql("SELECT * FROM ");
     await user.click(await screen.findByRole("treeitem", { name: "sales" }));
     await user.click(await screen.findByRole("treeitem", { name: "raw" }));
     await user.click(await screen.findByRole("button", { name: "Insert sales.raw.orders" }));
-    expect(screen.getByLabelText("SQL")).toHaveValue("SELECT * FROM sales.raw.orders");
+    expect(sqlText(await findSqlEditor())).toBe("SELECT * FROM sales.raw.orders");
     // The insert put orders under Recent too; the tree's own node is the last one.
     await user.click(screen.getAllByRole("treeitem", { name: "orders" }).at(-1)!);
     expect(await screen.findByRole("button", { name: "Insert region" })).toBeInTheDocument();
@@ -125,12 +124,12 @@ describe("SQL editor on a warehouse", () => {
     seedWarehouse();
     const { user, unmount } = renderWithProviders(<SqlWorkbench />, { url: URL });
     await ready();
-    await user.type(screen.getByLabelText("SQL"), "SELECT 1");
+    await typeSql("SELECT 1");
     await user.click(screen.getByRole("button", { name: "Run" }));
     await screen.findByRole("table", { name: "Query results" });
     await user.click(screen.getByRole("button", { name: "New query tab" }));
     expect(screen.getByRole("tab", { name: "Query 2" })).toHaveAttribute("aria-selected", "true");
-    await user.type(screen.getByLabelText("SQL"), "SELECT 2");
+    await typeSql("SELECT 2");
     unmount();
 
     const stored = window.localStorage.getItem(`lake:sql-tabs:${db.current.workspaces[0]!.id}`) ?? "";
@@ -138,9 +137,9 @@ describe("SQL editor on a warehouse", () => {
     expect(stored).not.toContain("eu");
 
     const again = renderWithProviders(<SqlWorkbench />, { url: URL });
-    expect(screen.getByLabelText("SQL")).toHaveValue("SELECT 2");
+    expect(sqlText(await findSqlEditor())).toBe("SELECT 2");
     await again.user.click(screen.getByRole("tab", { name: "Query 1" }));
-    expect(screen.getByLabelText("SQL")).toHaveValue("SELECT 1");
+    expect(sqlText(await findSqlEditor())).toBe("SELECT 1");
     await again.user.click(screen.getByRole("button", { name: "Close Query 2" }));
     expect(screen.queryByRole("tab", { name: "Query 2" })).not.toBeInTheDocument();
   });

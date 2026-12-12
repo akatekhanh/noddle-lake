@@ -3,6 +3,7 @@ import { db, seedMart } from "@/test/msw/fake-db";
 import { gateway } from "@/test/msw/fake-gateway";
 import { currentUrl } from "@/test/navigation-mock";
 import { renderWithProviders } from "@/test/render";
+import { findSqlEditor, sqlText, typeSql } from "./editor/codemirror/testing";
 import { SqlWorkbench } from "./sql-workbench";
 
 const PATH = "/w/default/sql";
@@ -30,7 +31,7 @@ describe("SqlWorkbench", () => {
     serve("orders");
     renderWithProviders(<SqlWorkbench />, { url: MART_LINK("orders") });
     const grid = await screen.findByRole("table", { name: "Query results" });
-    expect(screen.getByLabelText("SQL")).toHaveValue("select * from orders limit 100");
+    expect(sqlText(await findSqlEditor())).toBe("select * from orders limit 100");
     expect(screen.getByRole("tab", { name: /orders/ })).toHaveAttribute("aria-selected", "true");
     expect(currentUrl().search).toBe("");
     expect(within(grid).getByText("NULL")).toHaveClass("italic");
@@ -44,8 +45,7 @@ describe("SqlWorkbench", () => {
     seedMart("orders", "sales.raw.orders");
     serve("orders", true);
     const { user } = renderWithProviders(<SqlWorkbench />, { url: PATH });
-    const editor = screen.getByLabelText("SQL");
-    await user.type(editor, "SELECT id FROM orders");
+    await typeSql("SELECT id FROM orders");
     await user.keyboard("{Control>}{Enter}{/Control}");
     expect(await screen.findByRole("note")).toHaveTextContent("Truncated");
     await user.keyboard("{Control>}{Enter}{/Control}");
@@ -83,10 +83,10 @@ describe("SqlWorkbench", () => {
   it("has no marts pane: the side panel is the catalog tree, and mart names complete on the serving target", async () => {
     // No warehouse: the tab runs over marts.
     seedMart("orders", "sales.raw.orders");
-    const { user } = renderWithProviders(<SqlWorkbench />, { url: PATH });
+    renderWithProviders(<SqlWorkbench />, { url: PATH });
     expect(await screen.findByRole("tree", { name: "Catalog browser" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Create mart" })).not.toBeInTheDocument();
-    await user.type(screen.getByLabelText("SQL"), "select * from or");
+    await typeSql("select * from or");
     expect(await screen.findByRole("option", { name: /^orders/ })).toBeInTheDocument();
   });
 });

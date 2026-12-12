@@ -45,7 +45,7 @@ test("the SQL editor's tree shows kinds, columns with types, and inserts names",
   await orders.hover();
   await qaShot(page, testInfo, "sql-ui-tree", tree);
   await orders.getByRole("button", { name: "Insert demo.sales.orders" }).click();
-  await expect(page.getByLabel("SQL", { exact: true })).toHaveValue(/demo\.sales\.orders/);
+  await expect(page.getByLabel("SQL", { exact: true })).toHaveText(/demo\.sales\.orders/);
 });
 
 test("the tree pages the root level and keeps the system catalog last", async ({ page }, testInfo) => {

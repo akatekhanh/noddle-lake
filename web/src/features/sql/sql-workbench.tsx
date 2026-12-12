@@ -5,7 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useRef } from "react";
 import { PageHeader } from "@/components/kit";
 import { useWorkspaceRoute } from "@/consoles/workspace/workspace-context";
-import { SqlEditor } from "./editor/sql-editor";
+import { SqlEditor, type SqlEditorHandle } from "./editor/sql-editor";
 import { useInvalidateWarehouses, useMarts, useWarehouses } from "./queries";
 import { ResultsPanel } from "./results/results-panel";
 import { useStatementRuns } from "./run/use-statement-runs";
@@ -32,7 +32,7 @@ export function SqlWorkbench() {
   const invalidateWarehouses = useInvalidateWarehouses();
   const tabs = useQueryTabs(workspace.id);
   const runner = useStatementRuns(workspace.name, invalidateWarehouses);
-  const editor = useRef<HTMLTextAreaElement>(null);
+  const editor = useRef<SqlEditorHandle>(null);
 
   const tab = tabs.active;
   const target = resolveTarget(tab, warehouses.data);
@@ -72,15 +72,9 @@ export function SqlWorkbench() {
     router.replace(`${root}/sql`);
   }, [martParam, add, runMarts, router, root]);
 
+  /** Inserts at the editor's cursor; while the editor is still loading, at the end. */
   const insert = (text: string) => {
-    const element = editor.current;
-    const start = element?.selectionStart ?? tab.sql.length;
-    const end = element?.selectionEnd ?? tab.sql.length;
-    tabs.update(tab.id, { sql: `${tab.sql.slice(0, start)}${text}${tab.sql.slice(end)}` });
-    requestAnimationFrame(() => {
-      element?.focus();
-      element?.setSelectionRange(start + text.length, start + text.length);
-    });
+    if (!editor.current?.insert(text)) tabs.update(tab.id, { sql: `${tab.sql}${text}` });
   };
 
   const close = (id: string) => {
@@ -115,7 +109,7 @@ export function SqlWorkbench() {
         <TargetBar tab={tab} target={target} warehouses={warehouses.data} onChange={(patch) => tabs.update(tab.id, patch)} />
         <SqlEditor
           key={tab.id}
-          textareaRef={editor}
+          editorRef={editor}
           value={tab.sql}
           onChange={(sql) => tabs.update(tab.id, { sql })}
           onRun={(text) => execute(text)}

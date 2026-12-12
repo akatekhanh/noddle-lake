@@ -83,7 +83,7 @@ test("names complete from the catalog while typing", async ({ page }, testInfo) 
   await page.keyboard.type(".", { delay: 20 });
   await expect(list.getByRole("option", { name: /orders/ })).toBeVisible({ timeout: 30_000 });
   await page.keyboard.press("Enter");
-  await expect(editor).toHaveValue("select * from demo.sales.orders");
+  await expect(editor).toHaveText("select * from demo.sales.orders");
   await page.keyboard.type(" o where o.re", { delay: 20 });
   await expect(list.getByRole("option", { name: /region/ })).toBeVisible({ timeout: 30_000 });
   await qaShot(page, testInfo, "sql-ui-complete", [editor, list]);

@@ -1,8 +1,12 @@
-import { fireEvent, screen, within } from "@testing-library/react";
+import { undo } from "@codemirror/commands";
+import { foldable } from "@codemirror/language";
+import { EditorState } from "@codemirror/state";
+import { act, screen, within } from "@testing-library/react";
 import { seedCatalog, seedSchema, seedTable } from "@/test/msw/fake-db";
 import { seedWarehouse, warehouseState } from "@/test/msw/fake-warehouse";
 import { renderWithProviders } from "@/test/render";
 import { SqlWorkbench } from "../sql-workbench";
+import { afterListOpens, clearSql, findSqlEditor, selectSql, sqlText, typeSql } from "./codemirror/testing";
 
 const PATH = "/w/default/sql";
 
@@ -11,28 +15,34 @@ async function ready() {
 }
 
 describe("SQL editor", () => {
-  it("highlights keywords and literals under the textarea", async () => {
+  it("is a CodeMirror editor that highlights with our lexer, undoes and folds statements", async () => {
     seedWarehouse();
-    const { user } = renderWithProviders(<SqlWorkbench />, { url: PATH });
+    renderWithProviders(<SqlWorkbench />, { url: PATH });
     await ready();
-    const editor = screen.getByLabelText<HTMLTextAreaElement>("SQL");
-    await user.type(editor, "SELECT 'x' -- note");
-    const layer = editor.parentElement!.querySelector("pre")!;
-    expect(layer).toHaveAttribute("aria-hidden");
-    expect(within(layer).getByText("SELECT")).toHaveClass("text-accent");
-    expect(within(layer).getByText("'x'")).toHaveClass("text-accent-strong");
-    expect(within(layer).getByText("-- note")).toHaveClass("text-muted");
+    const view = await typeSql("SELECT 'x' -- note");
+    const content = screen.getByLabelText("SQL");
+    expect(content).toHaveAttribute("role", "textbox");
+    expect(within(content).getByText("SELECT")).toHaveClass("text-accent");
+    expect(within(content).getByText("'x'")).toHaveClass("text-accent-strong");
+    expect(within(content).getByText("-- note")).toHaveClass("text-muted");
+
+    act(() => void undo(view));
+    expect(sqlText(view)).toBe("");
+
+    clearSql(view);
+    await typeSql("SELECT 1,\n  2\nFROM t;\nSELECT 3", view);
+    expect(foldable(view.state, 0, view.state.doc.line(1).to)).toEqual({ from: 9, to: 20 });
   });
 
-  it("runs the statement at the cursor when there are several", async () => {
+  it("runs the statement at the cursor when there are several and marks its lines", async () => {
     seedWarehouse();
     const { user } = renderWithProviders(<SqlWorkbench />, { url: PATH });
     await ready();
-    const editor = screen.getByLabelText<HTMLTextAreaElement>("SQL");
-    await user.type(editor, "SELECT 1;\nSELECT 2;\nSELECT 3");
-    editor.setSelectionRange(12, 12);
-    fireEvent.select(editor);
+    const view = await typeSql("SELECT 1;\nSELECT 2;\nSELECT 3");
+    selectSql(12);
     expect(await screen.findByText("Statement 2 of 3.")).toBeInTheDocument();
+    const marked = view.dom.querySelectorAll(".cm-lineNumbers .cm-sql-statement-line");
+    expect([...marked].map((el) => el.textContent)).toEqual(["2"]);
     await user.keyboard("{Control>}{Enter}{/Control}");
     await screen.findByRole("table", { name: "Query results" });
     expect(warehouseState().executes[0]!.statement).toBe("SELECT 2");
@@ -42,7 +52,7 @@ describe("SQL editor", () => {
     seedWarehouse();
     const { user } = renderWithProviders(<SqlWorkbench />, { url: PATH });
     await ready();
-    await user.type(screen.getByLabelText("SQL"), "SELECT 1;  ");
+    await typeSql("SELECT 1;  ");
     await user.click(screen.getByRole("button", { name: "Run" }));
     await screen.findByRole("table", { name: "Query results" });
     expect(warehouseState().executes[0]!.statement).toBe("SELECT 1");
@@ -56,32 +66,33 @@ describe("SQL editor", () => {
     const { user } = renderWithProviders(<SqlWorkbench />, { url: PATH });
     await ready();
     await screen.findByRole("button", { name: "Insert sales" });
-    const editor = screen.getByLabelText<HTMLTextAreaElement>("SQL");
 
-    await user.type(editor, "SELECT * FROM sa");
+    const view = await typeSql("SELECT * FROM sa");
     const list = await screen.findByRole("listbox", { name: "Suggestions" });
     expect(within(list).getByRole("option", { name: /sales/ })).toHaveAttribute("aria-selected", "true");
-    expect(editor).toHaveAttribute("aria-activedescendant", within(list).getAllByRole("option")[0]!.id);
+    expect(screen.getByLabelText("SQL")).toHaveAttribute("aria-activedescendant", within(list).getAllByRole("option")[0]!.id);
+    await afterListOpens();
     await user.keyboard("{Enter}");
-    expect(editor).toHaveValue("SELECT * FROM sales");
+    expect(sqlText(view)).toBe("SELECT * FROM sales");
 
-    await user.type(editor, ".");
+    await typeSql(".", view);
     expect(await screen.findByRole("option", { name: /raw/ })).toBeInTheDocument();
+    await afterListOpens();
     await user.keyboard("{Tab}");
-    await user.type(editor, ".");
+    await typeSql(".", view);
     await user.click(await screen.findByRole("option", { name: /orders/ }));
-    expect(editor).toHaveValue("SELECT * FROM sales.raw.orders");
+    expect(sqlText(view)).toBe("SELECT * FROM sales.raw.orders");
 
-    await user.clear(editor);
-    await user.type(editor, "SELECT re");
+    clearSql(view);
+    await typeSql("SELECT re", view);
+    await new Promise((resolve) => setTimeout(resolve, 250));
     expect(screen.queryByRole("option", { name: /region/ })).not.toBeInTheDocument();
-    await user.clear(editor);
-    await user.type(editor, "SELECT o.re FROM sales.raw.orders o");
-    editor.setSelectionRange(11, 11);
-    fireEvent.select(editor);
+    clearSql(view);
+    await typeSql("SELECT o.re FROM sales.raw.orders o", view);
+    selectSql(11);
     await user.keyboard("{Control>} {/Control}");
     await user.click(await screen.findByRole("option", { name: /region/ }));
-    expect(editor).toHaveValue("SELECT o.region FROM sales.raw.orders o");
+    expect(sqlText(view)).toBe("SELECT o.region FROM sales.raw.orders o");
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
   });
 
@@ -89,16 +100,26 @@ describe("SQL editor", () => {
     seedWarehouse();
     const { user } = renderWithProviders(<SqlWorkbench />, { url: PATH });
     await ready();
-    const editor = screen.getByLabelText("SQL");
-    await user.type(editor, "SELECT co");
+    const view = await typeSql("SELECT co");
     expect(await screen.findByRole("listbox", { name: "Suggestions" })).toBeInTheDocument();
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
-    await user.type(editor, "u");
+    await typeSql("u", view);
     await screen.findByRole("listbox", { name: "Suggestions" });
     await user.keyboard("{Control>}{Enter}{/Control}");
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
     await screen.findByRole("table", { name: "Query results" });
     expect(warehouseState().executes[0]!.statement).toBe("SELECT cou");
+  });
+
+  it("keeps several cursors and opens search with Ctrl+F", async () => {
+    seedWarehouse();
+    const { user } = renderWithProviders(<SqlWorkbench />, { url: PATH });
+    await ready();
+    const view = await findSqlEditor();
+    expect(view.state.facet(EditorState.allowMultipleSelections)).toBe(true);
+    await typeSql("SELECT 1", view);
+    await user.keyboard("{Control>}f{/Control}");
+    expect(await screen.findByRole("textbox", { name: /find/i })).toBeInTheDocument();
   });
 });

@@ -58,3 +58,13 @@ export function lineSpan(text: string, statement: Statement): { first: number; l
   const last = first + text.slice(statement.start, statement.end).split("\n").length - 1;
   return { first, last };
 }
+
+/**
+ * What Run and Cmd/Ctrl+Enter run: the selection when there is one, else
+ * the statement at the cursor (the only statement when there is one).
+ */
+export function runnableText(statements: Statement[], cursor: number, selection: string): string {
+  if (selection.trim()) return selection.trim();
+  if (statements.length <= 1) return statements[0]?.text ?? "";
+  return statementAt(statements, cursor)?.text ?? "";
+}
