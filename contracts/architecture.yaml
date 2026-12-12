@@ -1555,7 +1555,14 @@ decisions:
     affects: [control-plane, data-plane]
   - id: ADR-035
     title: Platform records in their own database
-    status: open
+    status: decided
+    decided_by: user
+    date: "2026-12-12"
+    choice: >-
+      Separate database. The control plane pulls account records the way a
+      byoc deployment already does, so all modes share one mechanism; usage
+      goes through usage_outbox to a relay. Platform data never reaches byoc.
+    rationale: User accepted the recommendation (2026-12-12, "chốt adr theo đề xuất").
     question: Where the platform plane's records live relative to tenant metastore data.
     options:
       - Separate platform database (global), metastore keeps a pulled account projection; usage crosses through an outbox relay (recommended).
@@ -1569,7 +1576,12 @@ decisions:
     affects: [crates/metastore/src/adapters/postgres/platform_db.rs]
   - id: ADR-036
     title: Database roles, connection model and tenant cells
-    status: open
+    status: decided
+    decided_by: user
+    date: "2026-12-12"
+    choice: >-
+      First option; per-role timeouts; RLS kept in byoc as defense in depth.
+    rationale: User accepted the recommendation (2026-12-12, "chốt adr theo đề xuất").
     options:
       - Login role per service, migrations as a separate step, PgBouncer transaction pooling, shared cells with forced RLS, dedicated cell or byoc cluster for isolation tiers (recommended).
       - Keep the superuser login with SET ROLE.
@@ -1580,7 +1592,13 @@ decisions:
     affects: [crates/metastore/src/adapters/postgres/roles.rs]
   - id: ADR-037
     title: OLTP tenancy - shared cluster versus cluster per instance
-    status: open
+    status: decided
+    decided_by: user
+    date: "2026-12-12"
+    choice: >-
+      First option, with PUBLIC revoked at provision, owner and group roles
+      per database, non-superuser admin.
+    rationale: User accepted the recommendation (2026-12-12, "chốt adr theo đề xuất").
     options:
       - Database per instance on a shared CNPG cluster for CU_1/CU_2, a cluster per instance from CU_4 (recommended).
       - Cluster per instance always.
@@ -1591,7 +1609,13 @@ decisions:
     affects: [crates/oltp/src/adapters/cnpg]
   - id: ADR-038
     title: Managed storage layout and STS parent per account
-    status: open
+    status: decided
+    decided_by: user
+    date: "2026-12-12"
+    choice: >-
+      First option; new catalogs only (expand/contract); byoc and hybrid keep
+      the same layout in the customer bucket.
+    rationale: User accepted the recommendation (2026-12-12, "chốt adr theo đề xuất").
     options:
       - Shared regional bucket, prefix accounts/<id>/, parent policy per account (recommended).
       - Bucket per account.
@@ -1602,7 +1626,13 @@ decisions:
     affects: [crates/agent/src/adapters/storage/account_roles.rs]
   - id: ADR-039
     title: Account purge and crypto-shredding
-    status: open
+    status: decided
+    decided_by: user
+    date: "2026-12-12"
+    choice: >-
+      First option; resumable, verified by a report; external locations never
+      touched.
+    rationale: User accepted the recommendation (2026-12-12, "chốt adr theo đề xuất").
     options:
       - Hard purge job (data plane, authorization store, records in a generated FK order under RLS), per-account data key in the secret store, tombstone and usage kept in the platform (recommended).
       - Soft delete only (status deleted, data kept).
@@ -1612,14 +1642,28 @@ decisions:
     affects: [crates/metastore/src/application/platform/purge.rs]
   - id: ADR-040
     title: Backup, PITR and per-tenant restore
-    status: open
+    status: decided
+    decided_by: user
+    date: "2026-12-12"
+    choice: >-
+      CNPG barman-cloud with a 14-day PITR window in another account; per-
+      tenant restore through side-restore and account export; OpenFGA rebuilt
+      from the metastore; ClickHouse not backed up.
+    rationale: User accepted the recommendation (2026-12-12, "chốt adr theo đề xuất").
     recommendation: CNPG barman-cloud with a 14-day PITR window in another account; per-tenant restore through side-restore and account export; OpenFGA rebuilt from the metastore; ClickHouse not backed up.
     resolution_criteria: User sets RPO/RTO per offering; depends on ADR-017.
     default_if_unresolved: Dev only - pg_dump to .local/backups before destructive operations.
     affects: [deploy/helm/cnpg]
   - id: ADR-041
     title: Serving resource isolation in ClickHouse
-    status: open
+    status: decided
+    decided_by: user
+    date: "2026-12-12"
+    choice: >-
+      Reader profile MAX constraints, a quota per workspace reader, host
+      restriction, admin split into DDL and loader users; workload scheduling
+      evaluated later.
+    rationale: User accepted the recommendation (2026-12-12, "chốt adr theo đề xuất").
     recommendation: Reader profile MAX constraints, a quota per workspace reader, host restriction, admin split into DDL and loader users; workload scheduling evaluated later.
     resolution_criteria: User sets default per-plan limits.
     default_if_unresolved: Profile constraints with conservative defaults; no quota.
@@ -1627,7 +1671,20 @@ decisions:
 
   - id: ADR-034
     title: Billing stack - metering, rating, invoicing and payment
-    status: open
+    status: decided
+    decided_by: user
+    date: "2026-12-12"
+    choice: >-
+      The ledger and rating are ours - usage must be exactly once,
+      attributable to workspace and tag, re-ratable against versioned price
+      books, and the same for saas, hybrid and byoc (byoc pushes usage); that
+      is a few tables and a rating job, and it also feeds system.billing back
+      to each account. Money is not ours: Stripe (customers, payment methods,
+      invoices as documents, tax, dunning emails) behind a PaymentProvider
+      port so a second provider can follow. Lago's AGPL and OpenMeter's extra
+      Kafka and ClickHouse are more than this needs; Stripe-side rating loses
+      attribution and re-rating.
+    rationale: User accepted the recommendation (2026-12-12, "chốt adr theo đề xuất").
     question: Build metering and rating ourselves, adopt an open-source billing system, or rate in the payment provider.
     options:
       - Own usage ledger and rating in Rust (Postgres, append-only, idempotent ids), Stripe for payment, invoice delivery and tax behind a port (recommended).
