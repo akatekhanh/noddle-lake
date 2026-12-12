@@ -784,7 +784,7 @@ paths:
               required: [name]
               properties:
                 name: { type: string, description: Unique in the account; also the `@<workspace>` of development tokens. }
-                deployment_name: { type: string, description: "Optional DNS label (lowercase letters, digits, hyphens, 3-40, platform-unique; reserved labels platform, admin, www, api, auth, static, docs are INVALID_PARAMETER_VALUE, a taken one ALREADY_EXISTS). Default: the workspace name lowercased with _ as -, cut to 32, plus - and 6 random lowercase letters or digits." }
+                deployment_name: { type: string, description: "Optional DNS label (lowercase letters, digits, hyphens, 3-40, platform-unique; reserved labels platform, admin, www, api, auth, static, docs are INVALID_PARAMETER_VALUE, a taken one ALREADY_EXISTS). Default: the workspace name lowercased, every character outside a-z and 0-9 as -, hyphens trimmed at both ends (ws when nothing is left), cut to 32, plus - and 6 random lowercase letters or digits." }
                 data_plane_id:
                   type: string
                   format: uuid
@@ -4674,11 +4674,12 @@ components:
           description: Workspaces the caller is a MEMBER of, by name.
           items:
             type: object
-            required: [id, name, level]
+            required: [id, name, level, deployment_name]
             properties:
               id: { type: string, format: uuid }
               name: { type: string }
               level: { type: string, enum: [MEMBER, WORKSPACE_ADMIN] }
+              deployment_name: { type: string, description: "The workspace host's first label (web_app.hosts), so the console finds the host without another call." }
         groups: { type: array, items: { type: string }, description: "Groups the caller belongs to, directly or nested." }
         products:
           type: array
