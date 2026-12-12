@@ -2,6 +2,12 @@
 //! server, reached with one admin login. The login is built in the data
 //! plane from `LAKE_OLTP_URL`, or from `LAKE_OLTP_HOST` / `_PORT` / `_USER` /
 //! `_PASSWORD` / `_ADMIN_DATABASE`; it never crosses the agent stream.
+//!
+//! The admin login is `lake_oltp_admin` (dev/oltp-init.sql): no superuser,
+//! CREATEDB, CREATEROLE and REPLICATION only (ADR-037 default). Provisioning
+//! hardens each database in the same step (see `harden`); per-database
+//! session limits come from `LAKE_OLTP_STATEMENT_TIMEOUT` (default 60s) and
+//! `LAKE_OLTP_IDLE_IN_TRANSACTION_TIMEOUT` (default 5min).
 
 use std::fmt;
 
@@ -11,14 +17,35 @@ use sqlx::{Connection, Executor, PgConnection};
 
 use super::session::PgSession;
 use super::{pg_error, sqlstate};
-use crate::domain::{check_ident, quote_ident};
+use crate::domain::{DatabaseRoles, check_duration, check_ident, quote_ident};
 use crate::ports::{OltpError, OltpProvider, OltpSession};
+
+/// The admin login every provider connection uses when none is named.
+pub const DEFAULT_ADMIN_USER: &str = "lake_oltp_admin";
+
+/// Session limits set on every database (tier defaults): Postgres duration
+/// text, `0` for none. The admin login's own role settings override them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DatabaseLimits {
+    pub statement_timeout: String,
+    pub idle_in_transaction_session_timeout: String,
+}
+
+impl Default for DatabaseLimits {
+    fn default() -> Self {
+        DatabaseLimits {
+            statement_timeout: "60s".into(),
+            idle_in_transaction_session_timeout: "5min".into(),
+        }
+    }
+}
 
 /// The admin login of the server. Debug never prints the password.
 #[derive(Clone)]
 pub struct ServerConfig {
     options: PgConnectOptions,
     summary: String,
+    pub(super) limits: DatabaseLimits,
 }
 
 impl fmt::Debug for ServerConfig {
@@ -46,11 +73,25 @@ impl ServerConfig {
     /// no OLTP job kinds).
     pub fn from_env(env: &dyn Fn(&str) -> Option<String>) -> Result<Option<Self>, ConfigError> {
         let get = |key: &str| env(key).filter(|v| !v.is_empty());
+        let duration = |key: &'static str, default: String| match get(key) {
+            Some(v) => check_duration(&v)
+                .map(|()| v)
+                .map_err(|_| ConfigError { key }),
+            None => Ok(default),
+        };
+        let base = DatabaseLimits::default();
+        let limits = DatabaseLimits {
+            statement_timeout: duration("LAKE_OLTP_STATEMENT_TIMEOUT", base.statement_timeout)?,
+            idle_in_transaction_session_timeout: duration(
+                "LAKE_OLTP_IDLE_IN_TRANSACTION_TIMEOUT",
+                base.idle_in_transaction_session_timeout,
+            )?,
+        };
         if let Some(url) = get("LAKE_OLTP_URL") {
             let options: PgConnectOptions = url.parse().map_err(|_| ConfigError {
                 key: "LAKE_OLTP_URL",
             })?;
-            return Ok(Some(Self::new(options)));
+            return Ok(Some(Self::new(options).with_limits(limits)));
         }
         let Some(password) = get("LAKE_OLTP_PASSWORD") else {
             return Ok(None);
@@ -62,10 +103,21 @@ impl ServerConfig {
         let options = PgConnectOptions::new()
             .host(&get("LAKE_OLTP_HOST").unwrap_or_else(|| "127.0.0.1".into()))
             .port(port)
-            .username(&get("LAKE_OLTP_USER").unwrap_or_else(|| "oltp_admin".into()))
+            .username(&get("LAKE_OLTP_USER").unwrap_or_else(|| DEFAULT_ADMIN_USER.into()))
             .password(&password)
             .database(&get("LAKE_OLTP_ADMIN_DATABASE").unwrap_or_else(|| "postgres".into()));
-        Ok(Some(Self::new(options)))
+        Ok(Some(Self::new(options).with_limits(limits)))
+    }
+
+    /// The same login with other per-database session limits.
+    pub fn with_limits(mut self, limits: DatabaseLimits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    /// The per-database session limits provisioning sets.
+    pub fn limits(&self) -> &DatabaseLimits {
+        &self.limits
     }
 
     /// Host and port of the server.
@@ -85,7 +137,11 @@ impl ServerConfig {
             options.get_host(),
             options.get_port()
         );
-        ServerConfig { options, summary }
+        ServerConfig {
+            options,
+            summary,
+            limits: DatabaseLimits::default(),
+        }
     }
 }
 
@@ -105,19 +161,26 @@ impl StaticServer {
     }
 }
 
+fn roles_of(database: &str) -> Result<DatabaseRoles, OltpError> {
+    DatabaseRoles::of(database).map_err(|e| OltpError::Refused(e.to_string()))
+}
+
 #[async_trait]
 impl OltpProvider for StaticServer {
+    /// Create the database when missing, then harden it (idempotent, so a
+    /// provision cut short is finished by the retry).
     async fn provision(&self, database: &str) -> Result<(), OltpError> {
-        if self.exists(database).await? {
-            return Ok(());
-        }
+        let roles = roles_of(database)?;
         let mut admin = self.admin().await?;
-        let create = format!("CREATE DATABASE {}", quote_ident(database));
-        match admin.execute(create.as_str()).await {
-            // Another agent created it first (duplicate_database).
-            Err(e) if sqlstate(&e).as_deref() == Some("42P04") => Ok(()),
-            other => other.map(drop).map_err(pg_error("create the database")),
+        if !self.exists(database).await? {
+            let create = format!("CREATE DATABASE {}", quote_ident(database));
+            match admin.execute(create.as_str()).await {
+                // Another agent created it first (duplicate_database).
+                Err(e) if sqlstate(&e).as_deref() == Some("42P04") => {}
+                other => other.map(drop).map_err(pg_error("create the database"))?,
+            }
         }
+        self.harden(&mut admin, database, &roles).await
     }
 
     async fn exists(&self, database: &str) -> Result<bool, OltpError> {
@@ -150,6 +213,15 @@ impl OltpProvider for StaticServer {
             .execute(drop.as_str())
             .await
             .map_err(pg_error("drop the database"))?;
+        // Its owner and group roles go with it (none on an unhardened one).
+        if let Ok(roles) = DatabaseRoles::of(database) {
+            let names: Vec<String> = roles.all().iter().map(|r| quote_ident(r)).collect();
+            let drop = format!("DROP ROLE IF EXISTS {}", names.join(", "));
+            admin
+                .execute(drop.as_str())
+                .await
+                .map_err(pg_error("drop the database's roles"))?;
+        }
         Ok(())
     }
 
@@ -175,7 +247,8 @@ mod tests {
             _ => None,
         };
         let c = ServerConfig::from_env(&parts).unwrap().unwrap();
-        assert_eq!(c.summary, "oltp_admin@127.0.0.1:5999");
+        assert_eq!(c.summary, "lake_oltp_admin@127.0.0.1:5999");
+        assert_eq!(c.limits(), &DatabaseLimits::default());
         assert!(!format!("{c:?}").contains("pw-secret"));
         let url = |k: &str| {
             (k == "LAKE_OLTP_URL").then(|| "postgres://u:pw-secret@h:1/postgres".to_string())
@@ -185,5 +258,25 @@ mod tests {
         assert!(ServerConfig::from_env(&|_| None).unwrap().is_none());
         let bad = |k: &str| (k == "LAKE_OLTP_URL").then(|| "::nope".to_string());
         assert!(ServerConfig::from_env(&bad).is_err());
+    }
+
+    #[test]
+    fn limits_from_env_are_checked() {
+        let set = |k: &str| match k {
+            "LAKE_OLTP_PASSWORD" => Some("pw".to_string()),
+            "LAKE_OLTP_STATEMENT_TIMEOUT" => Some("30s".to_string()),
+            "LAKE_OLTP_IDLE_IN_TRANSACTION_TIMEOUT" => Some("0".to_string()),
+            _ => None,
+        };
+        let c = ServerConfig::from_env(&set).unwrap().unwrap();
+        assert_eq!(c.limits().statement_timeout, "30s");
+        assert_eq!(c.limits().idle_in_transaction_session_timeout, "0");
+        let bad = |k: &str| match k {
+            "LAKE_OLTP_PASSWORD" => Some("pw".to_string()),
+            "LAKE_OLTP_STATEMENT_TIMEOUT" => Some("60s'; x".to_string()),
+            _ => None,
+        };
+        let err = ServerConfig::from_env(&bad).unwrap_err();
+        assert_eq!(err.key, "LAKE_OLTP_STATEMENT_TIMEOUT");
     }
 }

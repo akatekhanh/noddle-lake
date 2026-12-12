@@ -99,7 +99,7 @@ pub fn oltp_options(env: &Env, database: &str) -> Result<PgConnectOptions> {
     Ok(PgConnectOptions::new()
         .host(&env.or("LAKE_OLTP_HOST", "127.0.0.1"))
         .port(port)
-        .username(&env.or("LAKE_OLTP_USER", "oltp_admin"))
+        .username(&env.or("LAKE_OLTP_USER", "lake_oltp_admin"))
         .password(&env.get("LAKE_OLTP_PASSWORD")?)
         .database(database))
 }

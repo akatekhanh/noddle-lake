@@ -3,75 +3,63 @@
 //!
 //! Stop is `REVOKE CONNECT ... FROM PUBLIC` plus `ALLOW_CONNECTIONS false`
 //! (which also holds off the logins issued earlier) and the termination of
-//! every open session; start allows connections again (each login keeps its
-//! own CONNECT grant). Logins are roles named `<prefix><nonce>` with
-//! `VALID UNTIL`; issuing one first drops the database's expired ones, after
-//! handing whatever they created to the admin login.
+//! every open session; start allows connections again. Logins are roles
+//! named `<prefix><nonce>` with `VALID UNTIL`; each joins the database's
+//! `_rw` or `_ro` group (`harden`) and takes it as its session role, so what
+//! it creates belongs to the group and it holds no grant of its own. Issuing
+//! one first hardens a database that missed it, then drops the database's
+//! expired logins, after handing whatever they created to its owner role.
 
 use std::path::Path;
 
 use async_trait::async_trait;
-use sqlx::{Connection, Executor, PgConnection};
+use sqlx::{Connection, PgConnection};
 
+use super::harden::{USER_SCHEMAS, gaps, run_all, run_tolerant, schema_grants};
 use super::pg_error;
 use super::static_server::StaticServer;
-use crate::domain::{check_ident, quote_ident, quote_literal};
+use crate::domain::{DatabaseRoles, check_ident, quote_ident, quote_literal};
 use crate::ports::{DatabaseAdmin, Login, OltpError};
 
 fn refuse(e: crate::domain::DomainError) -> OltpError {
     OltpError::Refused(e.to_string())
 }
 
-/// Run statements one by one on `conn`.
-async fn run_all(
-    conn: &mut PgConnection,
-    step: &'static str,
-    sql: &[String],
-) -> Result<(), OltpError> {
-    for statement in sql {
-        conn.execute(statement.as_str())
-            .await
-            .map_err(pg_error(step))?;
-    }
-    Ok(())
-}
-
-/// Schemas a login may use: everything but Postgres' own.
-const USER_SCHEMAS: &str = "SELECT nspname FROM pg_namespace \
-     WHERE nspname NOT IN ('pg_catalog', 'information_schema') \
-     AND nspname NOT LIKE 'pg\\_%'";
-
-/// Grants inside the database for one login.
-fn schema_grants(schema: &str, role: &str, write: bool) -> Vec<String> {
-    let (s, r) = (quote_ident(schema), quote_ident(role));
-    let mut sql = vec![
-        format!("GRANT USAGE ON SCHEMA {s} TO {r}"),
-        format!("GRANT SELECT ON ALL TABLES IN SCHEMA {s} TO {r}"),
-        format!("GRANT SELECT ON ALL SEQUENCES IN SCHEMA {s} TO {r}"),
-    ];
-    if write {
-        sql.extend([
-            format!("GRANT CREATE ON SCHEMA {s} TO {r}"),
-            format!(
-                "GRANT INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON ALL TABLES IN SCHEMA {s} TO {r}"
-            ),
-            format!("GRANT USAGE, UPDATE ON ALL SEQUENCES IN SCHEMA {s} TO {r}"),
-        ]);
-    }
-    sql
-}
-
 impl StaticServer {
-    async fn connect_to(&self, database: &str) -> Result<PgConnection, OltpError> {
+    pub(super) async fn connect_to(&self, database: &str) -> Result<PgConnection, OltpError> {
         check_ident(database).map_err(refuse)?;
         PgConnection::connect_with(&self.config.options_for(database))
             .await
             .map_err(pg_error("connect to the database"))
     }
 
+    /// Harden the database when the catalog shows it missed it (made before
+    /// hardening existed, or a provision cut short).
+    async fn ensure_hardened(
+        &self,
+        admin: &mut PgConnection,
+        database: &str,
+        roles: &DatabaseRoles,
+    ) -> Result<(), OltpError> {
+        let Some(state) = self.state(admin, database).await? else {
+            return Err(OltpError::Unavailable(
+                "look up the database: SQLSTATE 3D000".into(),
+            ));
+        };
+        if gaps(&state, roles, &self.config.limits).is_empty() {
+            return Ok(());
+        }
+        self.harden(admin, database, roles).await
+    }
+
     /// Expired logins of the database go: their sessions end, what they
-    /// own passes to the admin login, then the role is dropped.
-    async fn drop_expired(&self, admin: &mut PgConnection, login: &Login) -> Result<(), OltpError> {
+    /// own passes to the database's owner role, then the role is dropped.
+    async fn drop_expired(
+        &self,
+        admin: &mut PgConnection,
+        login: &Login,
+        roles: &DatabaseRoles,
+    ) -> Result<(), OltpError> {
         let pattern = format!("{}%", login.role_prefix.replace('_', "\\_"));
         let expired: Vec<String> = sqlx::query_scalar(
             "SELECT rolname::text FROM pg_roles WHERE rolname LIKE $1 AND rolvaliduntil < now()",
@@ -95,7 +83,7 @@ impl StaticServer {
             .await
             .map_err(pg_error("end an expired login's sessions"))?;
             let sql = [
-                format!("REASSIGN OWNED BY {r} TO CURRENT_USER"),
+                format!("REASSIGN OWNED BY {r} TO {}", quote_ident(&roles.owner)),
                 format!("DROP OWNED BY {r}"),
             ];
             run_all(&mut db, "hand over an expired login's objects", &sql).await?;
@@ -109,8 +97,15 @@ impl StaticServer {
         Ok(())
     }
 
-    /// CREATE ROLE and the database-level grants, on the admin connection.
-    async fn create_login(&self, admin: &mut PgConnection, login: &Login) -> Result<(), OltpError> {
+    /// CREATE ROLE and its group membership, on the admin connection. The
+    /// admin keeps INHERIT and SET on the login, so it can hand over what the
+    /// login owns when it expires.
+    async fn create_login(
+        &self,
+        admin: &mut PgConnection,
+        login: &Login,
+        roles: &DatabaseRoles,
+    ) -> Result<(), OltpError> {
         let until: String = sqlx::query_scalar(
             "SELECT to_char(to_timestamp($1::float8) AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') || '+00'",
         )
@@ -119,17 +114,23 @@ impl StaticServer {
         .await
         .map_err(pg_error("format the login's expiry"))?;
         let (r, d) = (quote_ident(&login.role), quote_ident(&login.database));
+        let group = roles.group(login.write);
         let limit = login.database_connection_limit.max(1);
-        let temporary = if login.write { ", TEMPORARY" } else { "" };
         let sql = [
             format!(
                 "CREATE ROLE {r} LOGIN NOINHERIT PASSWORD {} VALID UNTIL {} CONNECTION LIMIT {limit}",
                 quote_literal(&login.password),
                 quote_literal(&until)
             ),
+            format!("GRANT {r} TO CURRENT_USER WITH INHERIT TRUE, SET TRUE"),
+            // INHERIT for the group's CONNECT (the login itself is
+            // NOINHERIT); SET for the session role below.
+            format!(
+                "GRANT {} TO {r} WITH INHERIT TRUE, SET TRUE",
+                quote_ident(group)
+            ),
+            format!("ALTER ROLE {r} SET role = {}", quote_literal(group)),
             format!("ALTER DATABASE {d} CONNECTION LIMIT {limit}"),
-            format!("REVOKE CONNECT, TEMPORARY ON DATABASE {d} FROM PUBLIC"),
-            format!("GRANT CONNECT{temporary} ON DATABASE {d} TO {r}"),
         ];
         run_all(admin, "create the login", &sql).await
     }
@@ -174,19 +175,25 @@ impl DatabaseAdmin for StaticServer {
                 "the login is not named after its database".into(),
             ));
         }
+        let roles = DatabaseRoles::of(&login.database).map_err(refuse)?;
         let mut admin = self.admin().await?;
-        self.drop_expired(&mut admin, login).await?;
-        self.create_login(&mut admin, login).await?;
+        self.ensure_hardened(&mut admin, &login.database, &roles)
+            .await?;
+        self.drop_expired(&mut admin, login, &roles).await?;
+        self.create_login(&mut admin, login, &roles).await?;
+        // Objects the default privileges missed (made by older logins or by
+        // hand) still reach the login's group.
+        let group = roles.group(login.write);
         let mut db = self.connect_to(&login.database).await?;
         let schemas: Vec<String> = sqlx::query_scalar(USER_SCHEMAS)
             .fetch_all(&mut db)
             .await
             .map_err(pg_error("list the database's schemas"))?;
         for schema in schemas {
-            run_all(
+            run_tolerant(
                 &mut db,
-                "grant the login",
-                &schema_grants(&schema, &login.role, login.write),
+                "grant the login's group",
+                &schema_grants(&schema, group, login.write),
             )
             .await?;
         }
@@ -196,21 +203,5 @@ impl DatabaseAdmin for StaticServer {
     async fn dump(&self, database: &str, out: &Path) -> Result<u64, OltpError> {
         let mut db = self.connect_to(database).await?;
         super::dump::dump(&mut db, database, out).await
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn read_logins_get_no_write_grants() {
-        let read = schema_grants("app", "nl_x", false).join(";");
-        assert!(read.contains("GRANT SELECT ON ALL TABLES IN SCHEMA \"app\" TO \"nl_x\""));
-        assert!(!read.contains("INSERT") && !read.contains("CREATE"));
-        let write = schema_grants("app", "nl_x", true).join(";");
-        assert!(
-            write.contains("INSERT, UPDATE, DELETE") && write.contains("GRANT CREATE ON SCHEMA")
-        );
     }
 }

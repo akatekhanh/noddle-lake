@@ -10,6 +10,12 @@ description = "Operational Postgres behind the OltpProvider interface (ADR-014):
 name = "lake_oltp"
 path = "src/lib.rs"
 
+# Operator command: harden existing instance databases (ADR-037 default).
+# Never run by a service on startup.
+[[bin]]
+name = "lake-oltp-reconcile"
+path = "src/bin/lake-oltp-reconcile.rs"
+
 [features]
 # pgoutput encoders for other crates' tests.
 test-support = []

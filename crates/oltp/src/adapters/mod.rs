@@ -1,13 +1,19 @@
 //! Adapters of the OltpProvider interface. Only `static_server` exists: one
 //! Postgres server reached with one admin login (the dev stand-in for
-//! CloudNativePG, rollout.phase_3 scope_cuts).
+//! CloudNativePG, rollout.phase_3 scope_cuts). `harden` is the per-database
+//! isolation every provision applies; `reconcile` applies it to existing
+//! databases on an operator's request (ADR-037 default).
 
 mod admin;
 mod dump;
+mod harden;
+pub mod reconcile;
 mod session;
 pub mod static_server;
 
-pub use static_server::{ServerConfig, StaticServer};
+pub use harden::DatabaseState;
+pub use reconcile::{DatabaseReport, Outcome, ReconcileOptions};
+pub use static_server::{DatabaseLimits, ServerConfig, StaticServer};
 
 use crate::ports::OltpError;
 

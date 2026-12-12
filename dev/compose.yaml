@@ -81,16 +81,23 @@ services:
 
   # Operational Postgres for database instances (ADR-014; stands in for
   # CloudNativePG). Logical decoding feeds the change feed (core only, no extensions).
+  # max_slot_wal_keep_size caps the WAL one abandoned slot can pin, so it
+  # cannot fill the disk for every database on the server (ADR-037).
+  # oltp_admin is the operator's superuser; services connect as
+  # lake_oltp_admin (no superuser; dev/oltp-init.sql on a fresh volume,
+  # dev/oltp-roles.sh on an existing one) with LAKE_OLTP_PASSWORD.
   oltp:
     image: postgres:17
-    command: ["postgres", "-c", "wal_level=logical", "-c", "max_replication_slots=16", "-c", "max_wal_senders=16"]
+    command: ["postgres", "-c", "wal_level=logical", "-c", "max_replication_slots=16", "-c", "max_wal_senders=16", "-c", "max_slot_wal_keep_size=2GB"]
     environment:
       POSTGRES_USER: oltp_admin
-      POSTGRES_PASSWORD: ${LAKE_OLTP_PASSWORD:?set in .env}
+      POSTGRES_PASSWORD: ${LAKE_OLTP_SUPERUSER_PASSWORD:-${LAKE_OLTP_PASSWORD:?set in .env}}
       POSTGRES_DB: postgres
+      LAKE_OLTP_ADMIN_PASSWORD: ${LAKE_OLTP_PASSWORD:?set in .env}
     ports: ["127.0.0.1:${LAKE_OLTP_PORT:-5443}:5432"]
     volumes:
       - oltp:/var/lib/postgresql/data
+      - ./oltp-init.sql:/docker-entrypoint-initdb.d/10-roles.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U oltp_admin -d postgres"]
       interval: 2s

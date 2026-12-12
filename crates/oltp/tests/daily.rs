@@ -30,7 +30,7 @@ async fn admin_on(cfg: &ServerConfig, database: &str) -> PgConnection {
         None => PgConnectOptions::new()
             .host(&host)
             .port(port)
-            .username(&env("LAKE_OLTP_USER").unwrap_or_else(|| "oltp_admin".into()))
+            .username(&env("LAKE_OLTP_USER").unwrap_or_else(|| "lake_oltp_admin".into()))
             .password(&env("LAKE_OLTP_PASSWORD").unwrap_or_default()),
     };
     PgConnection::connect_with(&base.database(database))
