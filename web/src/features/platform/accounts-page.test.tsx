@@ -20,6 +20,16 @@ describe("AccountsPage", () => {
     expect(within(table).queryByRole("row", { name: /acme/ })).not.toBeInTheDocument();
   });
 
+  it("filters closing accounts on the server", async () => {
+    seedAccount({ name: "acme" });
+    seedAccount({ name: "globex", status: "closing" });
+    render("/platform/accounts?status=closing");
+    const table = await screen.findByRole("table", { name: "Accounts" });
+    const row = await within(table).findByRole("row", { name: /globex/ });
+    expect(within(row).getByText("Closing")).toBeInTheDocument();
+    expect(within(table).queryByRole("row", { name: /acme/ })).not.toBeInTheDocument();
+  });
+
   it("filters by mode on the client", async () => {
     seedAccount({ name: "acme", display_name: "Acme Corp", workspace_count: 3 });
     seedAccount({ name: "initech", deployment_mode: "byoc" });

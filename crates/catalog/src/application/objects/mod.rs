@@ -242,11 +242,11 @@ impl ObjectService {
         let g = self.core.guard(ops_of(kind)?.create, p).await?;
         let name = object_name(&req.name)?;
         let mut uow = self.core.begin(p.tenant).await?;
-        let (parent, parent_target) = self.parent(uow.as_mut(), p, kind, &req).await?;
+        let (parent, parent_target, root) = self.parent(uow.as_mut(), p, kind, &req).await?;
         access::require(&g, AccessPath::Create(kind), parent_target).await?;
         let id = self.core.new_id();
         let spec = self
-            .spec(&g, uow.as_mut(), (kind, id, &parent), &req.spec)
+            .spec(&g, uow.as_mut(), (kind, id, &parent, &root), &req.spec)
             .await?;
         let o = UcObject {
             id,
@@ -290,8 +290,8 @@ impl ObjectService {
         if let (Some(url), ObjectSpec::ExternalLocation { url: current, .. }) =
             (&req.url, &mut o.spec)
         {
-            let root = self.core.layout.managed_root();
-            *current = location_url(uow.as_mut(), &root, url, Some(o.id)).await?;
+            let roots = self.core.layout.managed_roots();
+            *current = location_url(uow.as_mut(), &roots, url, Some(o.id)).await?;
         }
         if let Some(new_name) = &req.new_name {
             o.name = object_name(new_name)?;
@@ -377,7 +377,10 @@ async fn transfer_owner(
 }
 
 /// Every tuple of a dropped object: grants, owner and parent link.
-async fn drop_tuples(uow: &mut dyn CatalogUnitOfWork, o: &UcObject) -> AppResult<Vec<TupleOp>> {
+pub(super) async fn drop_tuples(
+    uow: &mut dyn CatalogUnitOfWork,
+    o: &UcObject,
+) -> AppResult<Vec<TupleOp>> {
     let kind = o.kind();
     let authz = authz_of(kind)?;
     let on = object(authz, o.id);

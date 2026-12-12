@@ -18,9 +18,10 @@ use uuid::Uuid;
 
 use super::super::Core;
 use super::staff::guard;
+use super::usage_sources;
 use crate::domain::platform_ops::usage::{
     HourRun, Meter, UsageFilter, UsageGroup, UsageRecord, UsageRow, UsageSource, capacity_units,
-    compute_nu, hour_of, hours, record_id, running_by_hour, size_multiplier, warehouse_nu,
+    compute_nu, day_of, hour_of, hours, record_id, running_by_hour, size_multiplier, warehouse_nu,
 };
 use crate::ports::platform_ops::{ComputeTimeline, RunningObject};
 use lake_kernel::application::{AppError, AppResult};
@@ -35,12 +36,14 @@ pub const MAX_HOURS_PER_PASS: i64 = 24 * 7;
 /// Default summary window.
 pub const DEFAULT_DAYS: i64 = 30;
 
-const SOURCES: [&str; 5] = [
+const SOURCES: [&str; 7] = [
     "compute",
     "stream_ingest",
     "ai_tokens",
     "oltp",
     "serving_endpoint",
+    "serving",
+    "vector_search",
 ];
 
 /// A usage summary request (getPlatformUsage, getAccountUsage).
@@ -78,11 +81,11 @@ fn millis(raw: Option<i64>, name: &str) -> AppResult<Option<DateTime<Utc>>> {
     .transpose()
 }
 
-fn keys(pairs: Vec<(&str, Value)>) -> Map<String, Value> {
+pub(super) fn keys(pairs: Vec<(&str, Value)>) -> Map<String, Value> {
     pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect()
 }
 
-fn base(
+pub(super) fn base(
     meter: Meter,
     id: Uuid,
     hour: DateTime<Utc>,
@@ -149,7 +152,7 @@ fn compute_records(
 
 /// Running-time records of objects with no timeline (their current state
 /// counts for every hour of the window after their creation).
-fn sampled_records(
+pub(super) fn sampled_records(
     meter: Meter,
     objects: &[RunningObject],
     (from, to): (DateTime<Utc>, DateTime<Utc>),
@@ -207,7 +210,29 @@ impl UsageService {
             let records = self.records(source, from, to).await?;
             total += ledger.commit(source, &records, to).await?;
         }
+        total += self.storage_snapshot(until).await?;
         Ok(total)
+    }
+
+    /// managed_storage: one snapshot per UTC day of what the metastore
+    /// knows now (a past day cannot be measured, so a missed day stays
+    /// missing); the mark moves to the next day.
+    async fn storage_snapshot(&self, until: DateTime<Utc>) -> AppResult<u64> {
+        let ledger = &self.core.deps.platform.usage;
+        let day = day_of(until);
+        if ledger
+            .rolled_until(usage_sources::STORAGE)
+            .await?
+            .is_some_and(|mark| mark > day)
+        {
+            return Ok(0);
+        }
+        let catalogs = ledger.catalog_storage().await?;
+        let bucket = &self.core.deps.settings.bucket;
+        let records = usage_sources::storage_records(&catalogs, day, bucket);
+        ledger
+            .commit(usage_sources::STORAGE, &records, day + Duration::days(1))
+            .await
     }
 
     async fn records(
@@ -247,6 +272,10 @@ impl UsageService {
             "oltp" => {
                 let objects = ledger.database_instances().await?;
                 sampled_records(Meter::Oltp, &objects, (from, to), capacity_units)
+            }
+            "serving" => usage_sources::mart_records(&ledger.mart_refreshes(from, to).await?),
+            "vector_search" => {
+                usage_sources::vector_records(&ledger.vector_search_endpoints().await?, (from, to))
             }
             "serving_endpoint" => {
                 let objects = ledger.serving_endpoints().await?;

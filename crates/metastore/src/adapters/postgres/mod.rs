@@ -35,6 +35,7 @@ mod outbox;
 mod outbox_retry;
 mod platform_fleet;
 mod platform_records;
+mod platform_sources;
 mod platform_usage;
 mod policies;
 mod queue;

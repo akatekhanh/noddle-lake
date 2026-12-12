@@ -67,6 +67,22 @@ export const fakeMetastoreHandlers = [
     Object.assign(catalog, await request.json());
     return HttpResponse.json(catalog);
   }),
+  // deleteCatalog: the server's preconditions (system, instance catalog, non-empty managed without force).
+  http.delete(`${UC}/catalogs/:name`, ({ params, request }) => {
+    const name = String(params.name);
+    const catalog = db.current.catalogs.find((c) => c.name === name);
+    if (!catalog) return error(404, "NOT_FOUND", "no such catalog");
+    const force = new URL(request.url).searchParams.get("force") === "true";
+    if (catalog.catalog_type === "SYSTEM_CATALOG") return error(400, "FAILED_PRECONDITION", "the system catalog is read-only");
+    const foreign = catalog.catalog_type === "FOREIGN_CATALOG";
+    if (foreign && !catalog.connection_name) return error(400, "FAILED_PRECONDITION", `catalog ${name} is dropped with its database instance`);
+    const nonEmpty = db.current.schemas.some((s) => s.catalog_name === name);
+    if (!foreign && nonEmpty && !force) return error(400, "FAILED_PRECONDITION", `catalog ${name} is not empty; use force to drop its contents`);
+    db.current.catalogs = db.current.catalogs.filter((c) => c.name !== name);
+    db.current.schemas = db.current.schemas.filter((s) => s.catalog_name !== name);
+    db.current.tables = db.current.tables.filter((t) => t.catalog_name !== name);
+    return HttpResponse.json({});
+  }),
   http.get(`${UC}/bindings/catalog/:name`, ({ params }) => HttpResponse.json({ bindings: db.current.bindings[String(params.name)] ?? [] })),
   http.patch(`${UC}/bindings/catalog/:name`, async ({ params, request }) => {
     const body = (await request.json()) as UpdateWorkspaceBindings;

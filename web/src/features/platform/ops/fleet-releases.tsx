@@ -97,7 +97,7 @@ export function FleetReleases({ fleet, error, onRetry }: Props) {
 function CreateReleaseDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
   const create = useCreateRelease();
   const [version, setVersion] = useState("");
-  const [channel, setChannel] = useState("stable");
+  const [channel, setChannel] = useState<"stable" | "preview">("stable");
   const [notes, setNotes] = useState("");
   const close = (o: boolean) => {
     if (!o) {
@@ -138,7 +138,7 @@ function CreateReleaseDialog({ open, onOpenChange }: { open: boolean; onOpenChan
             id="release-channel"
             aria-label="Channel"
             value={channel}
-            onValueChange={setChannel}
+            onValueChange={(v) => setChannel(v === "preview" ? "preview" : "stable")}
             options={[
               { value: "stable", label: "Stable" },
               { value: "preview", label: "Preview" },

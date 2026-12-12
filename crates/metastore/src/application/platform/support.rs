@@ -53,6 +53,10 @@ impl SupportService {
         SupportService { core }
     }
 
+    pub(super) fn core(&self) -> &Core {
+        &self.core
+    }
+
     async fn get(&self, id: &str) -> AppResult<SupportAccess> {
         let uuid = parse_id(id)?;
         self.core

@@ -170,3 +170,27 @@ export type SecretKey = NonNullable<
   paths["/1.0/lake/secret-scopes/{id}/secrets"]["get"]["responses"]["200"]["content"]["application/json"]["secrets"]
 >[number];
 export type PersonalAccessToken = Schemas["PersonalAccessToken"];
+
+// Platform operations (phase 11, business-spec platform_operations): usage,
+// staff, support access, closures, notices and the fleet.
+export type Meter = Schemas["Meter"];
+export type UsageSummary = Schemas["UsageSummary"];
+export type UsageRow = UsageSummary["rows"][number];
+export type StaffMember = Schemas["StaffMember"];
+export type StaffRole = StaffMember["roles"][number];
+export type StaffAction = Schemas["StaffAction"];
+export type SupportAccess = Schemas["SupportAccess"];
+export type SupportState = SupportAccess["state"];
+export type SupportAccountView = Schemas["SupportAccountView"];
+export type AccountClosure = Schemas["AccountClosure"];
+export type ClosureState = AccountClosure["state"];
+export type Notice = Schemas["Notice"];
+export type NoticeKind = Notice["kind"];
+export type Release = Schemas["Release"];
+export type MaintenanceWindow = Schemas["MaintenanceWindow"];
+export type FleetSettings = Schemas["FleetSettings"];
+export type FeatureFlag = Schemas["FeatureFlag"];
+export type Fleet = Schemas["Fleet"];
+export type FleetPlane = Fleet["data_planes"][number];
+export type FleetAgent = FleetPlane["agents"][number];
+export type FleetAccount = Fleet["accounts"][number];

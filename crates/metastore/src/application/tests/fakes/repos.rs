@@ -7,7 +7,8 @@ use super::MemUow;
 use crate::domain::{AclLevel, Job, JobQuery};
 use crate::ports::JobRepository;
 use lake_catalog::domain::{
-    BindingType, Catalog, CatalogBinding, Metastore, Schema, SecurableKind, Table, TableState,
+    BindingType, Catalog, CatalogBinding, Metastore, Schema, SecurableKind, StorageOrphan, Table,
+    TableState,
 };
 use lake_catalog::ports::{
     CatalogRepository, GrantRepository, NewGrant, PointerSwap, TableRepository,
@@ -150,6 +151,28 @@ impl CatalogRepository for MemUow {
         self.work.schemas.push(s.clone());
         Ok(())
     }
+    async fn delete_schema(&mut self, schema: Uuid) -> AppResult<()> {
+        // The foreign keys of tables and uc_objects (0001, 0015).
+        let tables = self.work.tables.iter().any(|t| t.schema_id == schema);
+        let objects = (self.work.phase9.objects.iter()).any(|o| o.parent.schema_id == Some(schema));
+        if tables || objects {
+            return Err(AppError::internal("schema still has tables or objects"));
+        }
+        self.work.schemas.retain(|s| s.id != schema);
+        Ok(())
+    }
+    async fn delete_catalog(&mut self, catalog: Uuid) -> AppResult<()> {
+        if self.work.schemas.iter().any(|s| s.catalog_id == catalog) {
+            return Err(AppError::internal("catalog still has schemas"));
+        }
+        self.work.catalogs.retain(|c| c.id != catalog);
+        self.work.bindings.retain(|(c, _)| *c != catalog);
+        Ok(())
+    }
+    async fn record_orphans(&mut self, orphans: &[StorageOrphan]) -> AppResult<()> {
+        self.work.orphans.extend_from_slice(orphans);
+        Ok(())
+    }
 }
 
 #[async_trait]
@@ -215,6 +238,11 @@ impl TableRepository for MemUow {
     async fn delete_table(&mut self, id: Uuid) -> AppResult<()> {
         self.work.tables.retain(|t| t.id != id);
         Ok(())
+    }
+    async fn staged_tables(&mut self, schema: Uuid) -> AppResult<Vec<Table>> {
+        let staged = (self.work.tables.iter())
+            .filter(|t| t.schema_id == schema && t.state == TableState::Staged);
+        Ok(page(staged.cloned(), |t| t.name.clone(), None, usize::MAX))
     }
 }
 

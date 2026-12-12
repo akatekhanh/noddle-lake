@@ -182,20 +182,59 @@ impl Table {
     }
 }
 
-/// Managed storage layout: s3://<bucket>/metastore/<catalog_id>/<schema_id>/<table_id>/
+/// Managed storage layout (ADR-038 default, DB6). A catalog created now
+/// gets the root `s3://<bucket>/accounts/<account_id>/catalogs/<catalog_id>/`;
+/// one created before keeps `s3://<bucket>/metastore/<catalog_id>/`. The
+/// root is stored on the catalog row, and everything managed under a
+/// catalog (tables `<root><schema_id>/<table_id>`, volumes, models) is
+/// placed under the root the catalog was stored with, so old catalogs keep
+/// loading and writing where they always did. STS session policies are
+/// built from each location and do not change; the STS parent stays one
+/// for the whole bucket until per-account IAM is automated.
 #[derive(Clone, Debug)]
 pub struct StorageLayout {
     pub bucket: String,
 }
 
 impl StorageLayout {
-    pub fn catalog_root(&self, catalog: Uuid) -> String {
+    /// `s3://<bucket>/accounts/<account_id>/`: everything managed for one account.
+    pub fn account_root(&self, account: Uuid) -> String {
+        format!("s3://{}/accounts/{account}/", self.bucket)
+    }
+
+    /// The root of a catalog created now.
+    pub fn catalog_root(&self, account: Uuid, catalog: Uuid) -> String {
+        format!("{}catalogs/{catalog}/", self.account_root(account))
+    }
+
+    /// The root catalogs were created with before ADR-038.
+    pub fn legacy_catalog_root(&self, catalog: Uuid) -> String {
         format!("s3://{}/metastore/{catalog}/", self.bucket)
     }
 
+    /// The root a catalog's managed children go under: its stored root,
+    /// else (a row without one) the legacy root.
+    pub fn root_of(&self, c: &Catalog) -> String {
+        if c.storage_root.trim().is_empty() {
+            return self.legacy_catalog_root(c.id);
+        }
+        let mut root = c.storage_root.trim_end_matches('/').to_string();
+        root.push('/');
+        root
+    }
+
     /// Table location without a trailing slash, as Iceberg expects.
-    pub fn table_location(&self, catalog: Uuid, schema: Uuid, table: Uuid) -> String {
-        format!("s3://{}/metastore/{catalog}/{schema}/{table}", self.bucket)
+    pub fn table_location(&self, c: &Catalog, schema: Uuid, table: Uuid) -> String {
+        format!("{}{schema}/{table}", self.root_of(c))
+    }
+
+    /// The prefixes of managed storage no external location may overlap:
+    /// the legacy one and the per-account one.
+    pub fn managed_roots(&self) -> [String; 2] {
+        [
+            format!("s3://{}/metastore/", self.bucket),
+            format!("s3://{}/accounts/", self.bucket),
+        ]
     }
 }
 
@@ -237,10 +276,38 @@ mod tests {
         let l = StorageLayout {
             bucket: "lake".into(),
         };
-        let (c, s, t) = (Uuid::nil(), Uuid::nil(), Uuid::nil());
-        let loc = l.table_location(c, s, t);
+        let (a, c, s, t) = (
+            Uuid::from_u128(1),
+            Uuid::from_u128(2),
+            Uuid::nil(),
+            Uuid::nil(),
+        );
+        let root = l.catalog_root(a, c);
+        assert_eq!(root, format!("s3://lake/accounts/{a}/catalogs/{c}/"));
+        let catalog = |storage_root: &str| Catalog {
+            id: c,
+            metastore_id: Uuid::nil(),
+            name: "c".into(),
+            comment: None,
+            properties: BTreeMap::new(),
+            storage_root: storage_root.into(),
+            isolation_mode: IsolationMode::Open,
+            owner_subject: None,
+            foreign: None,
+            audit: Audit::new("o", chrono::Utc::now()),
+        };
+        let loc = l.table_location(&catalog(&root), s, t);
         let (bucket, prefix) = split_s3_url(&loc).unwrap();
         assert_eq!(bucket, "lake");
-        assert_eq!(prefix, format!("metastore/{c}/{s}/{t}/"));
+        assert_eq!(prefix, format!("accounts/{a}/catalogs/{c}/{s}/{t}/"));
+        // A catalog created before ADR-038 keeps its root.
+        let old = catalog(&l.legacy_catalog_root(c));
+        assert_eq!(
+            l.table_location(&old, s, t),
+            format!("s3://lake/metastore/{c}/{s}/{t}")
+        );
+        let unrooted = catalog("");
+        assert_eq!(l.root_of(&unrooted), l.legacy_catalog_root(c));
+        assert_eq!(l.root_of(&catalog("s3://lake/x")), "s3://lake/x/");
     }
 }

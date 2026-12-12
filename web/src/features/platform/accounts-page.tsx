@@ -16,14 +16,19 @@ const ANY = "any";
 
 const STATUS_OPTIONS: SelectOption[] = [
   { value: ANY, label: "Any status" },
+  { value: "trial", label: "Trial" },
   { value: "active", label: "Active" },
   { value: "suspended", label: "Suspended" },
+  { value: "closing", label: "Closing" },
+  { value: "deleted", label: "Deleted" },
 ];
+
+const STATUSES: AccountStatus[] = ["trial", "active", "suspended", "closing", "deleted"];
 
 const MODE_OPTIONS: SelectOption[] = [{ value: ANY, label: "Any mode" }, ...DEPLOYMENT_MODES.map((mode) => ({ value: mode, label: MODE_LABEL[mode] }))];
 
 function asStatus(value: string | null): AccountStatus | null {
-  return value === "active" || value === "suspended" ? value : null;
+  return STATUSES.find((status) => status === value) ?? null;
 }
 
 function asMode(value: string | null): DeploymentMode | null {

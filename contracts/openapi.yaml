@@ -176,6 +176,25 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/CatalogInfo" }
         default: { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteCatalog
+      tags: [catalog]
+      x-authz: [check catalog MANAGE]
+      description: >-
+        Drops a catalog. A managed catalog with schemas needs force, which
+        drops its schemas, tables, volumes, functions and models with their
+        grants and bindings; a foreign catalog's cached schemas go without
+        force. The system catalog is refused with PERMISSION_DENIED
+        (system_catalog_read_only); a database instance's catalog with
+        FAILED_PRECONDITION - it is dropped with its instance. Managed
+        storage is not deleted: its prefixes are recorded as storage orphans
+        (R-21).
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+        - { name: force, in: query, schema: { type: boolean, default: false } }
+      responses:
+        "200": { description: Deleted. }
+        default: { $ref: "#/components/responses/Error" }
   /2.1/unity-catalog/bindings/{securable_type}/{securable_name}:
     get:
       operationId: getBindings
@@ -480,9 +499,10 @@ paths:
       tags: [iceberg]
       x-authz: [check schema CREATE TABLE, check schema EXTERNAL USE SCHEMA when external]
       description: >-
-        Creates a managed Iceberg table at
-        s3://<bucket>/metastore/<catalog_id>/<schema_id>/<table_id>; a client
-        location is refused unless it equals that. stage-create records an
+        Creates a managed Iceberg table at <catalog storage root>/<schema_id>/<table_id>
+        (new catalogs: s3://<bucket>/accounts/<account_id>/catalogs/<catalog_id>/,
+        ADR-038 default; older ones keep s3://<bucket>/metastore/<catalog_id>/);
+        a client location is refused unless it equals that. stage-create records an
         invisible table that the first commit (assert-create) makes live.
       parameters:
         - $ref: "#/components/parameters/Catalog"
@@ -616,6 +636,7 @@ paths:
     get:
       operationId: listJobs
       tags: [jobs]
+      x-support-read: true
       x-product: lakehouse
       x-authz: [filter job CAN_VIEW]
       description: >-
@@ -694,6 +715,7 @@ paths:
     get:
       operationId: getJob
       tags: [jobs]
+      x-support-read: true
       x-product: lakehouse
       x-authz: [check job CAN_VIEW]
       parameters:
@@ -725,6 +747,7 @@ paths:
     get:
       operationId: getJobPermissions
       tags: [jobs]
+      x-support-read: true
       x-product: lakehouse
       x-authz: [check job CAN_MANAGE]
       parameters:
@@ -761,6 +784,7 @@ paths:
     get:
       operationId: listWorkspaces
       tags: [workspaces]
+      x-support-read: true
       x-authz: [filter workspace MEMBER]
       parameters:
         - $ref: "#/components/parameters/MaxResults"
@@ -811,6 +835,7 @@ paths:
     get:
       operationId: getWorkspace
       tags: [workspaces]
+      x-support-read: true
       x-authz: [check workspace MEMBER]
       parameters:
         - $ref: "#/components/parameters/WorkspaceId"
@@ -825,6 +850,7 @@ paths:
     get:
       operationId: listWorkspaceMembers
       tags: [workspaces]
+      x-support-read: true
       x-authz: [check workspace MEMBER]
       description: >-
         Explicit member rows. The default workspace is also open to every
@@ -864,6 +890,7 @@ paths:
     get:
       operationId: listGroups
       tags: [identity]
+      x-support-read: true
       x-authz: [authenticated]
       parameters:
         - { name: filter, in: query, schema: { type: string }, description: 'Only displayName eq "<name>" is supported.' }
@@ -903,6 +930,7 @@ paths:
     get:
       operationId: getGroup
       tags: [identity]
+      x-support-read: true
       x-authz: [authenticated]
       parameters:
         - $ref: "#/components/parameters/GroupId"
@@ -976,6 +1004,7 @@ paths:
     get:
       operationId: listMarts
       tags: [serving]
+      x-support-read: true
       x-product: lakehouse
       x-authz: [filter table SELECT]
       description: Marts of the calling workspace whose source table the caller may SELECT.
@@ -1217,6 +1246,7 @@ paths:
     get:
       operationId: listDatabaseInstances
       tags: [oltp]
+      x-support-read: true
       x-product: lakehouse
       x-authz: [filter database_instance CAN_USE]
       description: Instances of the calling workspace the caller can use, by name.
@@ -1260,6 +1290,7 @@ paths:
     get:
       operationId: getDatabaseInstance
       tags: [oltp]
+      x-support-read: true
       x-product: lakehouse
       x-authz: [check database_instance CAN_USE]
       parameters:
@@ -1293,6 +1324,7 @@ paths:
     get:
       operationId: getDatabaseInstancePermissions
       tags: [oltp]
+      x-support-read: true
       x-product: lakehouse
       x-authz: [check database_instance CAN_MANAGE]
       description: The instance's ACL (business-spec workspace_objects database_instance), like getJobPermissions.
@@ -1335,6 +1367,7 @@ paths:
     get:
       operationId: listSyncedTables
       tags: [oltp]
+      x-support-read: true
       x-product: lakehouse
       x-authz: [check database_instance CAN_USE]
       description: Synced tables of one instance, by target table.
@@ -1381,6 +1414,7 @@ paths:
     get:
       operationId: getSyncedTable
       tags: [oltp]
+      x-support-read: true
       x-product: lakehouse
       x-authz: [check database_instance CAN_USE]
       parameters:
@@ -1440,6 +1474,7 @@ paths:
     get:
       operationId: listChangeFeeds
       tags: [oltp]
+      x-support-read: true
       x-product: lakehouse
       x-authz: [check database_instance CAN_USE]
       description: Change feeds of one instance, by source table.
@@ -1485,6 +1520,7 @@ paths:
     get:
       operationId: getChangeFeed
       tags: [oltp]
+      x-support-read: true
       x-product: lakehouse
       x-authz: [check database_instance CAN_USE]
       parameters:
@@ -1538,6 +1574,7 @@ paths:
     get:
       operationId: getCurrentPrincipal
       tags: [workspaces]
+      x-support-read: true
       x-authz: [authenticated]
       description: >-
         The caller - principal id and name, whether it is an ACCOUNT_ADMIN,
@@ -1604,6 +1641,7 @@ paths:
     get:
       operationId: listAccountWorkspaces
       tags: [workspaces]
+      x-support-read: true
       x-authz: [check account ACCOUNT_ADMIN]
       description: >-
         Every workspace of the account with member counts, for the account
@@ -1624,6 +1662,7 @@ paths:
     get:
       operationId: listAccountWorkspaceMembers
       tags: [workspaces]
+      x-support-read: true
       x-authz: [check account ACCOUNT_ADMIN]
       description: >-
         Members of any workspace of the account, for the account console.
@@ -1643,6 +1682,7 @@ paths:
     get:
       operationId: getDataPlanes
       tags: [workspaces]
+      x-support-read: true
       x-authz: [check account ACCOUNT_ADMIN]
       description: >-
         The deployment mode and the data-plane agents currently connected
@@ -1660,6 +1700,7 @@ paths:
     get:
       operationId: listAuditEvents
       tags: [audit]
+      x-support-read: true
       x-authz: [check account ACCOUNT_ADMIN]
       description: >-
         The account's audit events (business-spec audit), newest first
@@ -1690,6 +1731,7 @@ paths:
     get:
       operationId: listWorkspaceAuditEvents
       tags: [audit]
+      x-support-read: true
       x-authz: [check workspace WORKSPACE_ADMIN]
       description: >-
         Audit events whose calling workspace is this workspace, for its
@@ -1715,6 +1757,7 @@ paths:
     get:
       operationId: listSystemTables
       tags: [system]
+      x-support-read: true
       x-authz: [check account ACCOUNT_ADMIN]
       description: >-
         The system tables (business-spec system_catalog) with their columns
@@ -1733,6 +1776,7 @@ paths:
     get:
       operationId: listEngines
       tags: [compute]
+      x-support-read: true
       x-authz: [check workspace MEMBER]
       description: The engines the calling workspace's account may use (business-spec compute.engines) - DuckDB always, add-ons only when enabled - with the kinds and run modes each supports.
       responses:
@@ -1750,6 +1794,7 @@ paths:
     get:
       operationId: listComputes
       tags: [compute]
+      x-support-read: true
       x-authz: [check workspace MEMBER]
       description: Computes of the calling workspace the caller has at least CAN_USE on (workspace admins see all). WORKSPACE_ACCESS or SQL_ACCESS; with SQL_ACCESS alone only sql_warehouse computes are listed (getCompute of a job pool is PERMISSION_DENIED).
       parameters:
@@ -1794,6 +1839,7 @@ paths:
     get:
       operationId: getCompute
       tags: [compute]
+      x-support-read: true
       x-authz: [check compute CAN_USE]
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
@@ -1844,6 +1890,7 @@ paths:
     get:
       operationId: getComputePermissions
       tags: [compute]
+      x-support-read: true
       x-authz: [check compute CAN_MANAGE]
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
@@ -1949,6 +1996,7 @@ paths:
     get:
       operationId: getComputeHealth
       tags: [insights]
+      x-support-read: true
       x-authz: [check compute CAN_MONITOR]
       description: Compute health (business-spec insights.compute_health) - state timeline, running and queued jobs, worker CPU, memory and spill, failures and restarts, agents' last heartbeat.
       parameters:
@@ -2097,6 +2145,7 @@ paths:
     get:
       operationId: getAccountSummary
       tags: [workspaces]
+      x-support-read: true
       x-authz: [check account ACCOUNT_ADMIN]
       description: The calling account for its own admins - name, mode, status, quotas and usage (business-spec tenancy.quotas).
       responses:
@@ -2110,6 +2159,7 @@ paths:
     get:
       operationId: listDataPlaneRegistrations
       tags: [workspaces]
+      x-support-read: true
       x-authz: [check account ACCOUNT_ADMIN]
       description: The account's data planes and their registered agents (business-spec tenancy.data_planes), with revocation state.
       responses:
@@ -2262,6 +2312,7 @@ paths:
     get:
       operationId: listWorkflows
       tags: [workflows]
+      x-support-read: true
       x-product: lakehouse
       x-authz: [check workspace MEMBER]
       description: Workflows of the calling workspace the caller has at least CAN_VIEW on, with their trigger and last run.
@@ -2305,6 +2356,7 @@ paths:
     get:
       operationId: getWorkflow
       tags: [workflows]
+      x-support-read: true
       x-product: lakehouse
       x-authz: [check workflow CAN_VIEW]
       parameters:
@@ -2351,6 +2403,7 @@ paths:
     get:
       operationId: getWorkflowPermissions
       tags: [workflows]
+      x-support-read: true
       x-product: lakehouse
       x-authz: [check workflow CAN_MANAGE]
       parameters:
@@ -2412,6 +2465,7 @@ paths:
     get:
       operationId: listWorkflowRuns
       tags: [workflows]
+      x-support-read: true
       x-product: lakehouse
       x-authz: [check workflow CAN_VIEW]
       parameters:
@@ -2457,6 +2511,7 @@ paths:
     get:
       operationId: getWorkflowRun
       tags: [workflows]
+      x-support-read: true
       x-product: lakehouse
       x-authz: [check workflow CAN_VIEW]
       parameters:
@@ -2618,6 +2673,7 @@ paths:
     get:
       operationId: listQueryHistory
       tags: [insights]
+      x-support-read: true
       x-product: lakehouse
       x-authz: [check workspace MEMBER, filter compute CAN_MONITOR]
       description: >-
@@ -2699,6 +2755,7 @@ paths:
     get:
       operationId: listDatabaseBackups
       tags: [oltp]
+      x-support-read: true
       x-product: lakehouse
       x-authz: [check database_instance CAN_USE]
       parameters:
@@ -2730,6 +2787,7 @@ paths:
     get:
       operationId: listServingEndpoints
       tags: [ai]
+      x-support-read: true
       x-product: ai
       x-authz: [check workspace MEMBER]
       responses:
@@ -2762,6 +2820,7 @@ paths:
     get:
       operationId: getServingEndpoint
       tags: [ai]
+      x-support-read: true
       x-product: ai
       x-authz: [check serving_endpoint CAN_VIEW]
       parameters:
@@ -2808,6 +2867,7 @@ paths:
     get:
       operationId: getServingEndpointUsage
       tags: [ai]
+      x-support-read: true
       x-product: ai
       x-authz: [check serving_endpoint CAN_VIEW]
       parameters:
@@ -2892,6 +2952,7 @@ paths:
     get:
       operationId: listVectorSearchEndpoints
       tags: [ai]
+      x-support-read: true
       x-product: ai
       x-authz: [check workspace MEMBER]
       responses:
@@ -2934,6 +2995,7 @@ paths:
     get:
       operationId: listVectorIndexes
       tags: [ai]
+      x-support-read: true
       x-product: ai
       x-authz: [filter table SELECT]
       parameters:
@@ -2968,6 +3030,7 @@ paths:
     get:
       operationId: getVectorIndex
       tags: [ai]
+      x-support-read: true
       x-product: ai
       x-authz: [check table SELECT]
       parameters:
@@ -3695,6 +3758,7 @@ paths:
     get:
       operationId: listUsers
       tags: [identity]
+      x-support-read: true
       x-authz: [authenticated]
       parameters:
         - { name: filter, in: query, schema: { type: string } }
@@ -3728,6 +3792,7 @@ paths:
     get:
       operationId: getUser
       tags: [identity]
+      x-support-read: true
       x-authz: [authenticated]
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
@@ -3770,6 +3835,7 @@ paths:
     get:
       operationId: listServicePrincipals
       tags: [identity]
+      x-support-read: true
       x-authz: [authenticated]
       parameters:
         - { name: filter, in: query, schema: { type: string } }
@@ -3803,6 +3869,7 @@ paths:
     get:
       operationId: getServicePrincipal
       tags: [identity]
+      x-support-read: true
       x-authz: [authenticated]
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
@@ -3940,6 +4007,7 @@ paths:
     get:
       operationId: listWorkspaceAssignments
       tags: [workspaces]
+      x-support-read: true
       x-authz: [check workspace WORKSPACE_ADMIN]
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
@@ -3986,6 +4054,7 @@ paths:
     get:
       operationId: getObjectPermissions
       tags: [permissions]
+      x-support-read: true
       x-authz: [check workspace MEMBER]
       description: The object's ACL with inherited entries (business-spec permissions_api); needs the object type's CAN_MANAGE (MANAGE for secret scopes).
       parameters:
@@ -4044,6 +4113,7 @@ paths:
     get:
       operationId: getObjectPermissionLevels
       tags: [permissions]
+      x-support-read: true
       x-authz: [check workspace MEMBER]
       parameters:
         - { name: object_type, in: path, required: true, schema: { type: string, enum: [jobs, workflows, computes, compute-policies, database-instances, secret-scopes, tokens, serving-endpoints, vector-search-endpoints] } }
@@ -4059,6 +4129,7 @@ paths:
     get:
       operationId: listComputePolicies
       tags: [permissions]
+      x-support-read: true
       x-authz: [check workspace MEMBER]
       description: Compute policies (business-spec compute rules) - limits on engines, sizes, max_workers, serverless, auto-stop.
       responses:
@@ -4521,6 +4592,7 @@ paths:
     get:
       operationId: getAccountUsage
       tags: [billing]
+      x-support-read: true
       x-authz: [check account ACCOUNT_ADMIN]
       description: The calling account's usage summary (same shape as getPlatformUsage, account fixed).
       parameters:
@@ -4536,6 +4608,7 @@ paths:
     get:
       operationId: listAccountSupportAccess
       tags: [billing]
+      x-support-read: true
       x-authz: [check account ACCOUNT_ADMIN]
       responses:
         "200": { $ref: "#/components/responses/SupportAccessList" }
@@ -4573,6 +4646,7 @@ paths:
     get:
       operationId: getAccountClosure
       tags: [billing]
+      x-support-read: true
       x-authz: [check account ACCOUNT_ADMIN]
       responses:
         "200":
@@ -4603,27 +4677,13 @@ paths:
     get:
       operationId: listActiveNotices
       tags: [billing]
+      x-support-read: true
       x-authz: [authenticated]
       description: Notices active now for the caller's account (account and workspace consoles show them as banners).
       responses:
         "200": { $ref: "#/components/responses/NoticeList" }
         default: { $ref: "#/components/responses/Error" }
-x-planned-operations:
-  /2.1/unity-catalog/catalogs/{name}:
-    delete:
-      operationId: deleteCatalog
-      tags: [catalog]
-      x-authz: [check catalog MANAGE]
-      description: >-
-        Drops a catalog (with force, its schemas and tables too). The system
-        catalog and a database instance's catalog are refused with
-        FAILED_PRECONDITION - the latter is dropped with its instance.
-      parameters:
-        - { name: name, in: path, required: true, schema: { type: string } }
-        - { name: force, in: query, schema: { type: boolean, default: false } }
-      responses:
-        "200": { description: Deleted. }
-        default: { $ref: "#/components/responses/Error" }
+x-planned-operations: {}
   # x-product (business-spec product_rules): an operation that belongs to one
   # product carries `x-product: lakehouse` or `x-product: ai`; the gate
   # refuses it with PERMISSION_DENIED in a workspace without that product.
@@ -4667,6 +4727,14 @@ components:
         agent.proto): HMAC-SHA256 under LAKE_TOKEN_KEY over claims
         {sub, acc, ws, job, exp}, in the DataToken wire format; it acts as an
         internal caller for `sub` in workspace `ws` until `exp`.
+        `devsupport:<staff>@<support access id>[/<workspace>]` is a staff
+        member holding SUPPORT or PLATFORM_ADMIN acting under one of their
+        own support access grants, looked up on every call (approved and
+        unexpired, else PERMISSION_DENIED; unknown grant UNAUTHENTICATED).
+        The caller is principal `support:<staff>` in the grant's account,
+        admitted with GET into the operations marked `x-support-read: true`
+        only, and evaluated there as the account's ACCOUNT_ADMIN and a
+        MEMBER of the calling workspace (contextual tuples, never stored).
     dataToken:
       type: http
       scheme: bearer
@@ -4811,6 +4879,7 @@ components:
           description: Extension (ADR-003 layer 3).
         browse_only: { type: boolean }
         connection_name: { type: [string, "null"], description: The connection a FOREIGN_CATALOG reads through; null for other catalogs and for a database instance's catalog. }
+        database_instance_id: { type: [string, "null"], format: uuid, description: "Set on a database instance's catalog (oltp_<instance>); null otherwise." }
         options: { type: object, additionalProperties: { type: string }, description: "Foreign catalog options, e.g. database." }
         catalog_type:
           type: string
@@ -5860,7 +5929,7 @@ components:
         path: { type: string, description: Request path without the query string. }
         status_code: { type: integer }
         error_code: { type: [string, "null"], description: "The error code of an error response (ErrorResponse error_code, Iceberg error type, or SCIM scimType)." }
-        request_params: { type: [object, "null"], description: "JSON body of an operation marked x-audit-request-body; {truncated: true} past 16 KiB or when the body is not JSON." }
+        request_params: { type: [object, "null"], description: "JSON body of an operation marked x-audit-request-body; {truncated: true} past 16 KiB or when the body is not JSON. A call made under support access has principal support:<staff> and request_params.support_access_id (the grant)." }
     AuditEventList:
       type: object
       required: [events]

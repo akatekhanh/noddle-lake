@@ -2,7 +2,7 @@
 
 import { Card, DataTable, EmptyState, ErrorBanner, SlideOver, StatusPill, type Column } from "@/components/kit";
 import { AccountStatusPill } from "@/features/tenancy/account-status";
-import type { SupportView } from "@/lib/api/endpoints/platform-ops";
+import type { SupportAccountView as SupportView } from "@/lib/api/types";
 import { formatTimestamp } from "@/lib/format";
 import { useSupportView } from "../ops-queries";
 import { Facts } from "./facts";
@@ -58,6 +58,14 @@ export function SupportViewSlideOver({ id, onClose }: { id: string | null; onClo
             />
           </Card>
           <p className="text-xs text-muted">This view was recorded in the account&apos;s audit log.</p>
+          <p className="text-xs text-muted">
+            While the grant is active, the account&apos;s read-only APIs accept the development token{" "}
+            <span className="font-mono break-all">
+              devsupport:{data.access.requested_by}@{data.access.id}
+            </span>{" "}
+            (add <span className="font-mono">/&lt;workspace&gt;</span> to call from a workspace). Every call is recorded in the account&apos;s audit log as
+            support:{data.access.requested_by}, with the grant id.
+          </p>
         </div>
       ) : null}
     </SlideOver>

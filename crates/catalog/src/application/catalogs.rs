@@ -169,7 +169,7 @@ impl CatalogService {
             name: name.to_string(),
             comment: req.comment,
             properties: req.properties,
-            storage_root: self.core.layout.catalog_root(id),
+            storage_root: self.core.layout.catalog_root(p.tenant.account_id, id),
             isolation_mode: IsolationMode::Open,
             // RelationTuple::owner below writes the creator as a user.
             owner_subject: Some(user(&p.name)),

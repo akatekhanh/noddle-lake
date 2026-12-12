@@ -39,6 +39,15 @@ export async function updateCatalog(name: string, body: UpdateCatalog): Promise<
   return unwrap(await http().PATCH("/2.1/unity-catalog/catalogs/{name}", { params: { path: { name } }, body }));
 }
 
+/**
+ * Drops a catalog (MANAGE). Without `force` a managed catalog must be empty;
+ * a foreign catalog drops without it. The system catalog and a database
+ * instance's catalog are refused (FAILED_PRECONDITION).
+ */
+export async function deleteCatalog(name: string, force = false): Promise<void> {
+  unwrap(await http().DELETE("/2.1/unity-catalog/catalogs/{name}", { params: { path: { name }, query: { force } } }));
+}
+
 export async function getBindings(catalog: string): Promise<WorkspaceBindings> {
   return unwrap(
     await http().GET("/2.1/unity-catalog/bindings/{securable_type}/{securable_name}", {

@@ -81,10 +81,10 @@ function totals(rows: UsageRow[]): { meter: string; unit: string; quantity: numb
 }
 
 function groupColumn(by: UsageGroup, nameOf: Props["nameOf"]): Column<UsageRow> {
-  const id = (v: string | null) => v ?? "-";
+  const id = (v: string | null | undefined) => v ?? "-";
   switch (by) {
     case "day":
-      return { id: "day", header: "Day (UTC)", cell: (r) => (r.day === null ? "-" : new Date(r.day).toISOString().slice(0, 10)), sortValue: (r) => r.day ?? 0 };
+      return { id: "day", header: "Day (UTC)", cell: (r) => (r.day == null ? "-" : new Date(r.day).toISOString().slice(0, 10)), sortValue: (r) => r.day ?? 0 };
     case "account":
       return { id: "account", header: "Account", flex: true, cell: (r) => (r.account_id ? (nameOf?.("account", r.account_id) ?? r.account_id) : "-"), sortValue: (r) => id(r.account_id) };
     case "workspace":
@@ -141,7 +141,7 @@ export function UsageView({ title, description, groups, by, days, summary, error
             <EmptyState
               kind="no-data"
               title="No usage in this window"
-              description="Usage is rolled up hourly from compute running time, stream ingest, AI gateway tokens, OLTP instances and serving endpoints."
+              description="Usage is rolled up hourly from compute running time, stream ingest, AI gateway tokens, OLTP instances, serving endpoints, mart refreshes and vector search endpoints; managed storage is a daily snapshot."
             />
           }
         />

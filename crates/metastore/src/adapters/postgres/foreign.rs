@@ -109,15 +109,6 @@ impl ForeignRepository for PgUnitOfWork {
         Ok(())
     }
 
-    async fn delete_schema(&mut self, schema: Uuid) -> AppResult<()> {
-        sqlx::query("DELETE FROM schemas WHERE id = $1")
-            .bind(schema)
-            .execute(&mut *self.tx)
-            .await
-            .map_err(db_err)?;
-        Ok(())
-    }
-
     async fn catalogs_using(&mut self, connection: Uuid) -> AppResult<Vec<String>> {
         let rows: Vec<(String,)> = sqlx::query_as(
             "SELECT name FROM catalogs WHERE connection_id = $1 ORDER BY name COLLATE \"C\"",
@@ -137,16 +128,6 @@ impl ForeignRepository for PgUnitOfWork {
                 .await
                 .map_err(db_err)?;
         Ok(row.map(|(n,)| n))
-    }
-
-    async fn delete_catalog(&mut self, catalog: Uuid) -> AppResult<()> {
-        // Bindings and the listing state cascade (0002, 0027).
-        sqlx::query("DELETE FROM catalogs WHERE id = $1 AND foreign_database IS NOT NULL")
-            .bind(catalog)
-            .execute(&mut *self.tx)
-            .await
-            .map_err(db_err)?;
-        Ok(())
     }
 }
 

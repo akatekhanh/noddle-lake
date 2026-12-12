@@ -14,8 +14,8 @@ use crate::domain::platform_ops::staff::StaffAction;
 use crate::domain::platform_ops::support::SupportAccess;
 use crate::domain::platform_ops::usage::{UsageFilter, UsageGroup, UsageRecord, UsageRow};
 use crate::ports::platform_ops::{
-    AiUsageHour, ComputeTimeline, FleetPlane, FleetRecords, RunningObject, StaffActions,
-    StaffRecords, StreamIngestRun, UsageLedger,
+    AiUsageHour, CatalogStorage, ComputeTimeline, FleetPlane, FleetRecords, MartRefresh,
+    RunningObject, StaffActions, StaffRecords, StreamIngestRun, UsageLedger,
 };
 use lake_kernel::application::AppResult;
 
@@ -67,6 +67,19 @@ impl UsageLedger for MemPlatform {
         Ok(Vec::new())
     }
     async fn serving_endpoints(&self) -> AppResult<Vec<RunningObject>> {
+        Ok(Vec::new())
+    }
+    async fn catalog_storage(&self) -> AppResult<Vec<CatalogStorage>> {
+        Ok(Vec::new())
+    }
+    async fn mart_refreshes(
+        &self,
+        _from: DateTime<Utc>,
+        _to: DateTime<Utc>,
+    ) -> AppResult<Vec<MartRefresh>> {
+        Ok(Vec::new())
+    }
+    async fn vector_search_endpoints(&self) -> AppResult<Vec<(RunningObject, i64)>> {
         Ok(Vec::new())
     }
     async fn commit(

@@ -182,4 +182,16 @@ impl TableRepository for PgUnitOfWork {
             .map_err(db_err)?;
         Ok(())
     }
+
+    async fn staged_tables(&mut self, schema: Uuid) -> AppResult<Vec<Table>> {
+        let sql = format!(
+            "{SELECT} WHERE t.schema_id = $1 AND t.state = 'staged' ORDER BY t.name COLLATE \"C\""
+        );
+        let rows: Vec<TableRow> = sqlx::query_as(&sql)
+            .bind(schema)
+            .fetch_all(&mut *self.tx)
+            .await
+            .map_err(db_err)?;
+        Ok(rows.into_iter().map(Into::into).collect())
+    }
 }

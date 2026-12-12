@@ -150,7 +150,7 @@ impl SystemService {
             name: SYSTEM_CATALOG.to_string(),
             comment: Some(CATALOG_COMMENT.to_string()),
             properties: Default::default(),
-            storage_root: self.core.layout.catalog_root(id),
+            storage_root: self.core.layout.catalog_root(tenant.account_id, id),
             isolation_mode: IsolationMode::Open,
             owner_subject: Some(user(SYSTEM_PRINCIPAL)),
             foreign: None,

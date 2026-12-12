@@ -357,6 +357,9 @@ async fn drive_later_phases(h: &Harness, op: &str, p: &Principal, ids: &Seeded) 
     if outcome.is_none() {
         outcome = super::ai::drive_ai(h, op, p).await;
     }
+    if outcome.is_none() {
+        outcome = super::catalog_drop::drive_catalog_drop(h, op, p).await;
+    }
     outcome
 }
 

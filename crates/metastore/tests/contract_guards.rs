@@ -413,3 +413,36 @@ fn error_codes_match_the_api_on_every_service() {
         assert!(unknown.is_empty(), "{gateway} renders {unknown:?}");
     }
 }
+
+/// The support-access gate admits exactly the operations marked
+/// `x-support-read: true`, and each of them is a GET (platform_operations
+/// support_access).
+#[test]
+fn support_reads_are_exactly_the_x_support_read_marks() {
+    use lake_metastore::application::platform::support_reads::SUPPORT_READ_OPERATIONS;
+    let api = contract("openapi.yaml");
+    let mut marked = BTreeSet::new();
+    for (_, ops) in api["paths"].as_mapping().expect("paths") {
+        for (method, op) in ops.as_mapping().unwrap() {
+            if op["x-support-read"].as_bool() == Some(true) {
+                let id = op["operationId"].as_str().unwrap();
+                assert_eq!(
+                    method.as_str(),
+                    Some("get"),
+                    "{id} is support-read but not a GET"
+                );
+                marked.insert(id.to_string());
+            }
+        }
+    }
+    let ours: BTreeSet<String> = SUPPORT_READ_OPERATIONS
+        .iter()
+        .map(|o| o.to_string())
+        .collect();
+    assert_eq!(
+        ours.len(),
+        SUPPORT_READ_OPERATIONS.len(),
+        "duplicate operation"
+    );
+    assert_eq!(ours, marked);
+}

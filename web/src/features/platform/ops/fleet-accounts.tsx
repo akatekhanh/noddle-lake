@@ -12,7 +12,7 @@ const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const EVERY = "every";
 
 export function windowLabel(w: MaintenanceWindow): string {
-  const day = w.day === null ? "Daily" : DAYS[w.day];
+  const day = w.day == null ? "Daily" : DAYS[w.day];
   return `${day} ${String(w.start_hour).padStart(2, "0")}:00 UTC, ${w.hours} h`;
 }
 
@@ -66,9 +66,9 @@ function SettingsDialog({ row, onClose }: { row: FleetAccount; onClose: () => vo
   const flag = useSetFeatureFlag(row.account.id);
   const { toast } = useToast();
   const s = row.settings;
-  const [channel, setChannel] = useState<string>(s.release_channel);
-  const [ring, setRing] = useState<string>(s.ring);
-  const [day, setDay] = useState(s.maintenance_window.day === null ? EVERY : String(s.maintenance_window.day));
+  const [channel, setChannel] = useState(s.release_channel);
+  const [ring, setRing] = useState(s.ring);
+  const [day, setDay] = useState(s.maintenance_window.day == null ? EVERY : String(s.maintenance_window.day));
   const [start, setStart] = useState(String(s.maintenance_window.start_hour));
   const [hours, setHours] = useState(String(s.maintenance_window.hours));
   const [newFlag, setNewFlag] = useState("");
@@ -109,10 +109,10 @@ function SettingsDialog({ row, onClose }: { row: FleetAccount; onClose: () => vo
         {flag.error ? <ErrorBanner error={flag.error} /> : null}
         <div className="grid grid-cols-2 gap-3">
           <Field id="fleet-channel" label="Channel">
-            <Select id="fleet-channel" aria-label="Channel" value={channel} onValueChange={setChannel} options={[{ value: "stable", label: "Stable" }, { value: "preview", label: "Preview" }]} />
+            <Select id="fleet-channel" aria-label="Channel" value={channel} onValueChange={(v) => setChannel(v === "preview" ? "preview" : "stable")} options={[{ value: "stable", label: "Stable" }, { value: "preview", label: "Preview" }]} />
           </Field>
           <Field id="fleet-ring" label="Ring">
-            <Select id="fleet-ring" aria-label="Ring" value={ring} onValueChange={setRing} options={[{ value: "canary", label: "Canary" }, { value: "general", label: "General" }]} />
+            <Select id="fleet-ring" aria-label="Ring" value={ring} onValueChange={(v) => setRing(v === "canary" ? "canary" : "general")} options={[{ value: "canary", label: "Canary" }, { value: "general", label: "General" }]} />
           </Field>
         </div>
         <div className="grid grid-cols-3 gap-3">

@@ -12,9 +12,11 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::db_err;
+use super::platform_sources;
 use crate::domain::platform_ops::usage::{Meter, UsageFilter, UsageGroup, UsageRecord, UsageRow};
 use crate::ports::platform_ops::{
-    AiUsageHour, ComputeTimeline, RunningObject, StreamIngestRun, UsageLedger,
+    AiUsageHour, CatalogStorage, ComputeTimeline, MartRefresh, RunningObject, StreamIngestRun,
+    UsageLedger,
 };
 use lake_kernel::application::{AppError, AppResult};
 
@@ -296,6 +298,22 @@ impl UsageLedger for PgUsageLedger {
             .await
             .map_err(db_err)?;
         Ok(running(rows))
+    }
+
+    async fn catalog_storage(&self) -> AppResult<Vec<CatalogStorage>> {
+        platform_sources::catalog_storage(&self.pool).await
+    }
+
+    async fn mart_refreshes(
+        &self,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> AppResult<Vec<MartRefresh>> {
+        platform_sources::mart_refreshes(&self.pool, from, to).await
+    }
+
+    async fn vector_search_endpoints(&self) -> AppResult<Vec<(RunningObject, i64)>> {
+        platform_sources::vector_search_endpoints(&self.pool).await
     }
 
     async fn commit(

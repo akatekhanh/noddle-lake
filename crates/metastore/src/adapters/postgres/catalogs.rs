@@ -11,7 +11,7 @@ use super::{PgUnitOfWork, db_err};
 use lake_catalog::domain::foreign::{ForeignOrigin, ForeignSource};
 use lake_catalog::domain::securable::Audit;
 use lake_catalog::domain::{
-    BindingType, Catalog, CatalogBinding, IsolationMode, Metastore, Schema,
+    BindingType, Catalog, CatalogBinding, IsolationMode, Metastore, Schema, StorageOrphan,
 };
 use lake_catalog::ports::CatalogRepository;
 use lake_kernel::application::AppResult;
@@ -320,6 +320,47 @@ impl CatalogRepository for PgUnitOfWork {
         .await
         .map_err(db_err)?;
         Ok(row.map(|(k,)| BindingType::parse(&k)).transpose()?)
+    }
+
+    async fn delete_schema(&mut self, schema: Uuid) -> AppResult<()> {
+        sqlx::query("DELETE FROM schemas WHERE id = $1")
+            .bind(schema)
+            .execute(&mut *self.tx)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn delete_catalog(&mut self, catalog: Uuid) -> AppResult<()> {
+        // Bindings and a foreign catalog's listing state cascade (0002, 0027).
+        sqlx::query("DELETE FROM catalogs WHERE id = $1")
+            .bind(catalog)
+            .execute(&mut *self.tx)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn record_orphans(&mut self, orphans: &[StorageOrphan]) -> AppResult<()> {
+        for o in orphans {
+            sqlx::query(
+                "INSERT INTO storage_orphans (id, account_id, location, securable_type, securable_id, \
+                 full_name, reason, recorded_at, recorded_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+            )
+            .bind(o.id)
+            .bind(self.tenant.account_id)
+            .bind(&o.location)
+            .bind(o.securable.as_str())
+            .bind(o.securable_id)
+            .bind(&o.full_name)
+            .bind(&o.reason)
+            .bind(o.recorded_at)
+            .bind(&o.recorded_by)
+            .execute(&mut *self.tx)
+            .await
+            .map_err(db_err)?;
+        }
+        Ok(())
     }
 }
 

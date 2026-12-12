@@ -165,7 +165,7 @@ impl IcebergService {
             name: name.to_string(),
             table_type: "MANAGED".into(),
             data_source_format: "ICEBERG".into(),
-            storage_location: self.core.layout.table_location(c.id, s.id, id),
+            storage_location: self.core.layout.table_location(c, s.id, id),
             comment: req.properties.get("comment").cloned(),
             properties: req.properties.clone(),
             state: if staged {

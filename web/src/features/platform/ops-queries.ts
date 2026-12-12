@@ -18,7 +18,7 @@ import {
   updateFleetSettings,
   withdrawNotice,
   withdrawSupportAccess,
-  type MaintenanceWindow,
+  type FleetSettingsChange,
   type NoticeDraft,
   type UsageQuery,
 } from "@/lib/api/endpoints/platform-ops";
@@ -122,7 +122,7 @@ export function usePromoteRelease() {
 export function useUpdateFleetSettings(accountId: string) {
   const client = useQueryClient();
   return useMutation({
-    mutationFn: (body: { release_channel?: string; ring?: string; maintenance_window?: MaintenanceWindow }) => updateFleetSettings(accountId, body),
+    mutationFn: (body: FleetSettingsChange) => updateFleetSettings(accountId, body),
     onSuccess: () => refreshAfterWrite(client, opsKeys.fleet),
   });
 }

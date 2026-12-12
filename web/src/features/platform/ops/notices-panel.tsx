@@ -119,7 +119,7 @@ function PublishDialog({ open, onOpenChange, accounts }: { open: boolean; onOpen
             loading={publish.isPending}
             onClick={() =>
               publish.mutate(
-                { kind, title: title.trim(), body: body.trim(), account_ids: to === ALL ? [] : [to], ends_at: lasting === null ? null : Date.now() + lasting * 3_600_000 },
+                { kind, title: title.trim(), body: body.trim(), account_ids: to === ALL ? [] : [to], ends_at: lasting === null ? undefined : Date.now() + lasting * 3_600_000 },
                 {
                   onSuccess: () => {
                     toast({ title: "Notice published" });

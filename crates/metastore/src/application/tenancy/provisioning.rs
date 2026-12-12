@@ -106,7 +106,9 @@ async fn describe_metastore(
         owner: admins.metastore.first().cloned(),
         owner_subject: admins.metastore.first().map(|a| user(a)),
         region: record.region.or_else(|| account.region.clone()),
-        storage_root: Some(format!("s3://{}/metastore/", core.deps.settings.bucket)),
+        // ADR-038 default: a new metastore's managed storage is its
+        // account's prefix; one described before keeps its root.
+        storage_root: Some(core.layout.account_root(account.id)),
         created_by: Some(by.to_string()),
         ..record
     };

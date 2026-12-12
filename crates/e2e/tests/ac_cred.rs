@@ -85,7 +85,9 @@ fn vended_client(stack: &Stack, load: &Value, before: i64) -> Client {
 async fn own_table_is_readable(scoped: &Client, bucket: &str, load: &Value) -> Result<()> {
     let location = s_of(load, "/metadata/location");
     assert!(
-        location.starts_with(&format!("s3://{bucket}/metastore/")),
+        // ADR-038 default: new catalogs live under their account.
+        location.starts_with(&format!("s3://{bucket}/accounts/"))
+            && location.contains("/catalogs/"),
         "managed location layout: {location}"
     );
     let meta_key = prefix_of(&s_of(load, "/metadata-location"), bucket);

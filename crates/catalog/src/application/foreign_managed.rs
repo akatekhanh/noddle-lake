@@ -28,7 +28,8 @@ use lake_kernel::domain::tuple::{object, user};
 use lake_kernel::domain::{AuthzKind, Grant, RelationTuple, TupleOp};
 use uuid::Uuid;
 
-use super::foreign_listing::{ListingContext, all_schemas, drop_schema};
+use super::catalog_drop::drop_catalog_tree;
+use super::foreign_listing::ListingContext;
 use crate::domain::foreign::{ForeignOrigin, ForeignSource};
 use crate::domain::securable::Audit;
 use crate::domain::{
@@ -201,7 +202,7 @@ async fn grant_owner(
 
 /// Drop the instance's catalog, if it has one: its mirrored schemas and
 /// tables with their grants, the catalog's grants and bindings, and every
-/// tuple. Returns the tuples to delete.
+/// tuple (catalog_drop::drop_catalog_tree). Returns the tuples to delete.
 pub async fn drop_instance_catalog(
     uow: &mut dyn CatalogUnitOfWork,
     instance: Uuid,
@@ -215,48 +216,5 @@ pub async fn drop_instance_catalog(
     let Some(c) = uow.catalogs().catalog_by_name(ms.id, &name).await? else {
         return Ok(vec![]);
     };
-    let mut ops = Vec::new();
-    for s in all_schemas(uow, c.id).await?.into_values() {
-        ops.extend(drop_schema(uow, &s).await?);
-    }
-    let on = object(AuthzKind::Catalog, c.id);
-    for (gr, stored) in uow
-        .grants()
-        .remove_all(SecurableKind::Catalog, c.id)
-        .await?
-    {
-        let Ok(privilege) = Privilege::parse(&gr.privilege) else {
-            continue;
-        };
-        let subject = subjects::of_row(uow, &gr.principal, stored).await?;
-        ops.push(TupleOp::Delete(RelationTuple::new(
-            subject,
-            privilege.grant_relation(),
-            on.clone(),
-        )));
-    }
-    for b in uow.catalogs().bindings(c.id).await? {
-        uow.catalogs().remove_binding(c.id, b.workspace_id).await?;
-        ops.push(TupleOp::Delete(RelationTuple::new(
-            object(AuthzKind::Workspace, b.workspace_id),
-            b.binding_type.relation(),
-            on.clone(),
-        )));
-    }
-    if c.isolation_mode == IsolationMode::Isolated {
-        ops.push(TupleOp::Delete(RelationTuple::isolated(c.id)));
-    }
-    ops.push(TupleOp::Delete(RelationTuple::parent(
-        AuthzKind::Catalog,
-        c.id,
-        AuthzKind::Metastore,
-        c.metastore_id,
-    )));
-    let owner = c
-        .owner_subject
-        .clone()
-        .unwrap_or_else(|| user(&c.audit.owner));
-    ops.push(TupleOp::Delete(RelationTuple::new(owner, "owner", on)));
-    uow.foreign().delete_catalog(c.id).await?;
-    Ok(ops)
+    Ok(drop_catalog_tree(uow, &c).await?.ops)
 }

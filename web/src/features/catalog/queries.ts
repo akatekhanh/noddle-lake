@@ -3,6 +3,7 @@ import { refreshAfterWrite } from "@/lib/api/query-client";
 import {
   createCatalog,
   createSchema,
+  deleteCatalog,
   getBindings,
   getCatalog,
   getSchema,
@@ -27,6 +28,8 @@ import type { CreateCatalog, CreateSchema, UpdateCatalog, UpdateWorkspaceBinding
 export const catalogKeys = {
   all: ["catalog"] as const,
   list: () => ["catalog", "list"] as const,
+  /** Everything cached under one catalog: detail, bindings, schemas, tables. */
+  catalog: (catalog: string) => ["catalog", catalog] as const,
   detail: (catalog: string) => ["catalog", catalog, "detail"] as const,
   bindings: (catalog: string) => ["catalog", catalog, "bindings"] as const,
   schemas: (catalog: string) => ["catalog", catalog, "schemas"] as const,
@@ -86,6 +89,18 @@ export function useUpdateCatalog(catalog: string) {
       client.setQueryData(catalogKeys.detail(catalog), data);
       void refreshAfterWrite(client, catalogKeys.list());
       void refreshAfterWrite(client, catalogKeys.bindings(catalog));
+    },
+  });
+}
+
+/** Drops a catalog; its cached subtree goes and the catalog lists refresh. */
+export function useDeleteCatalog(catalog: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (force: boolean) => deleteCatalog(catalog, force),
+    onSuccess: () => {
+      client.removeQueries({ queryKey: catalogKeys.catalog(catalog) });
+      return refreshAfterWrite(client, catalogKeys.list());
     },
   });
 }

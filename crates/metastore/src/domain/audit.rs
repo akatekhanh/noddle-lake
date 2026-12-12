@@ -2,7 +2,7 @@
 //! HTTP edge describes the call; these rules decide what of it is kept.
 
 use chrono::{DateTime, Utc};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use lake_kernel::domain::DomainError;
@@ -152,6 +152,25 @@ impl AuditQuery {
     }
 }
 
+/// A support-access call's params name its grant (AC-PLAT-02): the
+/// principal is `support:<staff>`, `support_access_id` the grant.
+pub fn with_support(params: Option<Value>, grant: Option<Uuid>) -> Option<Value> {
+    let Some(grant) = grant else {
+        return params;
+    };
+    let mut map = match params {
+        Some(Value::Object(map)) => map,
+        Some(other) => {
+            let mut map = Map::new();
+            map.insert("body".into(), other);
+            map
+        }
+        None => Map::new(),
+    };
+    map.insert("support_access_id".into(), json!(grant.to_string()));
+    Some(Value::Object(map))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -195,5 +214,20 @@ mod tests {
         assert!(Outcome::Success.holds(204) && !Outcome::Success.holds(401));
         assert!(Outcome::Failure.holds(500) && !Outcome::Failure.holds(399));
         assert!(Outcome::parse("maybe").is_err());
+    }
+
+    // covers("AC-PLAT-02")
+    #[test]
+    fn support_calls_name_their_grant() {
+        let grant = Uuid::from_u128(7);
+        assert_eq!(with_support(None, None), None);
+        assert_eq!(
+            with_support(None, Some(grant)),
+            Some(json!({ "support_access_id": grant.to_string() }))
+        );
+        assert_eq!(
+            with_support(Some(json!({ "a": 1 })), Some(grant)),
+            Some(json!({ "a": 1, "support_access_id": grant.to_string() }))
+        );
     }
 }

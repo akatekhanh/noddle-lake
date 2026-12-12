@@ -11,6 +11,7 @@ use super::AppState;
 use super::audit::{operation_at, service_of};
 use crate::application::authz::all_operations;
 use crate::application::identity::Admission;
+use crate::application::platform::support_reads;
 use crate::application::tenancy::{require_product, require_writable};
 use crate::domain::{Account, Product};
 use lake_kernel::application::AppResult;
@@ -102,20 +103,29 @@ pub fn product_of(operation: &str) -> Option<Product> {
 
 /// PERMISSION_DENIED when the account lacks the operation's product or the
 /// caller lacks the entitlement its area needs in the calling workspace;
-/// UNAUTHENTICATED for a deactivated user.
+/// UNAUTHENTICATED for a deactivated user. A support-access principal
+/// (`support:<staff>`) has no entitlements: its grant admits it into the
+/// read-only operations of support_reads and nothing else.
 pub(super) async fn admit(
     state: &AppState,
     parts: &Parts,
     principal: &Principal,
     account: &Account,
 ) -> AppResult<()> {
-    let Some(operation) = operation_at(parts.extensions.get::<MatchedPath>(), &parts.method) else {
+    let operation = operation_at(parts.extensions.get::<MatchedPath>(), &parts.method);
+    if principal.support_staff().is_some() {
+        support_reads::may_call(operation, parts.method.as_str())?;
+    }
+    let Some(operation) = operation else {
         return Ok(());
     };
     if let Some(product) = product_of(operation) {
         require_product(account, product)?;
     }
     require_writable(account, parts.method.as_str(), operation)?;
+    if principal.support_staff().is_some() {
+        return Ok(());
+    }
     let checks = all_operations()
         .find(|(op, _)| *op == operation)
         .map(|(_, c)| *c)
@@ -126,4 +136,27 @@ pub(super) async fn admit(
         checks,
     };
     state.services.identity.admit(principal, call).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::all_routes;
+    use crate::application::platform::support_reads::SUPPORT_READ_OPERATIONS;
+
+    // covers("AC-PLAT-02")
+    #[test]
+    fn support_reads_are_get_routes() {
+        for op in SUPPORT_READ_OPERATIONS {
+            let routes: Vec<_> = all_routes().filter(|r| r.operation == *op).collect();
+            assert!(!routes.is_empty(), "{op} is not a route");
+            assert!(
+                routes.iter().all(|r| r.method == "get"),
+                "{op} is not a GET"
+            );
+            assert!(
+                routes.iter().all(|r| !r.path.starts_with("/1.0/platform")),
+                "{op} is a platform operation"
+            );
+        }
+    }
 }

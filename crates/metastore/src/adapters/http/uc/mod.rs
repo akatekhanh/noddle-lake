@@ -88,6 +88,30 @@ pub async fn get_catalog(
     ))
 }
 
+/// deleteCatalog. Managed storage is not deleted: what the catalog held is
+/// recorded as storage orphans (migration 0030) and logged here.
+pub async fn delete_catalog(
+    State(s): State<AppState>,
+    Caller(p): Caller,
+    Path(name): Path<String>,
+    Query(q): Query<objects::DeleteQuery>,
+) -> Res<serde_json::Value> {
+    let orphans = s
+        .services
+        .catalogs
+        .delete_catalog(&p, &name, q.force)
+        .await?;
+    for o in &orphans {
+        tracing::info!(
+            catalog = %name,
+            securable = o.securable.as_str(),
+            location = %o.location,
+            "catalog dropped; its managed storage is left in place as an orphan"
+        );
+    }
+    Ok(Json(serde_json::json!({})))
+}
+
 pub async fn list_schemas(
     State(s): State<AppState>,
     Caller(p): Caller,

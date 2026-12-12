@@ -79,7 +79,7 @@ function Planes({ fleet, error, onRetry, now }: { fleet: Fleet | undefined; erro
       id: "seen",
       header: "Last seen",
       numeric: true,
-      cell: (r) => (r.last_seen_at === null ? "never" : now > 0 ? <span title={formatTimestamp(r.last_seen_at)}>{formatRelative(r.last_seen_at, now)}</span> : formatTimestamp(r.last_seen_at)),
+      cell: (r) => (r.last_seen_at == null ? "never" : now > 0 ? <span title={formatTimestamp(r.last_seen_at)}>{formatRelative(r.last_seen_at, now)}</span> : formatTimestamp(r.last_seen_at)),
       sortValue: (r) => r.last_seen_at ?? 0,
     },
     { id: "jobs", header: "Running jobs", numeric: true, hideBelow: "md", cell: (r) => r.running_jobs ?? "-", sortValue: (r) => r.running_jobs ?? 0 },

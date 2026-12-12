@@ -75,6 +75,38 @@ pub struct RunningObject {
     pub created_at: DateTime<Utc>,
 }
 
+/// What the metastore knows of one catalog's managed storage now: the
+/// bytes of its managed tables' current snapshots (Iceberg summary
+/// total-files-size). Tables whose size is not recorded are counted apart
+/// and add nothing; volumes and models have no recorded size.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CatalogStorage {
+    pub catalog_id: Uuid,
+    pub account_id: Uuid,
+    pub name: String,
+    pub storage_root: String,
+    pub bytes: i64,
+    /// Managed tables with a known size.
+    pub tables: i64,
+    /// Managed tables without one (no metadata or no size in its summary).
+    pub unknown_tables: i64,
+}
+
+/// One finished mart refresh (a serve_copy job) - the serving meter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MartRefresh {
+    pub job_id: Uuid,
+    pub account_id: Uuid,
+    pub workspace_id: Uuid,
+    pub run_as: String,
+    pub mart_id: Option<String>,
+    pub status: String,
+    pub created_at: DateTime<Utc>,
+    pub finished_at: DateTime<Utc>,
+    /// Run time the agent reported (result.elapsed_ms), when it did.
+    pub elapsed_ms: Option<i64>,
+}
+
 /// The usage ledger and its rollup's sources.
 #[async_trait]
 pub trait UsageLedger: Send + Sync {
@@ -96,6 +128,17 @@ pub trait UsageLedger: Send + Sync {
     -> AppResult<Vec<AiUsageHour>>;
     async fn database_instances(&self) -> AppResult<Vec<RunningObject>>;
     async fn serving_endpoints(&self) -> AppResult<Vec<RunningObject>>;
+    /// Catalogs of saas accounts with their managed tables' known size.
+    async fn catalog_storage(&self) -> AppResult<Vec<CatalogStorage>>;
+    /// serve_copy jobs (mart refreshes) that finished in `[from, to)`.
+    async fn mart_refreshes(
+        &self,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> AppResult<Vec<MartRefresh>>;
+    /// Vector search endpoints (always running while they exist) and how
+    /// many of their indexes are online or syncing.
+    async fn vector_search_endpoints(&self) -> AppResult<Vec<(RunningObject, i64)>>;
     /// Insert the records - an id already in the ledger is ignored - and
     /// move `source`'s mark to `until`, in one transaction. Returns how
     /// many records were new.

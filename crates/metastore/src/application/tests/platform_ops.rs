@@ -65,3 +65,38 @@ pub(super) async fn drive_platform_ops(
         _ => return None,
     })
 }
+
+// covers("AC-PLAT-02")
+#[tokio::test]
+async fn support_tokens_resolve_only_an_approved_unexpired_grant_of_the_caller() {
+    let h = super::fakes::harness();
+    let s = &h.services.ops.support;
+    let admin = Principal::new("admin", Tenant::dev(), true);
+    let id = support_request(&h).await;
+    let denied = |r: Result<_, AppError>| matches!(r, Err(AppError::PermissionDenied(_)));
+    assert!(
+        denied(s.admit("root", &id).await),
+        "a pending request admits nothing"
+    );
+    s.decide(&admin, &id, "approveSupportAccess")
+        .await
+        .expect("approve");
+    let access = s.admit("root", &id).await.expect("approved grant");
+    assert_eq!(access.account_id, Tenant::dev().account_id);
+    assert!(denied(s.admit("eve", &id).await), "no SUPPORT role");
+    assert!(matches!(
+        s.admit("root", &uuid::Uuid::nil().to_string()).await,
+        Err(AppError::Unauthenticated(_))
+    ));
+    *h.clock.0.lock().unwrap() += chrono::Duration::hours(3);
+    assert!(denied(s.admit("root", &id).await), "expired");
+
+    let id = support_request(&h).await;
+    s.decide(&admin, &id, "approveSupportAccess")
+        .await
+        .expect("approve");
+    s.decide(&admin, &id, "revokeSupportAccess")
+        .await
+        .expect("revoke");
+    assert!(denied(s.admit("root", &id).await), "revoked");
+}

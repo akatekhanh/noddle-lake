@@ -152,3 +152,41 @@ async fn without_an_oltp_server_daily_jobs_are_not_offered() {
         "{out:?}"
     );
 }
+
+/// ADR-038 default (DB6): a job whose token names its account writes under
+/// `accounts/<account>/workspaces/<workspace>/`; a deletion also removes
+/// the key a backup taken before the layout change had.
+#[tokio::test]
+async fn backups_go_under_the_account_and_deletions_reach_the_old_layout() {
+    use crate::domain::job::CatalogToken;
+    use base64::Engine;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+    let fake = Fake::default();
+    let exec =
+        executor(&Shared::default()).with_daily(Arc::new(fake.clone()), Arc::new(fake.clone()));
+    let account = "5a1e0000-0000-4000-8000-0000000000a1";
+    let claims = serde_json::json!({ "acc": account, "sub": "creator" }).to_string();
+    let token = CatalogToken::new(format!("job:{}.sig", URL_SAFE_NO_PAD.encode(claims)));
+    let backup_id = "0d6a6f5e-0f0b-4a51-8f43-2b1a1e9c7d10";
+    let mut backup = job(JobKind::OltpBackup);
+    // Its own work directory: tests run in parallel under one temp dir.
+    backup.job_id = "j-layout".into();
+    backup.spec.catalog_token = token;
+    backup.spec.oltp_provision.as_mut().unwrap().backup_id = backup_id.into();
+    let out = exec.execute(&backup, no_cancel(), &Quiet).await;
+    assert!(matches!(out, JobOutcome::Succeeded { .. }), "{out:?}");
+    let mut delete = backup.clone();
+    delete.spec.oltp_provision.as_mut().unwrap().drop = true;
+    let out = exec.execute(&delete, no_cancel(), &Quiet).await;
+    assert!(matches!(out, JobOutcome::Succeeded { .. }), "{out:?}");
+    let ws = &backup.spec.workspace_id;
+    let current = format!("accounts/{account}/workspaces/{ws}/oltp-backups/db_1/{backup_id}.sql");
+    let calls = fake.0.lock().unwrap();
+    assert_eq!(calls.stored.len(), 1);
+    assert_eq!(calls.stored[0].0, current);
+    assert_eq!(
+        calls.deleted,
+        vec![current, format!("oltp-backups/{ws}/db_1/{backup_id}.sql")]
+    );
+}

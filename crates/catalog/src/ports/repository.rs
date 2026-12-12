@@ -10,8 +10,8 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::domain::{
-    BindingType, Catalog, CatalogBinding, Metastore, Policy, Schema, SecurableKind, Table,
-    TablePolicies,
+    BindingType, Catalog, CatalogBinding, Metastore, Policy, Schema, SecurableKind, StorageOrphan,
+    Table, TablePolicies,
 };
 
 /// Begins catalog units of work.
@@ -78,6 +78,13 @@ pub trait CatalogRepository: Send {
         catalog: Uuid,
         workspace: Uuid,
     ) -> AppResult<Option<BindingType>>;
+    /// Remove a schema row (its tables and objects are removed first).
+    async fn delete_schema(&mut self, schema: Uuid) -> AppResult<()>;
+    /// Remove a catalog row (its schemas are removed first); its bindings
+    /// and a foreign catalog's listing state go with it.
+    async fn delete_catalog(&mut self, catalog: Uuid) -> AppResult<()>;
+    /// Record managed storage a drop left behind (domain::orphan).
+    async fn record_orphans(&mut self, orphans: &[StorageOrphan]) -> AppResult<()>;
 }
 
 #[async_trait]
@@ -101,6 +108,9 @@ pub trait TableRepository: Send {
     /// mark the table active. Returns false when another commit won.
     async fn compare_and_swap(&mut self, swap: &PointerSwap<'_>) -> AppResult<bool>;
     async fn delete_table(&mut self, id: Uuid) -> AppResult<()>;
+    /// Staged tables of a schema (stage-creates never committed), which no
+    /// listing shows.
+    async fn staged_tables(&mut self, schema: Uuid) -> AppResult<Vec<Table>>;
 }
 
 /// One compare-and-swap of a table's metadata pointer.

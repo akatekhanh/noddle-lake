@@ -331,7 +331,7 @@ pub async fn update<const K: u8>(
 #[derive(Deserialize, Default)]
 pub struct DeleteQuery {
     #[serde(default)]
-    force: bool,
+    pub(super) force: bool,
 }
 
 pub async fn delete<const K: u8>(

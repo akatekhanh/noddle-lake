@@ -9,19 +9,19 @@
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
-use lake_kernel::application::{AppResult, subjects};
-use lake_kernel::domain::tuple::object;
+use lake_kernel::application::AppResult;
 use lake_kernel::domain::{AuthzKind, RelationTuple, TupleOp};
 use lake_kernel::ports::IdGenerator;
 use uuid::Uuid;
 
+use super::catalog_drop::drop_schema;
 use super::foreign::reach_of;
 use super::iceberg::IcebergService;
 use crate::domain::foreign::{
     FOREIGN_TABLE_TYPE, RemoteSchema, RemoteTable, bounded, table_metadata,
 };
 use crate::domain::securable::Audit;
-use crate::domain::{Catalog, Privilege, Schema, SecurableKind, Table, TableState};
+use crate::domain::{Catalog, Schema, Table, TableState};
 use crate::ports::CatalogUnitOfWork;
 
 /// Rows read per page while comparing.
@@ -34,7 +34,7 @@ pub struct ListingContext<'a> {
 }
 
 /// Every schema of a catalog, by name.
-pub(super) async fn all_schemas(
+async fn all_schemas(
     uow: &mut dyn CatalogUnitOfWork,
     catalog: Uuid,
 ) -> AppResult<BTreeMap<String, Schema>> {
@@ -98,7 +98,7 @@ pub async fn apply_listing(
         .collect();
     for s in gone {
         existing.remove(&s.name);
-        ops.extend(drop_schema(uow, &s).await?);
+        ops.extend(drop_schema(uow, &s).await?.ops);
     }
     for remote in listing {
         let schema = match existing.remove(&remote.name) {
@@ -225,41 +225,4 @@ async fn new_table(
         )),
         TupleOp::Write(RelationTuple::owner(owner, AuthzKind::Table, table.id)),
     ])
-}
-
-/// Remove a schema the remote database no longer has (or of a dropped
-/// catalog): its tables, its grants and its tuples, then the row.
-pub(super) async fn drop_schema(
-    uow: &mut dyn CatalogUnitOfWork,
-    s: &Schema,
-) -> AppResult<Vec<TupleOp>> {
-    let mut ops = Vec::new();
-    for t in all_tables(uow, s.id).await?.into_values() {
-        ops.extend(IcebergService::drop_in(uow, &t).await?);
-    }
-    let schema_object = object(AuthzKind::Schema, s.id);
-    for (gr, stored) in uow.grants().remove_all(SecurableKind::Schema, s.id).await? {
-        let Ok(privilege) = Privilege::parse(&gr.privilege) else {
-            continue;
-        };
-        let subject = subjects::of_row(uow, &gr.principal, stored).await?;
-        ops.push(TupleOp::Delete(RelationTuple::new(
-            subject,
-            privilege.grant_relation(),
-            schema_object.clone(),
-        )));
-    }
-    ops.push(TupleOp::Delete(RelationTuple::parent(
-        AuthzKind::Schema,
-        s.id,
-        AuthzKind::Catalog,
-        s.catalog_id,
-    )));
-    ops.push(TupleOp::Delete(RelationTuple::owner(
-        &s.audit.owner,
-        AuthzKind::Schema,
-        s.id,
-    )));
-    uow.foreign().delete_schema(s.id).await?;
-    Ok(ops)
 }

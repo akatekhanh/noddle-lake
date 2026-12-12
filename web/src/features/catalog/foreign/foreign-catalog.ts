@@ -19,6 +19,17 @@ export function isForeignCatalog(info: CatalogInfo | undefined): boolean {
   return info?.catalog_type === "FOREIGN_CATALOG";
 }
 
+/**
+ * A database instance's catalog (oltp_<instance>, business-spec): a foreign
+ * catalog over the instance itself, with no connection. It follows the
+ * instance and is dropped with it, never on its own.
+ */
+export function isInstanceCatalog(info: CatalogInfo | undefined): boolean {
+  if (!isForeignCatalog(info)) return false;
+  const fields = info as CatalogInfo & ForeignFields & { database_instance_id?: string | null };
+  return Boolean(fields.database_instance_id) || !fields.connection_name;
+}
+
 /** The connection and database a foreign catalog mirrors, else null. */
 export function foreignSource(info: CatalogInfo | undefined): ForeignSource | null {
   if (!isForeignCatalog(info)) return null;

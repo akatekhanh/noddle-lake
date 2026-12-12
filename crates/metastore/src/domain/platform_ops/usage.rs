@@ -5,7 +5,7 @@
 //! (ADR-034); every record keeps its raw keys (running seconds, size,
 //! engine) so it can be re-rated.
 
-use chrono::{DateTime, Duration, DurationRound, Utc};
+use chrono::{DateTime, Datelike, Duration, DurationRound, NaiveDate, Utc};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -263,6 +263,38 @@ pub fn capacity_units(capacity: &str) -> f64 {
         .unwrap_or(1.0)
 }
 
+/// The start of the UTC day `t` falls in.
+pub fn day_of(t: DateTime<Utc>) -> DateTime<Utc> {
+    t.duration_trunc(Duration::days(1)).unwrap_or(t)
+}
+
+/// Days in the month of `t` (UTC).
+pub fn days_in_month(t: DateTime<Utc>) -> u32 {
+    let (y, m) = (t.year(), t.month());
+    let (ny, nm) = if m == 12 { (y + 1, 1) } else { (y, m + 1) };
+    match (
+        NaiveDate::from_ymd_opt(y, m, 1),
+        NaiveDate::from_ymd_opt(ny, nm, 1),
+    ) {
+        (Some(a), Some(b)) => u32::try_from((b - a).num_days()).unwrap_or(30),
+        _ => 30,
+    }
+}
+
+/// GB-month of `bytes` held through one day (managed_storage is a daily
+/// snapshot: a month of snapshots sums to the average GB held that month).
+pub fn storage_gb_month(bytes: i64, day: DateTime<Utc>) -> f64 {
+    bytes.max(0) as f64 / 1e9 / f64::from(days_in_month(day))
+}
+
+/// Whether a storage root is on the platform's own bucket (managed storage
+/// is metered there only; external locations are the customer's).
+pub fn on_platform_bucket(root: &str, bucket: &str) -> bool {
+    root.strip_prefix("s3://")
+        .and_then(|r| r.strip_prefix(bucket))
+        .is_some_and(|rest| rest.starts_with('/'))
+}
+
 /// How usage is grouped in a summary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum UsageGroup {
@@ -398,6 +430,19 @@ mod tests {
         let nu = warehouse_nu(&run, Some("2X-Small"), "duckdb", "classic");
         assert!((nu - 120.0 / 3600.0).abs() < 1e-9);
         assert_eq!(capacity_units("CU_4"), 4.0);
+    }
+
+    #[test]
+    fn storage_is_a_daily_share_of_a_month() {
+        let feb = DateTime::parse_from_rfc3339("2026-02-10T05:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        assert_eq!(days_in_month(feb), 28);
+        assert_eq!(day_of(feb).to_rfc3339(), "2026-02-10T00:00:00+00:00");
+        assert!((storage_gb_month(28_000_000_000, feb) - 1.0).abs() < 1e-9);
+        assert!(on_platform_bucket("s3://lake/metastore/x/", "lake"));
+        assert!(!on_platform_bucket("s3://lakehouse/x/", "lake"));
+        assert!(!on_platform_bucket("s3://other/lake/", "lake"));
     }
 
     #[test]

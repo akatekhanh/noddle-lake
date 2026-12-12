@@ -5,6 +5,7 @@
 
 pub mod access;
 pub mod bindings;
+pub mod catalog_drop;
 pub mod catalogs;
 pub mod credentials;
 pub mod foreign;

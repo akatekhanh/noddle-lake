@@ -209,23 +209,22 @@ pub fn object_name(raw: &str) -> Result<String, DomainError> {
 }
 
 impl StorageLayout {
-    /// A managed volume's or model's location under its schema.
-    pub fn object_location(&self, parent: &Parent, kind: SecurableKind, id: Uuid) -> String {
+    /// A managed volume's or model's location under its schema, in the
+    /// root of its catalog (`root_of`).
+    pub fn object_location(
+        &self,
+        catalog_root: &str,
+        parent: &Parent,
+        kind: SecurableKind,
+        id: Uuid,
+    ) -> String {
         let folder = match kind {
             SecurableKind::Volume => "volumes",
             _ => "models",
         };
-        let catalog = parent.catalog_id.unwrap_or_default();
         let schema = parent.schema_id.unwrap_or_default();
-        format!(
-            "s3://{}/metastore/{catalog}/{schema}/{folder}/{id}",
-            self.bucket
-        )
-    }
-
-    /// The managed storage root no external location may overlap.
-    pub fn managed_root(&self) -> String {
-        format!("s3://{}/metastore/", self.bucket)
+        let root = catalog_root.trim_end_matches('/');
+        format!("{root}/{schema}/{folder}/{id}")
     }
 }
 
@@ -241,11 +240,11 @@ pub fn overlaps(a: &str, b: &str) -> Result<bool, DomainError> {
     Ok(a.starts_with(&b) || b.starts_with(&a))
 }
 
-/// A new external location's url against the managed root and every
+/// A new external location's url against the managed roots and every
 /// other location (CreateExternalLocation.url).
 pub fn check_location_url<'a>(
     url: &str,
-    managed_root: &str,
+    managed_roots: &[String],
     others: impl IntoIterator<Item = (&'a str, &'a str)>,
 ) -> Result<String, DomainError> {
     let normalized = normalized_url(url)?;
@@ -254,10 +253,12 @@ pub fn check_location_url<'a>(
             "{url} is a whole bucket; an external location needs a prefix"
         )));
     }
-    if overlaps(&normalized, managed_root)? {
-        return Err(DomainError::Invalid(format!(
-            "{url} overlaps the metastore's managed storage"
-        )));
+    for root in managed_roots {
+        if overlaps(&normalized, root)? {
+            return Err(DomainError::Invalid(format!(
+                "{url} overlaps the metastore's managed storage"
+            )));
+        }
     }
     for (name, other) in others {
         if overlaps(&normalized, other)? {
@@ -301,10 +302,16 @@ mod tests {
 
     #[test]
     fn locations_may_not_overlap() {
-        let root = "s3://lake/metastore/";
+        let roots = StorageLayout {
+            bucket: "lake".into(),
+        }
+        .managed_roots();
+        let root = &roots[..];
         assert!(check_location_url("s3://ext/raw", root, []).is_ok());
         assert!(check_location_url("s3://ext", root, []).is_err(), "bucket");
         assert!(check_location_url("s3://lake/metastore/x", root, []).is_err());
+        assert!(check_location_url("s3://lake/accounts/a/x", root, []).is_err());
+        assert!(check_location_url("s3://lake/raw", root, []).is_ok());
         let others = [("raw", "s3://ext/raw/")];
         assert!(check_location_url("s3://ext/raw/2026", root, others).is_err());
         assert!(check_location_url("s3a://ext", root, others).is_err());

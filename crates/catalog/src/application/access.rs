@@ -85,6 +85,7 @@ pub const OPERATION_CHECKS: OperationChecks = &[
     ("icebergDropTable", &["check table MANAGE"]),
     ("icebergCommitTransaction", &["check table MODIFY"]),
     ("updateCatalog", &["check catalog MANAGE"]),
+    ("deleteCatalog", &["check catalog MANAGE"]),
     ("getBindings", &["check catalog BROWSE"]),
     ("updateBindings", &["check catalog MANAGE"]),
     ("getTablePolicies", &["check table MANAGE"]),

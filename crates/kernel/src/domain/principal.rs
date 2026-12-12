@@ -43,7 +43,23 @@ impl Principal {
     pub fn id(&self) -> Uuid {
         principal_id(&self.name)
     }
+
+    /// A staff member reading an account under an approved support access
+    /// grant (business-spec platform_operations.support_access). The name is
+    /// `support:<staff>`; `:` is never valid in an account principal's name
+    /// (PrincipalName), so no account identity can carry it.
+    pub fn support(staff: &str, tenant: Tenant) -> Self {
+        Principal::new(format!("{SUPPORT_PREFIX}{staff}"), tenant, true)
+    }
+
+    /// The staff member, when this is a support-access principal.
+    pub fn support_staff(&self) -> Option<&str> {
+        self.name.strip_prefix(SUPPORT_PREFIX)
+    }
 }
+
+/// Prefix of a support-access principal's name (`Principal::support`).
+pub const SUPPORT_PREFIX: &str = "support:";
 
 /// The reserved principal of the platform's own jobs (business-spec identity).
 pub const SYSTEM_PRINCIPAL: &str = "system";
@@ -59,4 +75,21 @@ pub fn principal_id(name: &str) -> Uuid {
         &Uuid::NAMESPACE_URL,
         format!("noddle-lake:user:{name}").as_bytes(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn support_principals_name_their_staff_member() {
+        let p = Principal::support("sam", Tenant::dev());
+        assert_eq!(p.name, "support:sam");
+        assert_eq!(p.support_staff(), Some("sam"));
+        assert!(p.external);
+        assert_eq!(
+            Principal::new("sam", Tenant::dev(), true).support_staff(),
+            None
+        );
+    }
 }

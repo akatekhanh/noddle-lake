@@ -1022,7 +1022,8 @@ risks:
     fix: Open. ADR-038 - accounts/<id>/ layout and per-account parent policy; old catalogs keep their roots.
   - id: R-21
     detail: Deleting an account or catalog removes rows but leaves storage, OLTP databases, serving databases, OpenFGA tuples and changelog; OpenFGA store deletion is soft (F5, F6, G15).
-    fix: Open. Account purge (ADR-039), unique fga_store, orphan reconciler, OpenFGA physical cleanup pinned to its version.
+    fix: >-
+      Open. Account purge (ADR-039), unique fga_store, orphan reconciler, OpenFGA physical cleanup pinned to its version. deleteCatalog already records the managed prefixes it leaves in storage_orphans (CAT1). Open question: a forced drop (and icebergDropTable) leaves marts, synced tables, change feeds and vector indexes pointing at dropped tables - refuse or cascade.
   - id: R-22
     detail: Serving readers have no memory, thread, concurrency or quota limits and can raise them themselves (readonly=2); one workspace can starve the shared serving cluster (F7).
     fix: Open. ADR-041 - profile MAX constraints, per-reader quota, host restriction, admin split.

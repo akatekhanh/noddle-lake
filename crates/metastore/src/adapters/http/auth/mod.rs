@@ -12,6 +12,10 @@
 //!                                      acting for <name> (internal)
 //!   `devplatform:<name>`               a platform admin: the /1.0/platform
 //!                                      operations only (PlatformCaller)
+//!   `devsupport:<name>@<grant>[/<ws>]` a staff member under an approved
+//!                                      support access grant: the account's
+//!                                      read-only operations as
+//!                                      `support:<name>` (support_reads)
 //! Signed tokens:
 //!   `<data token>`                     resolvePolicies only (DataCaller)
 //!   `job:<token>`                      a worker running a claimed job, for
@@ -71,6 +75,12 @@ pub enum Token {
     Job(String),
     /// `devplatform:<name>`.
     Platform(String),
+    /// `devsupport:<staff>@<grant id>[/<workspace>]`.
+    Support {
+        staff: String,
+        grant: String,
+        workspace: Option<String>,
+    },
     /// `deployment:<token>`.
     Deployment(String),
     /// `compute:<client_id>:<secret>` of an attached engine, prefix removed.
@@ -116,6 +126,30 @@ fn target(raw: &str) -> Result<(Option<String>, Option<String>), &'static str> {
     Ok((account, workspace))
 }
 
+/// `<staff>@<grant>` or `<staff>@<grant>/<workspace>` after `devsupport:`.
+fn support_token(rest: &str) -> Result<Token, &'static str> {
+    let (staff, target) = rest
+        .split_once('@')
+        .ok_or("a support token is devsupport:<name>@<support access id>")?;
+    let (grant, workspace) = match target.split_once('/') {
+        Some((g, w)) if !w.is_empty() => (g, Some(w)),
+        Some((g, _)) => (g, None),
+        None => (target, None),
+    };
+    if grant.is_empty() {
+        return Err("a support token names its support access id");
+    }
+    let workspace = workspace
+        .map(|w| Name::parse(w).map(|w| w.to_string()))
+        .transpose()
+        .map_err(|_| "invalid workspace name in token")?;
+    Ok(Token::Support {
+        staff: principal(staff)?,
+        grant: grant.to_string(),
+        workspace,
+    })
+}
+
 /// Parse an Authorization header value.
 pub fn parse_token(header: Option<&str>) -> Result<Token, &'static str> {
     let token = bearer(header)?;
@@ -133,6 +167,9 @@ pub fn parse_token(header: Option<&str>) -> Result<Token, &'static str> {
     }
     if let Some(name) = token.strip_prefix("devplatform:") {
         return Ok(Token::Platform(principal(name)?));
+    }
+    if let Some(rest) = token.strip_prefix("devsupport:") {
+        return support_token(rest);
     }
     if let Some(secret) = token.strip_prefix("deployment:") {
         if secret.is_empty() {
@@ -164,6 +201,8 @@ struct Resolved {
     principal: Principal,
     job: Option<Uuid>,
     account: Account,
+    /// The support access grant a `devsupport:` token acts under.
+    support: Option<Uuid>,
 }
 
 async fn dev_tenant(
@@ -204,6 +243,7 @@ async fn resolve(state: &AppState, token: Token) -> Result<Resolved, AppError> {
                 principal: Principal::new(c.sub, tenant, false),
                 job: Some(c.job),
                 account,
+                support: None,
             })
         }
         Token::Access(_) | Token::Pat(_) => identity_token(state, token).await,
@@ -218,8 +258,14 @@ async fn resolve(state: &AppState, token: Token) -> Result<Resolved, AppError> {
                 principal,
                 job: None,
                 account,
+                support: None,
             })
         }
+        Token::Support {
+            staff,
+            grant,
+            workspace,
+        } => support_caller(state, &staff, &grant, workspace.as_deref()).await,
         Token::Platform(_) | Token::Deployment(_) => Err(AppError::Unauthenticated(
             "platform and deployment tokens are accepted by the /1.0/platform operations only"
                 .into(),
@@ -239,9 +285,47 @@ async fn resolve(state: &AppState, token: Token) -> Result<Resolved, AppError> {
                 principal: Principal::new(name, tenant, external),
                 job: None,
                 account,
+                support: None,
             })
         }
     }
+}
+
+/// A `devsupport:` token: the grant (checked on every call), its account and
+/// the calling workspace (the account's default one unless named).
+async fn support_caller(
+    state: &AppState,
+    staff: &str,
+    grant: &str,
+    workspace: Option<&str>,
+) -> Result<Resolved, AppError> {
+    if !state.dev_auth || !state.services.platform.serves_platform() {
+        return Err(AppError::Unauthenticated(
+            "support tokens need the platform plane and development tokens".into(),
+        ));
+    }
+    let access = state.services.ops.support.admit(staff, grant).await?;
+    let account = state.services.tenancy.served(access.account_id).await?;
+    let tenant = match workspace {
+        None => tenant_of(&account),
+        Some(w) => Tenant {
+            account_id: account.id,
+            workspace_id: state
+                .services
+                .workspaces
+                .id_by_name(account.id, w)
+                .await?
+                .ok_or_else(|| {
+                    AppError::Unauthenticated(format!("unknown workspace {w:?} in token"))
+                })?,
+        },
+    };
+    Ok(Resolved {
+        principal: Principal::support(staff, tenant),
+        job: None,
+        account,
+        support: Some(access.id),
+    })
 }
 
 /// An `oauth:` or `pat:` token: its principal (refused once deactivated).
@@ -261,6 +345,7 @@ async fn identity_token(state: &AppState, token: Token) -> Result<Resolved, AppE
         principal,
         job: None,
         account,
+        support: None,
     })
 }
 
@@ -290,6 +375,7 @@ async fn extract(parts: &Parts, state: &AppState, iceberg: bool) -> Result<Princ
             tenant: r.principal.tenant,
             internal: !r.principal.external,
             job: r.job,
+            support_access: r.support,
         },
     );
     require_active(&r.account).map_err(|e| internal_response(iceberg, e))?;

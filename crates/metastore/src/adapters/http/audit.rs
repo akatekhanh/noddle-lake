@@ -32,7 +32,7 @@ use super::phase9::{AUDITED_BODIES9, SERVICES9};
 use super::phase11::{AUDITED_BODIES11, SERVICES11};
 use super::{AppState, all_routes};
 use crate::application::audit::AuditRecord;
-use crate::domain::audit::{UNKNOWN, request_params, user_agent};
+use crate::domain::audit::{UNKNOWN, request_params, user_agent, with_support};
 use lake_kernel::domain::Tenant;
 
 /// Operations whose JSON request body the event keeps (openapi
@@ -80,6 +80,7 @@ pub const OPERATION_SERVICES: &[(&str, &str)] = &[
     ("createCatalog", "catalog"),
     ("getCatalog", "catalog"),
     ("updateCatalog", "catalog"),
+    ("deleteCatalog", "catalog"),
     ("getBindings", "catalog"),
     ("updateBindings", "catalog"),
     ("listSchemas", "catalog"),
@@ -226,6 +227,8 @@ pub struct AuditCaller {
     pub tenant: Tenant,
     pub internal: bool,
     pub job: Option<Uuid>,
+    /// The support access grant the call was made under (`devsupport:`).
+    pub support_access: Option<Uuid>,
 }
 
 /// Request extension the audit layer reads after the handler: the auth
@@ -365,6 +368,10 @@ fn record_of(
         Some(op) => (service_of(op).unwrap_or(UNKNOWN), op),
         None => (UNKNOWN, UNKNOWN),
     };
+    let request_params = with_support(
+        call.request_params,
+        caller.as_ref().and_then(|c| c.support_access),
+    );
     AuditRecord {
         account_id: caller.as_ref().map_or(home, |c| c.tenant.account_id),
         workspace_id: caller.as_ref().map(|c| c.tenant.workspace_id),
@@ -379,7 +386,7 @@ fn record_of(
         path: call.path,
         status_code: i32::from(status.as_u16()),
         error_code,
-        request_params: call.request_params,
+        request_params,
     }
 }
 

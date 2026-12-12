@@ -14,15 +14,16 @@ use crate::domain::{ObjectSpec, Parent, Privilege, SecurableKind};
 use crate::ports::{CatalogUnitOfWork, Scope};
 
 impl ObjectService {
-    /// The parent a new object goes under and the securable its create
-    /// privilege is checked on.
+    /// The parent a new object goes under, the securable its create
+    /// privilege is checked on and the root its managed storage goes under
+    /// (its catalog's; empty for metastore objects).
     pub(super) async fn parent(
         &self,
         uow: &mut dyn CatalogUnitOfWork,
         p: &Principal,
         kind: SecurableKind,
         req: &NewObject,
-    ) -> AppResult<(Parent, Target)> {
+    ) -> AppResult<(Parent, Target, String)> {
         let ms = resolve::metastore(uow).await?;
         if !in_schema(kind) {
             let parent = Parent {
@@ -32,7 +33,8 @@ impl ObjectService {
                 catalog_name: None,
                 schema_name: None,
             };
-            return Ok((parent, Target::of(SecurableKind::Metastore, ms.id)));
+            let target = Target::of(SecurableKind::Metastore, ms.id);
+            return Ok((parent, target, String::new()));
         }
         let (Some(catalog), Some(schema)) = (&req.catalog_name, &req.schema_name) else {
             return Err(AppError::invalid(
@@ -42,6 +44,7 @@ impl ObjectService {
         crate::application::system::ensure_writable(catalog, p)?;
         let (c, s) = resolve::schema(uow, catalog, schema).await?;
         crate::application::foreign::ensure_writable(&c)?;
+        let root = self.core.layout.root_of(&c);
         let parent = Parent {
             metastore_id: ms.id,
             catalog_id: Some(c.id),
@@ -49,7 +52,7 @@ impl ObjectService {
             catalog_name: Some(c.name),
             schema_name: Some(s.name),
         };
-        Ok((parent, Target::of(SecurableKind::Schema, s.id)))
+        Ok((parent, Target::of(SecurableKind::Schema, s.id), root))
     }
 
     /// The new object's spec, with what its type must reference checked.
@@ -57,7 +60,7 @@ impl ObjectService {
         &self,
         g: &Guard<'_>,
         uow: &mut dyn CatalogUnitOfWork,
-        (kind, id, parent): (SecurableKind, Uuid, &Parent),
+        (kind, id, parent, root): (SecurableKind, Uuid, &Parent, &str),
         req: &SpecRequest,
     ) -> AppResult<ObjectSpec> {
         let layout = &self.core.layout;
@@ -67,7 +70,7 @@ impl ObjectService {
                 storage_location,
             } => {
                 let at = storage_location.as_deref();
-                self.volume(g, uow, (kind, id, parent), (volume_type, at))
+                self.volume(g, uow, (kind, id, parent, root), (volume_type, at))
                     .await?
             }
             SpecRequest::Function {
@@ -82,7 +85,7 @@ impl ObjectService {
                 routine_definition,
             )?,
             SpecRequest::RegisteredModel => ObjectSpec::RegisteredModel {
-                storage_location: layout.object_location(parent, kind, id),
+                storage_location: layout.object_location(root, parent, kind, id),
                 aliases: Default::default(),
             },
             SpecRequest::StorageCredential {
@@ -131,7 +134,7 @@ impl ObjectService {
             credential.id,
         );
         holds(g, on, "CREATE EXTERNAL LOCATION on the storage credential").await?;
-        let url = location_url(uow, &self.core.layout.managed_root(), url, None).await?;
+        let url = location_url(uow, &self.core.layout.managed_roots(), url, None).await?;
         Ok(ObjectSpec::ExternalLocation {
             url,
             credential_id: credential.id,
@@ -146,7 +149,7 @@ impl ObjectService {
         &self,
         g: &Guard<'_>,
         uow: &mut dyn CatalogUnitOfWork,
-        (kind, id, parent): (SecurableKind, Uuid, &Parent),
+        (kind, id, parent, root): (SecurableKind, Uuid, &Parent, &str),
         (volume_type, storage_location): (&str, Option<&str>),
     ) -> AppResult<ObjectSpec> {
         let volume_type = specs::volume_type(volume_type)?;
@@ -156,7 +159,7 @@ impl ObjectService {
                     "INVALID_PARAMETER_VALUE: a MANAGED volume takes no storage_location",
                 ));
             }
-            VolumeType::Managed => self.core.layout.object_location(parent, kind, id),
+            VolumeType::Managed => self.core.layout.object_location(root, parent, kind, id),
             VolumeType::External => {
                 external_volume_location(g, uow, storage_location.unwrap_or_default()).await?
             }
@@ -221,10 +224,10 @@ async fn external_volume_location(
     Ok(url.trim_end_matches('/').to_string())
 }
 
-/// A location url checked against the managed root and every other location.
+/// A location url checked against the managed roots and every other location.
 pub(super) async fn location_url(
     uow: &mut dyn CatalogUnitOfWork,
-    managed_root: &str,
+    managed_roots: &[String],
     url: &str,
     except: Option<Uuid>,
 ) -> AppResult<String> {
@@ -242,5 +245,5 @@ pub(super) async fn location_url(
         .iter()
         .filter(|l| Some(l.id) != except)
         .filter_map(|l| l.spec.location().map(|u| (l.name.as_str(), u)));
-    Ok(check_location_url(url, managed_root, others)?)
+    Ok(check_location_url(url, managed_roots, others)?)
 }

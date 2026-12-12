@@ -1,19 +1,20 @@
 "use client";
 
-import { Cable, Library, Plus } from "lucide-react";
+import { Cable, Library, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { Button, Chip, PageHeader, Skeleton, TabPanel, Tabs } from "@/components/kit";
 import { PermissionsPanel } from "@/features/permissions/permissions-panel";
 import { useEffectivePermissions } from "@/features/permissions/queries";
 import { holdsPrivilege } from "@/features/permissions/privileges";
 import { formatTimestamp } from "@/lib/format";
-import { foreignSource } from "../foreign/foreign-catalog";
+import { foreignSource, isInstanceCatalog } from "../foreign/foreign-catalog";
 import { DetailsList, type DetailItem } from "../shared/details-list";
 import { QueryFailure } from "../shared/query-state";
 import { useDetailTab } from "../shared/use-detail-tab";
 import { useCatalog } from "../queries";
 import { isSystemCatalog, SYSTEM_GRANTABLE, SystemCatalogNote, SystemChip } from "../system/system-catalog";
 import { CreateSchemaDialog } from "./create-schema-dialog";
+import { DeleteCatalogDialog } from "./delete-catalog-dialog";
 import { SchemasList } from "./schemas-list";
 import { WorkspacesPanel } from "./workspaces-panel";
 
@@ -24,10 +25,13 @@ export function CatalogDetail({ catalog }: { catalog: string }) {
   const effective = useEffectivePermissions("catalog", catalog);
   const [tab, setTab] = useDetailTab(TABS, "schemas");
   const [creating, setCreating] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const system = isSystemCatalog(info.data);
   const foreign = foreignSource(info.data);
   // Foreign catalogs mirror a remote database: their schemas come from it, never from here.
   const canCreateSchema = !system && !foreign && holdsPrivilege(effective.data, "CREATE SCHEMA");
+  // The system catalog is never dropped; a database instance's catalog goes with its instance.
+  const canDelete = info.data !== undefined && !system && !isInstanceCatalog(info.data) && holdsPrivilege(effective.data, "MANAGE");
 
   if (info.isError) {
     return (
@@ -69,10 +73,19 @@ export function CatalogDetail({ catalog }: { catalog: string }) {
           )
         }
         actions={
-          canCreateSchema ? (
-            <Button variant="primary" icon={Plus} onClick={() => setCreating(true)}>
-              Create schema
-            </Button>
+          canCreateSchema || canDelete ? (
+            <>
+              {canDelete ? (
+                <Button icon={Trash2} onClick={() => setDeleting(true)}>
+                  Delete catalog
+                </Button>
+              ) : null}
+              {canCreateSchema ? (
+                <Button variant="primary" icon={Plus} onClick={() => setCreating(true)}>
+                  Create schema
+                </Button>
+              ) : null}
+            </>
           ) : null
         }
       />
@@ -117,6 +130,7 @@ export function CatalogDetail({ catalog }: { catalog: string }) {
         <TabPanel value="workspaces">{data ? <WorkspacesPanel catalog={data} readOnly={system} /> : <Skeleton className="h-40 w-full" />}</TabPanel>
       </Tabs>
       <CreateSchemaDialog catalog={catalog} open={creating} onOpenChange={setCreating} />
+      {data ? <DeleteCatalogDialog catalog={data} open={deleting} onOpenChange={setDeleting} /> : null}
     </>
   );
 }

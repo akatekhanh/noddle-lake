@@ -40,6 +40,12 @@ pub const ROUTES: &[Route] = &[
         |f| on(f, uc::bindings::update_catalog),
     ),
     route(
+        "deleteCatalog",
+        "delete",
+        "/2.1/unity-catalog/catalogs/{name}",
+        |f| on(f, uc::delete_catalog),
+    ),
+    route(
         "getBindings",
         "get",
         "/2.1/unity-catalog/bindings/{securable_type}/{securable_name}",

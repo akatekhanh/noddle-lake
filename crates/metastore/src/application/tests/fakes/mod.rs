@@ -93,6 +93,8 @@ pub struct Mem {
     pub phase9: objects::Phase9,
     /// Serving endpoints, vector search and feature tables (0017).
     pub ai: ai::Ai,
+    /// Managed storage drops left behind (0030).
+    pub orphans: Vec<lake_catalog::domain::StorageOrphan>,
 }
 
 pub struct MemUowFactory(pub Arc<Mutex<Mem>>);

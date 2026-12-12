@@ -55,14 +55,8 @@ pub trait ForeignRepository: Send {
         metadata: &Value,
         at: DateTime<Utc>,
     ) -> AppResult<()>;
-    /// Remove a mirrored schema the remote database no longer has (its
-    /// tables are removed first).
-    async fn delete_schema(&mut self, schema: Uuid) -> AppResult<()>;
     /// Names of the foreign catalogs that read through `connection`, by name.
     async fn catalogs_using(&mut self, connection: Uuid) -> AppResult<Vec<String>>;
     /// The name of the catalog registered for database instance `instance`.
     async fn catalog_of_instance(&mut self, instance: Uuid) -> AppResult<Option<String>>;
-    /// Remove a foreign catalog's row (its schemas are removed first; its
-    /// bindings and listing state go with it).
-    async fn delete_catalog(&mut self, catalog: Uuid) -> AppResult<()>;
 }

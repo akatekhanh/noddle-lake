@@ -416,13 +416,13 @@ platform_operations:
     meters:
       - { id: compute, unit: NU, source: agent, keys: [engine, kind, size, run_mode], text: "Job, all-purpose and workflow compute; NU per hour = size multiplier x engine factor x serverless factor." }
       - { id: sql_warehouse, unit: NU, source: agent, keys: [size, run_mode], text: Warehouse running time, per second with a one-minute minimum per start. }
-      - { id: serving, unit: NU, source: query_gateway, keys: [], text: "Serving-engine (marts) compute time." }
+      - { id: serving, unit: NU, source: agent, keys: [], text: "Serving-engine (marts) compute time; today mart refresh runs (serve_copy, elapsed time when the agent reports it, else queued-to-finished capped at an hour); query time on the serving engine is not metered yet." }
       - { id: oltp, unit: NU, source: agent, keys: [size], text: Database instance running time. }
       - { id: streaming_ingest, unit: GB, source: agent, keys: [], text: Bytes read from brokers (ADR-031). }
       - { id: ai_tokens, unit: 1M tokens, source: ai_gateway, keys: [provider, model, direction], text: "Platform-hosted provider keys bill tokens at provider cost plus margin; BYOK connections bill only the gateway fee per request." }
       - { id: serving_endpoint, unit: NU, source: ai_gateway, keys: [size], text: Model serving endpoint running time. }
-      - { id: vector_search, unit: NU, source: agent, keys: [], text: Index sync and query capacity time. }
-      - { id: managed_storage, unit: GB-month, source: platform, keys: [], text: Managed lake, serving and OLTP storage on our buckets - saas only. }
+      - { id: vector_search, unit: NU, source: agent, keys: [], text: "Index sync and query capacity time; today endpoint hours, the record keeping its online and syncing index count for re-rating." }
+      - { id: managed_storage, unit: GB-month, source: platform, keys: [], text: "Managed lake, serving and OLTP storage on our buckets - saas only; one snapshot per UTC day per catalog (the managed tables' current Iceberg snapshot size, GB / days in month); volumes, models, metadata files and OLTP/serving storage are not counted yet, and missed days are not backfilled." }
       - { id: egress, unit: GB, source: platform, keys: [], text: Data leaving our cloud - saas only. }
     rules:
       - The component that does the work reports usage (M1, no data) over its existing channel - agents over the stream, gateways to the control plane, a byoc deployment in its pushed billing_usage. Each record has an id; a repeated record is ignored, so usage is counted exactly once.

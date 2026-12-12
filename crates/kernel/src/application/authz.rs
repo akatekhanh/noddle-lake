@@ -174,8 +174,33 @@ pub struct Guard<'a> {
     freshness: &'a Freshness,
     declaration: Declaration,
     principal: &'a Principal,
-    /// Contextual tuples of every check: the calling workspace.
-    context: [RelationTuple; 1],
+    /// Contextual tuples of every check: the calling workspace, and for a
+    /// support-access principal what its grant stands for (`support_context`).
+    context: Vec<RelationTuple>,
+}
+
+/// What an approved support access grant stands for while the gate has
+/// admitted its principal (only into read-only operations; the HTTP gate
+/// refuses every other one): the account's ACCOUNT_ADMIN and a MEMBER of
+/// the calling workspace, as contextual tuples - never written to the
+/// authorization store, so nothing outlives the request.
+pub fn support_context(principal: &Principal) -> Vec<RelationTuple> {
+    if principal.support_staff().is_none() {
+        return Vec::new();
+    }
+    let tenant = principal.tenant;
+    vec![
+        RelationTuple::new(
+            user(&principal.name),
+            "admin",
+            object(AuthzKind::Account, tenant.account_id),
+        ),
+        RelationTuple::new(
+            user(&principal.name),
+            "member",
+            object(AuthzKind::Workspace, tenant.workspace_id),
+        ),
+    ]
 }
 
 impl<'a> Guard<'a> {
@@ -186,10 +211,11 @@ impl<'a> Guard<'a> {
         declaration: Declaration,
         principal: &'a Principal,
     ) -> Self {
-        let context = [RelationTuple::caller(
+        let mut context = vec![RelationTuple::caller(
             &principal.name,
             principal.tenant.workspace_id,
         )];
+        context.extend(support_context(principal));
         Guard {
             authorizer,
             freshness,
@@ -374,5 +400,29 @@ impl<'a> Guard<'a> {
             .first()
             .copied()
             .unwrap_or(false))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::Tenant;
+
+    #[test]
+    fn only_support_principals_get_the_grant_context() {
+        let tenant = Tenant::dev();
+        assert!(support_context(&Principal::new("ada", tenant, true)).is_empty());
+        let support = Principal::support("sam", tenant);
+        let ctx = support_context(&support);
+        assert_eq!(ctx.len(), 2);
+        assert_eq!(
+            ctx[0],
+            RelationTuple::new(
+                user("support:sam"),
+                "admin",
+                object(AuthzKind::Account, tenant.account_id)
+            )
+        );
+        assert_eq!(ctx[1].relation, "member");
     }
 }
