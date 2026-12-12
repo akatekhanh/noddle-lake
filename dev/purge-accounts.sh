@@ -161,7 +161,7 @@ apply_accounts() {
 # $1 method, $2 path, $3 owner: the HTTP status.
 api() {
   curl -s -o /dev/null -w '%{http_code}' -X "$1" -H "Authorization: Bearer dev:$3" \
-    "http://127.0.0.1:$META_PORT$2"
+    "http://127.0.0.1:$META_PORT/api$2"
 }
 
 apply_instances() {
