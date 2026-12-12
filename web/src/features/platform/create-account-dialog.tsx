@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Button, Dialog, useToast } from "@/components/kit";
 import type { CreatedAccount } from "@/lib/api/types";
 import { CreateAccountForm, emptyAccountForm, toCreateAccount, validateAccountForm, type AccountForm } from "./create-account-form";
+import { accountConsoleUrl, currentWhere } from "./account-console-url";
 import { DeploymentTokenPanel } from "./deployment-token-panel";
 import { useCreateAccount } from "./queries";
 
@@ -37,7 +38,11 @@ export function CreateAccountDialog({ open, onOpenChange }: Props) {
     if (Object.keys(validateAccountForm(form)).length > 0) return;
     create.mutate(toCreateAccount(form), {
       onSuccess: (account) => {
-        toast({ title: `Account ${account.name} created.` });
+        const target = accountConsoleUrl(account, currentWhere());
+        toast({
+          title: `Account ${account.name} created.`,
+          description: target.kind === "host" ? `Account console: ${target.url}` : undefined,
+        });
         if (account.deployment_token) setCreated(account);
         else close(false);
       },

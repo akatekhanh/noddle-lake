@@ -541,6 +541,7 @@ web_app:
       - The account and workspace named by the host must match the session; a mismatch goes to that host's sign-in, never to a cross-tenant read.
       - Moving between hosts of one account (account console to a workspace, workspace switcher) hands the session over with a one-time code - signed by the web server, single use, valid 60 seconds, bound to the target host. Nothing else crosses hosts.
       - First labels platform, admin, www, api, auth, static and docs are reserved and never a deployment_name.
+      - The platform console shows each saas or hybrid account's console URL (<account>.admin.<domain>, derived from the name in the browser) to hand to its admins; a byoc account's console is on its own deployment's domain, which the platform does not know.
       - The query and AI gateways' CORS allowlists accept the workspace hosts (LAKE_GATEWAY_ALLOWED_ORIGINS takes a `*.<domain>` pattern next to exact origins).
   zones:
     # The UI has exactly three zones, one per plane it talks to. Every page or

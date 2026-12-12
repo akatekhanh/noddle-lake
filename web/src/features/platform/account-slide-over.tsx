@@ -9,6 +9,8 @@ import { DEFAULT_PRODUCTS, productLabel } from "@/features/tenancy/products-fiel
 import { QuotaUsage } from "@/features/tenancy/quota-usage";
 import { formatCount, formatRelative, formatTimestamp } from "@/lib/format";
 import type { Account } from "@/lib/api/types";
+import { CopyValue } from "@/features/compute/detail/copy-block";
+import { accountConsoleUrl, currentWhere } from "./account-console-url";
 import { AccountSettingsForm } from "./account-settings-form";
 import { AccountStatusDialog } from "./account-status-dialog";
 import { useAccount } from "./queries";
@@ -43,6 +45,7 @@ export function AccountSlideOver({ id, initial, onClose }: Props) {
       {data ? (
         <div className="flex flex-col gap-4">
           <AccountRecord account={data} />
+          <ConsoleCard account={data} />
           <Card title="Usage and quotas" description="Only a platform admin changes a quota; past either one, createWorkspace is refused.">
             <QuotaUsage rows={quotaRows(data)} />
           </Card>
@@ -109,6 +112,32 @@ function DeploymentCard({ account, now }: { account: Account; now: number }) {
           },
         ]}
       />
+    </Card>
+  );
+}
+
+/** Where the account's admins sign in - to hand to its first account admin. */
+function ConsoleCard({ account }: { account: Account }) {
+  const target = accountConsoleUrl(account, currentWhere());
+  if (target.kind === "byoc") {
+    return (
+      <Card title="Account console">
+        <p className="text-xs text-muted">Served by the account&apos;s own BYOC deployment, on its domain; the platform does not know that address.</p>
+      </Card>
+    );
+  }
+  return (
+    <Card
+      title="Account console"
+      description={
+        target.kind === "host"
+          ? "Send this address to the account's admins. Platform sessions do not carry over to it."
+          : "Per-console hosts are off (LAKE_WEB_DOMAIN unset): the account is chosen at sign-in."
+      }
+    >
+      <dl className="grid grid-cols-1 gap-x-6 gap-y-2.5 sm:grid-cols-[max-content_1fr]">
+        <CopyValue label="URL" value={target.url} />
+      </dl>
     </Card>
   );
 }
