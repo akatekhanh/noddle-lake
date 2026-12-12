@@ -1,9 +1,8 @@
 //! Account lifecycle (platform_operations.lifecycle, AC-PLAT-03): an
 //! account admin requests closure, a PLATFORM_ADMIN confirms it, the
 //! account is closing - read-only for its export window (enforced at the
-//! HTTP edge, tenancy::require_writable) - and the periodic pass deletes
-//! it afterwards: a status change plus a purge stub; no data is deleted in
-//! this phase. Usage records are kept.
+//! HTTP edge, tenancy::require_writable) - and the periodic pass purges
+//! it afterwards (purge.rs, ADR-039). Usage records are kept.
 
 use std::sync::Arc;
 
@@ -12,6 +11,7 @@ use uuid::Uuid;
 
 use super::super::Core;
 use super::super::tenancy::load;
+use super::purge::PurgeService;
 use super::staff::{Change, guard, record};
 use crate::domain::AccountStatus;
 use crate::domain::platform_ops::lifecycle::Closure;
@@ -193,32 +193,31 @@ impl LifecycleService {
         Ok(closure)
     }
 
-    /// The periodic pass: closing accounts past their export window become
-    /// deleted, with the purge stub recorded. Returns how many.
-    pub async fn delete_due(&self) -> AppResult<usize> {
-        let now = self.core.now();
-        let mut done = 0;
-        for mut closure in self.core.deps.platform.staff.open_closures().await? {
-            if !closure.due(now) {
-                continue;
-            }
-            let mut account = load(&self.core, closure.account_id).await?;
-            closure.mark_deleted(now)?;
-            account.set_status(AccountStatus::Deleted, now);
-            self.core.deps.tenancy.accounts.update(&account).await?;
-            self.core.deps.platform.staff.save_closure(&closure).await?;
-            // Purge stub: this phase deletes nothing; the record says the
-            // purge would run now (usage records are kept regardless).
-            tracing::info!(account = %account.name, "account deleted; data purge is a stub in this phase");
-            let change = Change {
-                account: Some(account.id),
-                target: None,
-                before: Some(json!({ "status": "closing" })),
-                after: Some(json!({ "status": "deleted", "purge": "stub_recorded" })),
-            };
-            record(&self.core, ("system", &[]), "deleteClosedAccount", change).await?;
-            done += 1;
+    /// The periodic pass: closing accounts past their export window are
+    /// purged (purge.rs) and become deleted once verified. Returns how many.
+    /// Without a lake_purger login nothing is deleted and closures past
+    /// their window wait, reported as an error.
+    pub async fn delete_due(&self, purge: Option<&PurgeService>) -> AppResult<usize> {
+        if let Some(purge) = purge {
+            return purge.run_due().await;
         }
-        Ok(done)
+        let now = self.core.now();
+        let due = self
+            .core
+            .deps
+            .platform
+            .staff
+            .open_closures()
+            .await?
+            .iter()
+            .filter(|c| c.due(now))
+            .count();
+        if due == 0 {
+            return Ok(0);
+        }
+        Err(AppError::FailedPrecondition(format!(
+            "FAILED_PRECONDITION: {due} closed account(s) are past their export window, but the \
+             account purge has no lake_purger login (LAKE_DATABASE_URL_PURGER)"
+        )))
     }
 }

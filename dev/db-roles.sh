@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # Brings an existing dev control-plane volume to the roles a fresh one gets
 # from dev/postgres-init.sql (ADR-036 default; DB1): creates or updates
-# lake_owner, lake_migrator, lake_app, lake_scheduler, lake_platform and
-# openfga_owner, gives the logins LOGIN with their .env passwords
-# (LAKE_PG_{MIGRATOR,APP,SCHEDULER,PLATFORM,OPENFGA}_PASSWORD; dev/bootstrap.sh
-# --write generates missing ones), hands every metastore* database and its
-# objects to lake_owner and database openfga and its objects to openfga_owner,
-# and points OpenFGA at openfga_owner (LAKE_OPENFGA_DATASTORE_URI in .env).
+# lake_owner, lake_migrator, lake_app, lake_scheduler, lake_platform,
+# lake_purger and openfga_owner, gives the logins LOGIN with their .env
+# passwords (LAKE_PG_{MIGRATOR,APP,SCHEDULER,PLATFORM,PURGER,OPENFGA}_PASSWORD;
+# dev/bootstrap.sh --write generates missing ones), hands every metastore*
+# database and its objects to lake_owner and database openfga and its
+# objects to openfga_owner, gives lake_purger its grants and policies where
+# migration 0033 is applied (lake_purger_cover()), and points OpenFGA at
+# openfga_owner (LAKE_OPENFGA_DATASTORE_URI in .env).
 # Idempotent.
 #
 #   dev/db-roles.sh [--check]
@@ -27,7 +29,7 @@ CHECK=0
 for arg in "$@"; do
   case "$arg" in
     --check) CHECK=1 ;;
-    -h | --help) sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h | --help) sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown argument $arg (see dev/db-roles.sh --help)" ;;
   esac
 done
@@ -41,9 +43,9 @@ CID=$(setting LAKE_PG_CONTAINER)
 su_psql() { docker exec -i "$CID" psql -X -q -v ON_ERROR_STOP=1 -U "$SUPERUSER" "$@"; }
 su_value() { su_psql -At -d "${2:-postgres}" -c "$1"; }
 
-ROLES="lake_owner lake_migrator lake_app lake_scheduler lake_platform openfga_owner"
+ROLES="lake_owner lake_migrator lake_app lake_scheduler lake_platform lake_purger openfga_owner"
 PASSWORD_KEYS="LAKE_PG_MIGRATOR_PASSWORD LAKE_PG_APP_PASSWORD LAKE_PG_SCHEDULER_PASSWORD
-LAKE_PG_PLATFORM_PASSWORD LAKE_PG_OPENFGA_PASSWORD"
+LAKE_PG_PLATFORM_PASSWORD LAKE_PG_PURGER_PASSWORD LAKE_PG_OPENFGA_PASSWORD"
 DBS=$(su_value "SELECT datname FROM pg_database WHERE datname ~ '^metastore(_[a-z0-9_]+)?\$' AND datallowconn ORDER BY 1")
 for db in $DBS openfga; do
   # Plain identifiers only (they are interpolated into \connect).
@@ -93,9 +95,10 @@ LAKE_PG_MIGRATOR_PASSWORD=$(setting LAKE_PG_MIGRATOR_PASSWORD) \
   LAKE_PG_APP_PASSWORD=$(setting LAKE_PG_APP_PASSWORD) \
   LAKE_PG_SCHEDULER_PASSWORD=$(setting LAKE_PG_SCHEDULER_PASSWORD) \
   LAKE_PG_PLATFORM_PASSWORD=$(setting LAKE_PG_PLATFORM_PASSWORD) \
+  LAKE_PG_PURGER_PASSWORD=$(setting LAKE_PG_PURGER_PASSWORD) \
   LAKE_PG_OPENFGA_PASSWORD=$(setting LAKE_PG_OPENFGA_PASSWORD) \
   docker exec -i -e LAKE_PG_MIGRATOR_PASSWORD -e LAKE_PG_APP_PASSWORD -e LAKE_PG_SCHEDULER_PASSWORD \
-  -e LAKE_PG_PLATFORM_PASSWORD -e LAKE_PG_OPENFGA_PASSWORD "$CID" \
+  -e LAKE_PG_PLATFORM_PASSWORD -e LAKE_PG_PURGER_PASSWORD -e LAKE_PG_OPENFGA_PASSWORD "$CID" \
   psql -X -q -v ON_ERROR_STOP=1 -U "$SUPERUSER" -d postgres < "$ROOT/dev/postgres-init.sql"
 
 step "objects -> lake_owner (metastore databases), openfga_owner (openfga)"
@@ -112,6 +115,15 @@ for db in $DBS; do
   say "$db: objects not owned by lake_owner: $(foreign_objects "$db" lake_owner)"
 done
 say "openfga: objects not owned by openfga_owner: $(foreign_objects openfga openfga_owner)"
+
+step "lake_purger grants and policies (migration 0033, lake_purger_cover())"
+for db in $DBS; do
+  if [ "$(su_value "SELECT to_regprocedure('lake_purger_cover()') IS NOT NULL" "$db")" = t ]; then
+    say "$db: tables covered for lake_purger: $(su_value "SELECT lake_purger_cover()" "$db")"
+  else
+    say "$db: migration 0033 not applied yet (the metastore runs lake_purger_cover() when it migrates)"
+  fi
+done
 
 step "OpenFGA datastore login (.env)"
 # Percent-encodes $1 for the user-info part of a URL.

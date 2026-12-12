@@ -21,7 +21,7 @@ pub(super) async fn bootstrap(http: &reqwest::Client, base: &str) -> Result<Stor
 }
 
 /// The oldest store named STORE_NAME, if any.
-async fn find_store(http: &reqwest::Client, base: &str) -> Result<Option<String>> {
+pub(super) async fn find_store(http: &reqwest::Client, base: &str) -> Result<Option<String>> {
     let stores: Value = http
         .get(format!("{base}/stores"))
         .query(&[("name", STORE_NAME), ("page_size", "100")])

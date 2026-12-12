@@ -2,6 +2,7 @@
 //! these; tests use in-memory fakes.
 
 pub mod broker;
+pub mod purge;
 
 pub use broker::{Broker, BrokerError, BrokerSession, ConnectionSecrets};
 

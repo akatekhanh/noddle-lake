@@ -7,8 +7,8 @@ import type { UsageGroup, UsageQuery, UsageRow, UsageSummary } from "@/lib/api/e
 import { useUrlState } from "@/lib/url-state";
 
 // The usage summary both consoles show (getPlatformUsage, getAccountUsage):
-// quantities per meter, no prices - ADR-034 (billing stack) is open, so
-// metering and system.billing.usage are all there is.
+// quantities per meter. Rated amounts (ADR-034) are in the billing ledger
+// views (features/billing/ledger).
 
 export const METER_LABEL: Record<string, string> = {
   compute: "Compute",

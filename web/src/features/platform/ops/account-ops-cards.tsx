@@ -9,6 +9,8 @@ import { formatTimestamp } from "@/lib/format";
 import { useClosures, useDecideClosure, usePlatformUsage } from "../ops-queries";
 import { Facts } from "./facts";
 import { RequestSupportDialog } from "./request-support-dialog";
+import { formatMoney } from "@/features/billing/ledger/money";
+import { useRatedUsage } from "./billing/queries";
 
 const DAY_MS = 86_400_000;
 
@@ -26,15 +28,21 @@ export function AccountOpsCards({ account }: { account: Account }) {
 function AccountUsageCard({ account }: { account: Account }) {
   const [end] = useState(() => Math.ceil(Date.now() / DAY_MS) * DAY_MS);
   const usage = usePlatformUsage({ start_time: end - 30 * DAY_MS, end_time: end, group_by: ["meter"], account_id: account.id });
+  const rated = useRatedUsage({ start_time: end - 30 * DAY_MS, end_time: end, group_by: ["meter"], account_id: account.id });
+  const amount = new Map((rated.data?.rows ?? []).map((r) => [r.meter, r.amount_micros]));
+  const priced = (meter: string, text: string) => (amount.has(meter) ? `${text} - ${formatMoney(amount.get(meter) ?? 0)}` : text);
   return (
-    <Card title="Usage, last 30 days" description="Metered quantities only; no prices until ADR-034.">
+    <Card
+      title="Usage, last 30 days"
+      description={rated.data ? `Metered quantities and rated amounts; ${formatMoney(rated.data.total_micros)} in all, before credits.` : "Metered quantities and rated amounts, before credits."}
+    >
       {usage.isPending ? <Skeleton className="h-6 w-48" /> : null}
       {usage.error ? <ErrorBanner error={usage.error} onRetry={() => void usage.refetch()} /> : null}
       {usage.data ? (
         usage.data.rows.length === 0 ? (
           <p className="text-[13px] text-muted">No usage recorded.</p>
         ) : (
-          <Facts items={usage.data.rows.map((r) => ({ label: METER_LABEL[r.meter] ?? r.meter, value: formatQuantity(r.quantity, r.unit) }))} />
+          <Facts items={usage.data.rows.map((r) => ({ label: METER_LABEL[r.meter] ?? r.meter, value: priced(r.meter, formatQuantity(r.quantity, r.unit)) }))} />
         )
       ) : null}
     </Card>

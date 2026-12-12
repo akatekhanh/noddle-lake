@@ -199,6 +199,7 @@ fn service_passwords(env: &Env) -> Vec<(&'static str, String)> {
         "LAKE_PG_APP_PASSWORD",
         "LAKE_PG_SCHEDULER_PASSWORD",
         "LAKE_PG_PLATFORM_PASSWORD",
+        "LAKE_PG_PURGER_PASSWORD",
         "LAKE_PG_OPENFGA_PASSWORD",
     ]
     .into_iter()

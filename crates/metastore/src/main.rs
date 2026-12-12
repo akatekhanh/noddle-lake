@@ -14,6 +14,7 @@ use anyhow::Context;
 use lake_catalog::ports::{CredentialVendor, MetadataStore};
 use lake_kernel::domain::Tenant;
 use lake_kernel::ports::system::{RandomIds, SystemClock};
+use lake_metastore::adapters::billing_config;
 use lake_metastore::adapters::grpc::{self, AgentRegistry, AgentRelay, AgentTls, StreamServices};
 use lake_metastore::adapters::http::{AppState, router};
 use lake_metastore::adapters::openfga::OpenFga;
@@ -22,6 +23,7 @@ use lake_metastore::adapters::postgres::{
     self, PgAccounts, PgAuditLog, PgComputeFleet, PgDataPlanes, PgJobQueue, PgOltpFleet,
     PgOutboxRelay, PgSystemTables, PgUnitOfWorkFactory, PgWorkflowSchedule,
 };
+use lake_metastore::adapters::purge_wiring::{self, PurgeWiring};
 use lake_metastore::adapters::s3::{S3Client, S3Credentials, S3MetadataStore};
 use lake_metastore::adapters::signed_grant::SignedGrantVendor;
 use lake_metastore::adapters::storage_router::{StoragePath, StorageRouter};
@@ -361,6 +363,10 @@ fn spawn_scheduler_loops(services: &Arc<Services>, cfg: &Config) {
     spawn_backups(services.clone());
     spawn_vector_follow(services.clone(), cfg.scheduler.vector_follow_secs);
     spawn_platform_ops(services.clone(), cfg.tenancy.ops_tick_secs);
+    if services.platform.serves_platform() {
+        let ops = services.ops.billing.clone();
+        billing_config::spawn(ops, cfg.tenancy.ops_tick_secs, cfg.dev_auth);
+    }
 }
 
 /// Every LAKE_PLATFORM_OPS_SECS on the platform plane: usage rollup, agent
@@ -384,7 +390,7 @@ fn spawn_platform_ops(services: Arc<Services>, every_secs: u64) {
             }
             match done.deleted {
                 Ok(0) => {}
-                Ok(n) => tracing::info!(accounts = n, "closed accounts deleted (purge stub)"),
+                Ok(n) => tracing::info!(accounts = n, "closed accounts purged and deleted"),
                 Err(e) => tracing::warn!(error = %e, "closure pass failed"),
             }
         }
@@ -429,10 +435,17 @@ fn hmac_tokens(cfg: &Config) -> HmacTokens {
 /// schema `platform` as lake_platform (its own pool); the tenant sources
 /// and data planes as lake_scheduler.
 async fn platform_stores(
+    cfg: &Config,
     platform: sqlx::PgPool,
     scheduler: sqlx::PgPool,
 ) -> anyhow::Result<(Arc<PgSystemTables>, PlatformPorts)> {
+    let purge = purge_ports(cfg, platform.clone()).await?;
     let system = Arc::new(PgSystemTables::new(scheduler.clone(), platform.clone()));
+    let billing = billing_config::billing_ports(
+        Arc::new(postgres::PgBillingStore::new(platform.clone())),
+        &billing_config::process_env,
+        cfg.dev_auth,
+    )?;
     let ports = PlatformPorts {
         usage: Arc::new(postgres::PgUsageLedger::new(
             scheduler.clone(),
@@ -440,8 +453,27 @@ async fn platform_stores(
         )),
         staff: Arc::new(postgres::PgStaffRecords::new(platform.clone())),
         fleet: Arc::new(postgres::PgFleetRecords::new(platform, scheduler)),
+        purge,
+        billing,
     };
     Ok((system, ports))
+}
+
+/// The account purge's adapters (ADR-039), when a lake_purger login is set.
+async fn purge_ports(
+    cfg: &Config,
+    platform: sqlx::PgPool,
+) -> anyhow::Result<Option<lake_metastore::application::platform::purge::PurgePorts>> {
+    let s3 = match &cfg.storage {
+        StorageConfig::Direct { s3, .. } => Some(s3),
+        StorageConfig::Hybrid { .. } => None,
+    };
+    purge_wiring::purge_ports(PurgeWiring {
+        openfga_url: &cfg.openfga_url,
+        s3,
+        platform,
+    })
+    .await
 }
 
 #[tokio::main]
@@ -473,7 +505,7 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
     let relay = Arc::new(PgOutboxRelay::new(pool.clone(), fga.clone()));
     let tokens = Arc::new(hmac_tokens(&cfg));
 
-    let (system, platform) = platform_stores(pools.platform, scheduler_pool.clone()).await?;
+    let (system, platform) = platform_stores(&cfg, pools.platform, scheduler_pool.clone()).await?;
     let registry = Arc::new(AgentRegistry::new());
     let services = Arc::new(Services::new(Deps {
         uow,

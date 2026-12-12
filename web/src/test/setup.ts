@@ -2,6 +2,7 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@testing-library/react";
 import { clearDataTokens } from "@/lib/gateway/data-token";
 import { resetFakeAi } from "./msw/fake-ai";
+import { resetFakeBilling } from "./msw/fake-billing";
 import { resetFakeGateway } from "./msw/fake-gateway";
 import { resetFakeIdentity } from "./msw/fake-identity";
 import { resetFakeMetastore } from "./msw/fake-metastore";
@@ -71,6 +72,7 @@ afterEach(() => {
   resetFakePermissions();
   resetFakeSettings();
   resetFakeAi();
+  resetFakeBilling();
   clearDataTokens();
   setTestUrl("/");
   window.localStorage.clear();

@@ -11,7 +11,10 @@
 #[cfg(test)]
 mod budget_tests;
 mod checks;
+mod purge;
 mod stores;
+
+pub use purge::OpenFgaPurge;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{PoisonError, RwLock};

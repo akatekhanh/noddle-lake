@@ -62,7 +62,8 @@ pub(super) async fn drive_platform_ops(
             s.lifecycle.withdraw(p).await.map(drop)
         }
         "listActiveNotices" => s.notices.active(p).await.map(drop),
-        _ => return None,
+        // Billing (ADR-034): the account console's billing operations.
+        _ => return super::billing::drive_billing_ops(h, op, p).await,
     })
 }
 

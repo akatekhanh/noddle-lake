@@ -10,6 +10,7 @@ pub mod grant;
 pub mod job;
 pub mod job_statement;
 pub mod metadata;
+pub mod purge;
 pub mod query_history;
 pub mod serving;
 pub mod stream;

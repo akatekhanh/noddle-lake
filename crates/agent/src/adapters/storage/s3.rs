@@ -39,6 +39,27 @@ impl S3Files {
             uri_encode(key, true)
         ))
         .map_err(fail)?;
+        self.send_url(method, url, body).await
+    }
+
+    /// The plane's bucket, path style, with `query` (already encoded the
+    /// way SigV4 canonicalises it, so the signed and sent texts agree).
+    pub(super) fn bucket_url(&self, query: &str) -> Result<reqwest::Url, StorageError> {
+        reqwest::Url::parse(&format!(
+            "{}/{}?{query}",
+            self.identity.endpoint.trim_end_matches('/'),
+            self.identity.bucket
+        ))
+        .map_err(fail)
+    }
+
+    /// Signs and sends one request to `url` with the agent's identity.
+    pub(super) async fn send_url(
+        &self,
+        method: reqwest::Method,
+        url: reqwest::Url,
+        body: Vec<u8>,
+    ) -> Result<reqwest::Response, StorageError> {
         let key = SigningKey {
             access_key: &self.identity.access_key,
             secret_key: &self.identity.secret_key,

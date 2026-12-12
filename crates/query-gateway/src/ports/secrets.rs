@@ -50,7 +50,8 @@ pub trait SecretStore: Send + Sync {
 /// The store's per-account data keys (ADR-039). Destroying an account's
 /// key is crypto-shredding: every value sealed under it, and every copy of
 /// one in a backup, can no longer be opened with the plane key. Called by
-/// the account purge only (not wired while ADR-039 is open).
+/// the secret sweeper on an `account-<id>` tombstone, which the control
+/// plane's account purge writes; nothing else destroys a key.
 #[async_trait::async_trait]
 pub trait SecretDataKeys: Send + Sync {
     /// Destroy the account's data key and refuse to make a new one; true
@@ -90,13 +91,14 @@ pub trait SecretKeyRegistry: Send + Sync {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tombstone {
     pub seq: i64,
-    /// `scope-<id>` or `connection-<id>`, as the control plane sent it.
+    /// `scope-<id>` or `connection-<id>`, or `account-<id>` for a purged
+    /// account (its data key is shredded), as the control plane sent it.
     pub namespace: String,
 }
 
-/// The control plane's deleted scopes and connections (gateway channel
-/// `deleted-secrets`, service token only): the data plane removes their
-/// values. The control plane never sends or receives a value here.
+/// The control plane's deleted scopes and connections and purged accounts
+/// (gateway channel `deleted-secrets`, service token only): the data plane
+/// removes their values or destroys the account's data key. The control plane never sends or receives a value here.
 #[async_trait::async_trait]
 pub trait SecretTombstones: Send + Sync {
     /// Deletions after `after`, oldest first, of `account` when the

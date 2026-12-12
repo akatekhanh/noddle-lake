@@ -5,6 +5,11 @@ import { PageBody, PageHeader, TabPanel, Tabs, type SelectOption } from "@/compo
 import { useAccountWorkspaces } from "@/features/account/queries";
 import { useUrlState } from "@/lib/url-state";
 import { ClosureCard } from "./closure-card";
+import { Budgets } from "./ledger/budgets";
+import { CreditsTable } from "./ledger/credits-table";
+import { AccountInvoices } from "./ledger/invoices";
+import { BillingOverview } from "./ledger/overview";
+import { useAccountBilling, useAccountCredits } from "./ledger/queries";
 import { useAccountUsage } from "./queries";
 import { SupportApprovals } from "./support-approvals";
 import { UsageView, useUsageQuery } from "./usage-view";
@@ -17,26 +22,40 @@ const GROUPS: SelectOption[] = [
 ];
 
 const TABS = [
+  { value: "overview", label: "Overview" },
+  { value: "invoices", label: "Invoices" },
+  { value: "credits", label: "Credits" },
+  { value: "budgets", label: "Budgets" },
   { value: "usage", label: "Usage" },
   { value: "support", label: "Support access" },
   { value: "account", label: "Account" },
 ];
 
 /**
- * /account/billing: the account's usage (metering only - plans, invoices
- * and payment come with ADR-034), support-access approvals and closure.
+ * /account/billing (ADR-034): the plan, this cycle's rated amount, invoices,
+ * credits, budgets and the payment method; metered usage; support-access
+ * approvals and closure.
  */
 export function BillingPage() {
   const { get, patch } = useUrlState();
-  const tab = TABS.some((t) => t.value === get("tab")) ? get("tab")! : "usage";
+  const tab = TABS.some((t) => t.value === get("tab")) ? get("tab")! : "overview";
   return (
     <PageBody>
       <PageHeader
         title="Billing"
         icon={Receipt}
-        description="What this account used, by day, product, workspace and compute. Plans, invoices and payment are not available yet; the same records are in system.billing.usage."
+        description="Your plan, invoices, credits and budgets, and what this account used. Usage is rated hourly with the price book in force at each hour; the raw records are in system.billing.usage."
       />
-      <Tabs aria-label="Billing views" value={tab} onValueChange={(next) => patch({ tab: next === "usage" ? null : next, by: null }, "push")} items={TABS}>
+      <Tabs
+        aria-label="Billing views"
+        value={tab}
+        onValueChange={(next) => patch({ tab: next === "overview" ? null : next, by: null, invoice: null }, "push")}
+        items={TABS}
+      >
+        <TabPanel value="overview">{tab === "overview" ? <BillingOverview /> : null}</TabPanel>
+        <TabPanel value="invoices">{tab === "invoices" ? <AccountInvoices /> : null}</TabPanel>
+        <TabPanel value="credits">{tab === "credits" ? <AccountCredits /> : null}</TabPanel>
+        <TabPanel value="budgets">{tab === "budgets" ? <AccountBudgets /> : null}</TabPanel>
         <TabPanel value="usage">{tab === "usage" ? <AccountUsage /> : null}</TabPanel>
         <TabPanel value="support">
           <SupportApprovals />
@@ -49,6 +68,17 @@ export function BillingPage() {
   );
 }
 
+function AccountCredits() {
+  const credits = useAccountCredits();
+  const billing = useAccountBilling();
+  return <CreditsTable credits={credits.data} error={credits.error} onRetry={() => void credits.refetch()} currency={billing.data?.currency} />;
+}
+
+function AccountBudgets() {
+  const billing = useAccountBilling();
+  return <Budgets currency={billing.data?.currency} />;
+}
+
 function AccountUsage() {
   const { query, by, days } = useUsageQuery(GROUPS);
   const usage = useAccountUsage(query);
@@ -57,7 +87,7 @@ function AccountUsage() {
   return (
     <UsageView
       title="Usage"
-      description="Quantities per meter. NU are normalized units: interim factors by size and engine until price books exist."
+      description="Quantities per meter. NU are normalized units by size and engine; the Overview and Invoices show them priced."
       groups={GROUPS}
       by={by}
       days={days}

@@ -1,10 +1,11 @@
 //! Object storage in hybrid mode: the agent holds the storage identities the
 //! control plane must not (AC-HYB-01). `sts` mints prefix-scoped credentials
 //! for verified grants; `s3` reads and writes the Iceberg metadata files the
-//! metastore relays.
+//! metastore relays; `s3_list` lists and empties a prefix (workspace purge).
 
 pub mod policy;
 pub mod s3;
+mod s3_list;
 mod sigv4;
 pub mod sts;
 

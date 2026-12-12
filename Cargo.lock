@@ -2331,6 +2331,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "lake-billing"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "chrono",
+ "lake-kernel",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "lake-catalog"
 version = "0.1.0"
 dependencies = [
@@ -2394,6 +2409,7 @@ dependencies = [
  "hmac",
  "iceberg",
  "jiff 0.2.46",
+ "lake-billing",
  "lake-catalog",
  "lake-kernel",
  "prost",

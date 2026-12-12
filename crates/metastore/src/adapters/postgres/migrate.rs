@@ -21,6 +21,10 @@ pub(crate) static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
 /// Version of migration `login_roles`: roles, lake_owner ownership.
 pub(crate) const ROLES_VERSION: i64 = 29;
 
+/// Version of migration `account_purge`: lake_purger_cover() (ADR-039).
+#[cfg(test)]
+const PURGE_VERSION: i64 = 33;
+
 /// The owner of every metastore object.
 const OWNER: &str = "lake_owner";
 
@@ -154,6 +158,49 @@ mod tests {
         ));
         let from_migration = role_settings(&migration.sql);
         assert!(from_migration.len() >= 12, "{from_migration:?}");
-        assert_eq!(from_migration, role_settings(init));
+        let from_init = role_settings(init);
+        // 0029's roles are set the same way by both; a role added after it
+        // (migrations run as lake_owner and cannot make roles) is set by
+        // the init file alone.
+        let (old, new): (BTreeSet<String>, BTreeSet<String>) = from_init
+            .into_iter()
+            .partition(|l| from_migration.iter().any(|m| same_role(m, l)));
+        assert_eq!(from_migration, old);
+        let purger: Vec<_> = new
+            .iter()
+            .filter(|l| same_role(l, "ALTER ROLE lake_purger "))
+            .collect();
+        assert_eq!(purger.len(), 3, "lake_purger timeouts: {new:?}");
+        assert_eq!(
+            purger.len(),
+            new.len(),
+            "settings for an unknown role: {new:?}"
+        );
+    }
+
+    fn same_role(a: &str, b: &str) -> bool {
+        let role = |l: &str| l.split_whitespace().nth(2).map(str::to_string);
+        role(a) == role(b)
+    }
+
+    /// A table with account_id added after the purge migration must be
+    /// reachable by lake_purger, or the purge stops (ADR-039).
+    #[test]
+    fn later_tenant_tables_are_covered_for_the_purger() {
+        let purge = MIGRATOR
+            .iter()
+            .find(|m| m.version == PURGE_VERSION)
+            .unwrap();
+        assert!(purge.description.contains("account purge"));
+        assert!(purge.sql.contains("CREATE FUNCTION lake_purger_cover()"));
+        for m in MIGRATOR.iter().filter(|m| m.version > PURGE_VERSION) {
+            let sql = m.sql.to_lowercase();
+            let tenant = sql.contains("create table") && sql.contains("account_id");
+            assert!(
+                !tenant || sql.contains("select lake_purger_cover();"),
+                "migration {} adds a table with account_id: end it with `SELECT lake_purger_cover();`",
+                m.version
+            );
+        }
     }
 }

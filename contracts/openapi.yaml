@@ -41,7 +41,7 @@ tags:
   - name: insights
   - name: ai
   - name: billing
-    description: The account's usage (M1 metering, ADR-034 default), support-access approvals and account closure.
+    description: The account's usage, rated usage, plan, invoices, credits, budgets, payment method, support-access approvals and account closure (ADR-034).
 security:
   - platformToken: []
 # x-authz (P-AUTHZ-02): what every operation checks, one string each -
@@ -4683,6 +4683,507 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/NoticeList" }
         default: { $ref: "#/components/responses/Error" }
+  /1.0/platform/billing/price-books:
+    get:
+      operationId: listPriceBooks
+      tags: [platform]
+      x-authz: [check platform VIEWER]
+      description: Every version of every price book (book, mode), oldest first per book.
+      responses:
+        "200":
+          description: Price versions.
+          content: { application/json: { schema: { type: object, required: [versions], properties: { versions: { type: array, items: { $ref: "#/components/schemas/PriceVersion" } } } } } }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createPriceVersion
+      tags: [platform]
+      x-authz: [check platform BILLING_ADMIN]
+      x-audit-request-body: true
+      description: >-
+        A new version of a book for one deployment mode. It takes effect on
+        an hour boundary at or after the next hour (default: the next hour)
+        and after the book's latest version; a version is never edited, so
+        an hour already rated keeps its price (AC-BILL-02). A book has one
+        plan and one currency across its versions. Entries: 1-500, each a
+        known meter, optional dimension keys (the most specific match wins),
+        a unit price in micros; at most one entry per (meter, keys).
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/NewPriceVersion" } } }
+      responses:
+        "201": { description: The version., content: { application/json: { schema: { $ref: "#/components/schemas/PriceVersion" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/platform/billing/accounts:
+    get:
+      operationId: listBillingAccounts
+      tags: [platform]
+      x-authz: [check platform VIEWER]
+      description: Every account with its plan, month-to-date rated amount, credits left and balance due.
+      responses:
+        "200":
+          description: Accounts.
+          content: { application/json: { schema: { type: object, required: [accounts], properties: { accounts: { type: array, items: { $ref: "#/components/schemas/BillingAccountLine" } } } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/platform/billing/accounts/{id}:
+    get:
+      operationId: getBillingAccount
+      tags: [platform]
+      x-authz: [check platform VIEWER]
+      parameters: [{ $ref: "#/components/parameters/IdPath" }]
+      responses:
+        "200": { description: The account's billing., content: { application/json: { schema: { $ref: "#/components/schemas/AccountBilling" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/platform/billing/accounts/{id}/plan:
+    put:
+      operationId: setAccountPlan
+      tags: [platform]
+      x-authz: [check platform BILLING_ADMIN]
+      x-audit-request-body: true
+      description: >-
+        The account's plan from the next hour. trial, pay_as_you_go and
+        committed use their standard book; enterprise names a custom book.
+        The book needs a version for the account's mode. A trial account
+        moved to a paid plan becomes active (or is reinstated when billing
+        suspended it at trial end). FAILED_PRECONDITION for closing or
+        deleted accounts.
+      parameters: [{ $ref: "#/components/parameters/IdPath" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [plan]
+              properties:
+                plan: { $ref: "#/components/schemas/Plan" }
+                book: { type: [string, "null"], pattern: "^[a-z0-9_.-]{2,64}$" }
+      responses:
+        "200": { description: The assignment., content: { application/json: { schema: { $ref: "#/components/schemas/PlanAssignment" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/platform/billing/accounts/{id}/commitments:
+    post:
+      operationId: createCommitment
+      tags: [platform]
+      x-authz: [check platform BILLING_ADMIN]
+      x-audit-request-body: true
+      description: >-
+        prepaid: adds a commitment credit of the amount that usage draws
+        down over the term. minimum: when the term ends, the invoice of its
+        last cycle bills the shortfall (amount minus what was billed in the
+        term) as a commitment_shortfall line.
+      parameters: [{ $ref: "#/components/parameters/IdPath" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind, amount_micros, starts_at, ends_at]
+              properties:
+                kind: { type: string, enum: [prepaid, minimum] }
+                amount_micros: { type: integer, format: int64, minimum: 10000 }
+                starts_at: { type: integer, format: int64 }
+                ends_at: { type: integer, format: int64 }
+      responses:
+        "201": { description: The commitment., content: { application/json: { schema: { $ref: "#/components/schemas/Commitment" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/platform/billing/accounts/{id}/dunning-hold:
+    post:
+      operationId: setDunningHold
+      tags: [platform]
+      x-authz: [check platform BILLING_ADMIN]
+      x-audit-request-body: true
+      description: >-
+        Override dunning until a future time: no reminders, no suspension;
+        an account billing suspended is reinstated at once.
+      parameters: [{ $ref: "#/components/parameters/IdPath" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [until, reason]
+              properties:
+                until: { type: integer, format: int64 }
+                reason: { type: string, minLength: 1, maxLength: 500 }
+      responses:
+        "200": { description: The billing profile., content: { application/json: { schema: { $ref: "#/components/schemas/BillingProfile" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/platform/billing/credits:
+    get:
+      operationId: listCredits
+      tags: [platform]
+      x-authz: [check platform VIEWER]
+      parameters:
+        - { name: account_id, in: query, schema: { type: string, format: uuid } }
+      responses:
+        "200": { $ref: "#/components/responses/CreditList" }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: grantCredit
+      tags: [platform]
+      x-authz: [check platform BILLING_ADMIN]
+      x-audit-request-body: true
+      description: A trial or promotion credit; invoices draw credits down, the earliest expiry first.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [account_id, kind, amount_micros, expires_at, reason]
+              properties:
+                account_id: { type: string, format: uuid }
+                kind: { type: string, enum: [trial, promotion] }
+                amount_micros: { type: integer, format: int64, minimum: 10000 }
+                starts_at: { type: [integer, "null"], format: int64, description: Default now. }
+                expires_at: { type: integer, format: int64 }
+                reason: { type: string, minLength: 1, maxLength: 500 }
+      responses:
+        "201": { description: The credit., content: { application/json: { schema: { $ref: "#/components/schemas/Credit" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/platform/billing/invoices:
+    get:
+      operationId: listInvoices
+      tags: [platform]
+      x-authz: [check platform VIEWER]
+      description: Newest period first, at most 500.
+      parameters:
+        - { name: account_id, in: query, schema: { type: string, format: uuid } }
+        - { name: status, in: query, schema: { $ref: "#/components/schemas/InvoiceStatus" } }
+      responses:
+        "200": { $ref: "#/components/responses/InvoiceList" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/platform/billing/invoices/{id}:
+    get:
+      operationId: getInvoice
+      tags: [platform]
+      x-authz: [check platform VIEWER]
+      parameters: [{ $ref: "#/components/parameters/IdPath" }]
+      responses:
+        "200": { description: The invoice with its lines and credit notes., content: { application/json: { schema: { $ref: "#/components/schemas/InvoiceDetail" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/platform/billing/invoices/{id}/adjustments:
+    post:
+      operationId: adjustInvoice
+      tags: [platform]
+      x-authz: [check platform BILLING_ADMIN]
+      x-audit-request-body: true
+      description: >-
+        A signed adjustment line on a DRAFT (review window). FAILED_PRECONDITION
+        once finalized: a finalized invoice is never edited, corrections are
+        credit notes. The total never goes below zero.
+      parameters: [{ $ref: "#/components/parameters/IdPath" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amount_micros, description]
+              properties:
+                amount_micros: { type: integer, format: int64, description: Whole cents, non-zero. }
+                description: { type: string, minLength: 1, maxLength: 500 }
+      responses:
+        "200": { description: The draft., content: { application/json: { schema: { $ref: "#/components/schemas/Invoice" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/platform/billing/invoices/{id}/finalize:
+    post:
+      operationId: finalizeInvoice
+      tags: [platform]
+      x-authz: [check platform BILLING_ADMIN]
+      description: >-
+        Finalize a draft now instead of at the end of its review window
+        (LAKE_BILLING_REVIEW_DAYS). Due LAKE_BILLING_TERMS_DAYS later; pushed
+        to the payment provider. A zero total is paid at once.
+      parameters: [{ $ref: "#/components/parameters/IdPath" }]
+      responses:
+        "200": { description: The invoice., content: { application/json: { schema: { $ref: "#/components/schemas/Invoice" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/platform/billing/invoices/{id}/credit-notes:
+    post:
+      operationId: issueCreditNote
+      tags: [platform]
+      x-authz: [check platform BILLING_ADMIN]
+      x-audit-request-body: true
+      description: >-
+        Correct a finalized invoice (never a draft): at most total minus
+        what was already credited. On an unpaid invoice it lowers the amount
+        due (fully credited = paid); on a paid one it becomes a credit_note
+        account credit (365 days) for later invoices. Pushed to the provider.
+      parameters: [{ $ref: "#/components/parameters/IdPath" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amount_micros, reason]
+              properties:
+                amount_micros: { type: integer, format: int64, minimum: 10000 }
+                reason: { type: string, minLength: 1, maxLength: 500 }
+      responses:
+        "201":
+          description: The invoice after the note, and the note.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [invoice, credit_note]
+                properties:
+                  invoice: { $ref: "#/components/schemas/Invoice" }
+                  credit_note: { $ref: "#/components/schemas/CreditNote" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/platform/billing/invoices/{id}/mark-paid:
+    post:
+      operationId: markInvoicePaid
+      tags: [platform]
+      x-authz: [check platform BILLING_ADMIN]
+      description: Paid outside the provider (a bank transfer). Reinstates an account billing suspended when nothing else is 30 days overdue.
+      parameters: [{ $ref: "#/components/parameters/IdPath" }]
+      responses:
+        "200": { description: The invoice., content: { application/json: { schema: { $ref: "#/components/schemas/Invoice" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/platform/billing/dunning:
+    get:
+      operationId: getDunningQueue
+      tags: [platform]
+      x-authz: [check platform VIEWER]
+      description: >-
+        Unpaid invoices past their due date, most overdue first. Dunning:
+        past_due the day after due; reminders (billing alerts) at 1, 7 and
+        14 days; the account is suspended at 30 days unless a dunning hold
+        runs; payment reinstates it.
+      responses:
+        "200":
+          description: The queue.
+          content: { application/json: { schema: { type: object, required: [entries], properties: { entries: { type: array, items: { $ref: "#/components/schemas/DunningEntry" } } } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/platform/billing/run:
+    post:
+      operationId: runBillingCycle
+      tags: [platform]
+      x-authz: [check platform BILLING_ADMIN]
+      description: >-
+        One billing pass now (it also runs every LAKE_PLATFORM_OPS_SECS):
+        rating, cycle close (drafts for the last UTC month, LAKE_BILLING_CLOSE_LAG_HOURS
+        after it ends), finalization, provider push, dunning, trial ends,
+        budget alerts. Idempotent; a failed step is reported and the rest run.
+      responses:
+        "200": { description: What the pass did., content: { application/json: { schema: { $ref: "#/components/schemas/BillingCycle" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/platform/billing/rerate:
+    post:
+      operationId: rerateUsage
+      tags: [platform]
+      x-authz: [check platform BILLING_ADMIN]
+      x-audit-request-body: true
+      description: >-
+        Rate a window again with the price versions in force at each hour
+        (after a plan correction, say). Lines already on an invoice stay.
+        At most 400 days.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [start_time, end_time]
+              properties:
+                account_id: { type: [string, "null"], format: uuid }
+                start_time: { type: integer, format: int64 }
+                end_time: { type: integer, format: int64 }
+      responses:
+        "200":
+          description: Lines rewritten.
+          content: { application/json: { schema: { type: object, required: [lines], properties: { lines: { type: integer } } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/platform/billing/rated-usage:
+    get:
+      operationId: getRatedUsage
+      tags: [platform]
+      x-authz: [check platform VIEWER]
+      description: Rated amounts summed per group (default the last 30 days, at most 400).
+      parameters:
+        - { $ref: "#/components/parameters/UsageStart" }
+        - { $ref: "#/components/parameters/UsageEnd" }
+        - { $ref: "#/components/parameters/RatedGroupBy" }
+        - { name: account_id, in: query, schema: { type: string, format: uuid } }
+        - { name: workspace_id, in: query, schema: { type: string, format: uuid } }
+        - { $ref: "#/components/parameters/UsageMeter" }
+      responses:
+        "200": { description: The summary., content: { application/json: { schema: { $ref: "#/components/schemas/RatedSummary" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/platform/billing/webhooks/{provider}:
+    post:
+      operationId: receiveBillingWebhook
+      tags: [platform]
+      x-authz: [authenticated]
+      security: []
+      description: >-
+        The payment provider's events. Authenticated by the provider's
+        signature, not a token: Stripe-Signature (stripe; HMAC-SHA256, 300 s
+        tolerance) or X-Billing-Signature (fake, dev). UNAUTHENTICATED when
+        it does not verify; NOT_FOUND for a provider that is not configured.
+        Event ids are deduplicated (a replay answers duplicate). Acts on
+        invoice paid / payment failed and payment method attached; others
+        are ignored.
+      parameters:
+        - { name: provider, in: path, required: true, schema: { type: string, enum: [fake, stripe] } }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, additionalProperties: true } } }
+      responses:
+        "200":
+          description: What billing did with it.
+          content: { application/json: { schema: { type: object, required: [outcome], properties: { outcome: { type: string, enum: [applied, duplicate, ignored] } } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/account/billing:
+    get:
+      operationId: getAccountBilling
+      tags: [billing]
+      x-authz: [check account ACCOUNT_ADMIN]
+      description: The calling account's plan, cycle, month to date, credits, balance, payment method and billing alerts.
+      responses:
+        "200": { description: The account's billing., content: { application/json: { schema: { $ref: "#/components/schemas/AccountBilling" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/account/billing/invoices:
+    get:
+      operationId: listAccountInvoices
+      tags: [billing]
+      x-authz: [check account ACCOUNT_ADMIN]
+      responses:
+        "200": { $ref: "#/components/responses/InvoiceList" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/account/billing/invoices/{id}:
+    get:
+      operationId: getAccountInvoice
+      tags: [billing]
+      x-authz: [check account ACCOUNT_ADMIN]
+      description: NOT_FOUND for another account's invoice.
+      parameters: [{ $ref: "#/components/parameters/IdPath" }]
+      responses:
+        "200": { description: The invoice with its lines and credit notes., content: { application/json: { schema: { $ref: "#/components/schemas/InvoiceDetail" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/account/billing/credits:
+    get:
+      operationId: listAccountCredits
+      tags: [billing]
+      x-authz: [check account ACCOUNT_ADMIN]
+      responses:
+        "200": { $ref: "#/components/responses/CreditList" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/account/billing/budgets:
+    get:
+      operationId: listBudgets
+      tags: [billing]
+      x-authz: [check account ACCOUNT_ADMIN]
+      responses:
+        "200":
+          description: Budgets with what each scope spent in the current cycle.
+          content: { application/json: { schema: { type: object, required: [budgets], properties: { budgets: { type: array, items: { $ref: "#/components/schemas/Budget" } } } } } }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createBudget
+      tags: [billing]
+      x-authz: [check account ACCOUNT_ADMIN]
+      x-audit-request-body: true
+      description: >-
+        A monthly budget over the account, one workspace or one tag
+        (key=value on usage records). Each threshold (percent of the amount,
+        default 50/80/100) raises one billing alert per cycle. hard_cap is
+        recorded and shown when reached; it does not stop computes yet
+        (follow_ups).
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/BudgetRequest" } } }
+      responses:
+        "201": { description: The budget., content: { application/json: { schema: { $ref: "#/components/schemas/Budget" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/account/billing/budgets/{id}:
+    put:
+      operationId: updateBudget
+      tags: [billing]
+      x-authz: [check account ACCOUNT_ADMIN]
+      x-audit-request-body: true
+      description: Replaces the budget (a new revision; its thresholds alert again).
+      parameters: [{ $ref: "#/components/parameters/IdPath" }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/BudgetRequest" } } }
+      responses:
+        "200": { description: The budget., content: { application/json: { schema: { $ref: "#/components/schemas/Budget" } } } }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteBudget
+      tags: [billing]
+      x-authz: [check account ACCOUNT_ADMIN]
+      parameters: [{ $ref: "#/components/parameters/IdPath" }]
+      responses:
+        "204": { description: Deleted. }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/account/billing/payment-method:
+    post:
+      operationId: createPaymentMethodSession
+      tags: [billing]
+      x-authz: [check account ACCOUNT_ADMIN]
+      description: >-
+        A hosted page at the payment provider to add a payment method; the
+        admin returns to the console's billing page. The method itself never
+        reaches us (the provider reports it by webhook). The fake provider
+        attaches a placeholder at once (`attached`).
+      responses:
+        "200":
+          description: The page.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [url]
+                properties:
+                  url: { type: string, format: uri }
+                  attached: { type: [string, "null"] }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/account/billing/rated-usage:
+    get:
+      operationId: getAccountRatedUsage
+      tags: [billing]
+      x-authz: [check account ACCOUNT_ADMIN]
+      description: The calling account's rated amounts (group account is ignored).
+      parameters:
+        - { $ref: "#/components/parameters/UsageStart" }
+        - { $ref: "#/components/parameters/UsageEnd" }
+        - { $ref: "#/components/parameters/RatedGroupBy" }
+        - { name: workspace_id, in: query, schema: { type: string, format: uuid } }
+        - { $ref: "#/components/parameters/UsageMeter" }
+      responses:
+        "200": { description: The summary., content: { application/json: { schema: { $ref: "#/components/schemas/RatedSummary" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/account/billing/plan:
+    post:
+      operationId: selectAccountPlan
+      tags: [billing]
+      x-authz: [check account ACCOUNT_ADMIN]
+      x-audit-request-body: true
+      description: >-
+        An account admin moves to pay_as_you_go from the next hour (a trial
+        ends; an account suspended at trial end is reinstated).
+        FAILED_PRECONDITION without a payment method on file;
+        INVALID_PARAMETER_VALUE for any other plan (committed and enterprise
+        are set by BILLING_ADMIN).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [plan]
+              properties:
+                plan: { type: string, enum: [pay_as_you_go] }
+      responses:
+        "200": { description: The assignment., content: { application/json: { schema: { $ref: "#/components/schemas/PlanAssignment" } } } }
+        default: { $ref: "#/components/responses/Error" }
 x-planned-operations: {}
   # x-product (business-spec product_rules): an operation that belongs to one
   # product carries `x-product: lakehouse` or `x-product: ai`; the gate
@@ -4789,6 +5290,12 @@ components:
       name: meter
       in: query
       schema: { $ref: "#/components/schemas/Meter" }
+    RatedGroupBy:
+      name: group_by
+      in: query
+      description: Comma-separated; default day. meter brings its unit.
+      schema: { type: string, example: "day,meter" }
+      x-values: [day, account, workspace, meter, product, plan]
   responses:
     Error:
       description: Error
@@ -4811,6 +5318,12 @@ components:
     NoticeList:
       description: Notices.
       content: { application/json: { schema: { type: object, required: [notices], properties: { notices: { type: array, items: { $ref: "#/components/schemas/Notice" } } } } } }
+    InvoiceList:
+      description: Invoices without lines, newest period first.
+      content: { application/json: { schema: { type: object, required: [invoices], properties: { invoices: { type: array, items: { $ref: "#/components/schemas/Invoice" } } } } } }
+    CreditList:
+      description: Credits, newest grant first.
+      content: { application/json: { schema: { type: object, required: [credits], properties: { credits: { type: array, items: { $ref: "#/components/schemas/Credit" } } } } } }
   schemas:
     ErrorResponse:
       type: object
@@ -6427,7 +6940,7 @@ components:
         confirmed_at: { type: [integer, "null"], format: int64 }
         export_ends_at: { type: [integer, "null"], format: int64 }
         deleted_at: { type: [integer, "null"], format: int64 }
-        purge_state: { type: [string, "null"], enum: [stub_recorded, null], description: The purge is a stub in this phase. }
+        purge_state: { type: [string, "null"], enum: [stub_recorded, null], description: "stub_recorded only for closures the phase 11 stub deleted; the real purge (ADR-039) leaves it null and keeps its progress and verification report in platform.account_purges." }
     Notice:
       type: object
       required: [id, kind, title, body, account_ids, starts_at, created_by, created_at, state]
@@ -6520,3 +7033,265 @@ components:
               in_window_now: { type: boolean }
               feature_flags: { type: array, items: { $ref: "#/components/schemas/FeatureFlag" } }
         releases: { type: array, items: { $ref: "#/components/schemas/Release" } }
+    Plan: { type: string, enum: [trial, pay_as_you_go, committed, enterprise] }
+    DeploymentModeName: { type: string, enum: [saas, hybrid, byoc] }
+    InvoiceStatus: { type: string, enum: [draft, open, past_due, paid] }
+    Micros: { type: integer, format: int64, description: Millionths of the currency unit. }
+    PriceEntry:
+      type: object
+      required: [meter, unit_price_micros]
+      properties:
+        meter: { $ref: "#/components/schemas/Meter" }
+        keys: { type: object, additionalProperties: { type: string }, description: Usage record keys that must match (e.g. engine, size). }
+        unit_price_micros: { type: integer, format: int64, minimum: 0, maximum: 1000000000000 }
+    MonthlyFee:
+      type: object
+      required: [code, amount_micros]
+      properties:
+        code: { type: string }
+        description: { type: string }
+        amount_micros: { type: integer, format: int64 }
+    NewPriceVersion:
+      type: object
+      required: [book, plan, mode, entries]
+      properties:
+        book: { type: string, pattern: "^[a-z0-9_.-]{2,64}$" }
+        plan: { $ref: "#/components/schemas/Plan" }
+        mode: { $ref: "#/components/schemas/DeploymentModeName" }
+        effective_from: { type: [integer, "null"], format: int64, description: An hour boundary, at least the next hour. Default the next hour. }
+        currency: { type: [string, "null"], pattern: "^[a-z]{3}$", description: Default LAKE_BILLING_CURRENCY. }
+        entries: { type: array, minItems: 1, maxItems: 500, items: { $ref: "#/components/schemas/PriceEntry" } }
+        monthly_fees: { type: array, maxItems: 20, items: { $ref: "#/components/schemas/MonthlyFee" } }
+        note: { type: string, maxLength: 500 }
+    PriceVersion:
+      allOf:
+        - { $ref: "#/components/schemas/NewPriceVersion" }
+        - type: object
+          required: [id, version, effective_from, currency, created_by, created_at]
+          properties:
+            id: { type: string, format: uuid }
+            version: { type: integer, minimum: 1 }
+            created_by: { type: string }
+            created_at: { type: integer, format: int64 }
+    PlanAssignment:
+      type: object
+      required: [plan, book, effective_from, set_by, set_at]
+      properties:
+        plan: { $ref: "#/components/schemas/Plan" }
+        book: { type: string }
+        effective_from: { type: integer, format: int64 }
+        set_by: { type: string, description: "A staff name, an account admin, or system (implied from the account's status)." }
+        set_at: { type: integer, format: int64 }
+    BillingProfile:
+      type: object
+      required: [has_customer, updated_at]
+      properties:
+        provider: { type: [string, "null"], enum: [fake, stripe, null] }
+        has_customer: { type: boolean }
+        payment_method: { type: [string, "null"], description: "The provider's summary (e.g. card brand and last four); never a card number." }
+        payment_method_at: { type: [integer, "null"], format: int64 }
+        dunning_hold_until: { type: [integer, "null"], format: int64 }
+        dunning_hold_reason: { type: [string, "null"] }
+        suspended_for: { type: [string, "null"], enum: [billing, trial_ended, null] }
+        updated_at: { type: integer, format: int64 }
+    BillingAlert:
+      type: object
+      required: [id, kind, severity, message, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        kind: { type: string, enum: [budget, dunning, trial, payment] }
+        severity: { type: string, enum: [info, warning, critical] }
+        message: { type: string }
+        created_at: { type: integer, format: int64 }
+    BillingAccountRef:
+      type: object
+      required: [id, name, mode, status, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        mode: { $ref: "#/components/schemas/DeploymentModeName" }
+        status: { type: string, enum: [trial, active, suspended, closing, deleted] }
+        created_at: { type: integer, format: int64 }
+    AccountBilling:
+      type: object
+      required: [account, plan, plan_history, cycle_start, cycle_end, currency, month_to_date_micros, credits_remaining_micros, balance_due_micros, profile, alerts, provider]
+      properties:
+        account: { $ref: "#/components/schemas/BillingAccountRef" }
+        plan: { $ref: "#/components/schemas/PlanAssignment" }
+        plan_history: { type: array, items: { $ref: "#/components/schemas/PlanAssignment" } }
+        cycle_start: { type: integer, format: int64 }
+        cycle_end: { type: integer, format: int64 }
+        currency: { type: string }
+        month_to_date_micros: { $ref: "#/components/schemas/Micros" }
+        credits_remaining_micros: { $ref: "#/components/schemas/Micros" }
+        balance_due_micros: { $ref: "#/components/schemas/Micros" }
+        oldest_overdue_days: { type: [integer, "null"] }
+        profile: { $ref: "#/components/schemas/BillingProfile" }
+        trial_ends_at: { type: [integer, "null"], format: int64 }
+        alerts: { type: array, maxItems: 20, items: { $ref: "#/components/schemas/BillingAlert" } }
+        provider: { type: string, enum: [fake, stripe] }
+    BillingAccountLine:
+      type: object
+      required: [account, plan, month_to_date_micros, credits_remaining_micros, balance_due_micros]
+      properties:
+        account: { $ref: "#/components/schemas/BillingAccountRef" }
+        plan: { $ref: "#/components/schemas/PlanAssignment" }
+        month_to_date_micros: { $ref: "#/components/schemas/Micros" }
+        credits_remaining_micros: { $ref: "#/components/schemas/Micros" }
+        balance_due_micros: { $ref: "#/components/schemas/Micros" }
+        oldest_overdue_days: { type: [integer, "null"] }
+        payment_method: { type: [string, "null"] }
+        suspended_for: { type: [string, "null"], enum: [billing, trial_ended, null] }
+    Credit:
+      type: object
+      required: [id, account_id, kind, amount_micros, remaining_micros, starts_at, expires_at, reason, granted_by, granted_at]
+      properties:
+        id: { type: string, format: uuid }
+        account_id: { type: string, format: uuid }
+        kind: { type: string, enum: [trial, commitment, promotion, credit_note] }
+        amount_micros: { $ref: "#/components/schemas/Micros" }
+        remaining_micros: { $ref: "#/components/schemas/Micros" }
+        starts_at: { type: integer, format: int64 }
+        expires_at: { type: integer, format: int64 }
+        reason: { type: string }
+        granted_by: { type: string }
+        granted_at: { type: integer, format: int64 }
+        commitment_id: { type: [string, "null"], format: uuid }
+    Commitment:
+      type: object
+      required: [id, account_id, kind, amount_micros, starts_at, ends_at, created_by, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        account_id: { type: string, format: uuid }
+        kind: { type: string, enum: [prepaid, minimum] }
+        amount_micros: { $ref: "#/components/schemas/Micros" }
+        starts_at: { type: integer, format: int64 }
+        ends_at: { type: integer, format: int64 }
+        created_by: { type: string }
+        created_at: { type: integer, format: int64 }
+        settled_invoice_id: { type: [string, "null"], format: uuid }
+    Invoice:
+      type: object
+      required: [id, account_id, number, period_start, period_end, status, currency, subtotal_micros, credits_micros, adjustments_micros, total_micros, credited_micros, amount_due_micros, created_at, review_ends_at]
+      properties:
+        id: { type: string, format: uuid }
+        account_id: { type: string, format: uuid }
+        number: { type: string, example: NL-202611-1A2B3C4D }
+        period_start: { type: integer, format: int64 }
+        period_end: { type: integer, format: int64 }
+        status: { $ref: "#/components/schemas/InvoiceStatus" }
+        currency: { type: string }
+        subtotal_micros: { $ref: "#/components/schemas/Micros" }
+        credits_micros: { $ref: "#/components/schemas/Micros" }
+        adjustments_micros: { $ref: "#/components/schemas/Micros" }
+        total_micros: { $ref: "#/components/schemas/Micros" }
+        credited_micros: { $ref: "#/components/schemas/Micros" }
+        amount_due_micros: { $ref: "#/components/schemas/Micros" }
+        created_at: { type: integer, format: int64 }
+        review_ends_at: { type: integer, format: int64 }
+        finalized_at: { type: [integer, "null"], format: int64 }
+        due_at: { type: [integer, "null"], format: int64 }
+        paid_at: { type: [integer, "null"], format: int64 }
+        provider_url: { type: [string, "null"], description: The provider's hosted invoice page. }
+    InvoiceLine:
+      type: object
+      required: [id, kind, description, quantity, amount_micros]
+      properties:
+        id: { type: string, format: uuid }
+        kind: { type: string, enum: [usage, fee, commitment_shortfall, credit, adjustment] }
+        meter: { type: [string, "null"] }
+        product: { type: [string, "null"] }
+        workspace_id: { type: [string, "null"], format: uuid }
+        description: { type: string }
+        quantity: { type: number }
+        unit: { type: [string, "null"] }
+        amount_micros: { $ref: "#/components/schemas/Micros" }
+    CreditNote:
+      type: object
+      required: [id, invoice_id, number, amount_micros, reason, created_by, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        invoice_id: { type: string, format: uuid }
+        number: { type: string, example: NL-202611-1A2B3C4D-CN1 }
+        amount_micros: { $ref: "#/components/schemas/Micros" }
+        reason: { type: string }
+        created_by: { type: string }
+        created_at: { type: integer, format: int64 }
+        account_credit_id: { type: [string, "null"], format: uuid }
+    InvoiceDetail:
+      allOf:
+        - { $ref: "#/components/schemas/Invoice" }
+        - type: object
+          required: [lines, credit_notes]
+          properties:
+            lines: { type: array, items: { $ref: "#/components/schemas/InvoiceLine" } }
+            credit_notes: { type: array, items: { $ref: "#/components/schemas/CreditNote" } }
+    DunningEntry:
+      type: object
+      required: [invoice, days_overdue]
+      properties:
+        invoice: { $ref: "#/components/schemas/Invoice" }
+        days_overdue: { type: integer }
+        hold_until: { type: [integer, "null"], format: int64 }
+        suspended_for: { type: [string, "null"], enum: [billing, trial_ended, null] }
+    BillingCycle:
+      type: object
+      required: [rated, drafted, finalized, pushed, reminders, suspended, trials_ended, budget_alerts, errors]
+      properties:
+        rated: { type: integer }
+        drafted: { type: integer }
+        finalized: { type: integer }
+        pushed: { type: integer }
+        reminders: { type: integer }
+        suspended: { type: integer }
+        trials_ended: { type: integer }
+        budget_alerts: { type: integer }
+        errors: { type: array, items: { type: string } }
+    RatedSummary:
+      type: object
+      required: [start_time, end_time, rows, total_micros]
+      properties:
+        start_time: { type: integer, format: int64 }
+        end_time: { type: integer, format: int64 }
+        total_micros: { $ref: "#/components/schemas/Micros" }
+        rows:
+          type: array
+          items:
+            type: object
+            required: [quantity, amount_micros, lines]
+            properties:
+              day: { type: [integer, "null"], format: int64 }
+              account_id: { type: [string, "null"], format: uuid }
+              workspace_id: { type: [string, "null"], format: uuid }
+              meter: { type: [string, "null"] }
+              unit: { type: [string, "null"] }
+              product: { type: [string, "null"] }
+              plan: { type: [string, "null"] }
+              quantity: { type: number, description: Meaningful only when grouped by meter. }
+              amount_micros: { $ref: "#/components/schemas/Micros" }
+              lines: { type: integer }
+    BudgetRequest:
+      type: object
+      required: [name, scope_kind, amount_micros]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 100 }
+        scope_kind: { type: string, enum: [account, workspace, tag] }
+        scope_value: { type: [string, "null"], description: "workspace: its id; tag: key=value; account: null." }
+        amount_micros: { type: integer, format: int64, minimum: 1 }
+        thresholds: { type: [array, "null"], maxItems: 10, items: { type: integer, minimum: 1, maximum: 200 }, description: "Percent of the amount; default [50, 80, 100]." }
+        hard_cap: { type: boolean, default: false }
+    Budget:
+      allOf:
+        - { $ref: "#/components/schemas/BudgetRequest" }
+        - type: object
+          required: [id, spent_micros, capped, created_by, updated_at]
+          properties:
+            id: { type: string, format: uuid }
+            spent_micros: { $ref: "#/components/schemas/Micros" }
+            capped: { type: boolean }
+            created_by: { type: string }
+            updated_at: { type: integer, format: int64 }
+
+# ---------------------------------------------------------------------------
+# Contract follow-ups (not openapi; for the architect)
+# ---------------------------------------------------------------------------

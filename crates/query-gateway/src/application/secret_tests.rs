@@ -3,14 +3,14 @@
 
 use super::gate::TokenGate;
 use super::query::QueryError;
-use super::secret_sweep::SecretSweeper;
+use super::secret_sweep::{SecretSweeper, Swept};
 use super::secrets::SecretService;
 use super::statements::Clock;
 use crate::domain::secrets::{KeyOwner, Namespace, Stamp};
 use crate::domain::token::sign_for_tests;
 use crate::ports::Authorizer;
 use crate::ports::secrets::{
-    SecretKeyRegistry, SecretStore, SecretStoreError, SecretTombstones, Tombstone,
+    SecretDataKeys, SecretKeyRegistry, SecretStore, SecretStoreError, SecretTombstones, Tombstone,
 };
 use crate::ports::warehouse::ControlError;
 use crate::ports::{AuthzError, StoreRef};
@@ -333,14 +333,130 @@ async fn a_sweep_removes_deleted_scopes_and_connections_only() {
         Mutex::new(vec![]),
     ));
     let account = Some(Uuid::new_v4());
-    let sweeper = SecretSweeper::new(graves.clone(), mem.clone(), account);
-    assert_eq!(sweeper.sweep().await.unwrap(), 2);
+    let keys = Arc::new(Keys::default());
+    let sweeper = SecretSweeper::new(graves.clone(), mem.clone(), keys.clone(), account);
+    let swept = sweeper.sweep().await.unwrap();
+    assert_eq!(
+        swept,
+        Swept {
+            purged: 2,
+            shredded: 0
+        }
+    );
     let left: Vec<String> = mem.0.lock().unwrap().keys().map(|k| k.0.clone()).collect();
     assert_eq!(left, vec![Namespace::Scope(kept).name()]);
-    assert_eq!(sweeper.sweep().await.unwrap(), 0, "the cursor moved on");
+    assert!(
+        sweeper.sweep().await.unwrap().is_empty(),
+        "the cursor moved on"
+    );
+    assert!(keys.shredded.lock().unwrap().is_empty());
     let asked = graves.1.lock().unwrap().clone();
     assert_eq!(
         asked,
         vec![(0, account), (5, account), (8, account), (8, account)]
     );
+}
+
+/// Account data keys: the ones that exist, every shred asked for, and
+/// whether shredding fails.
+#[derive(Default)]
+struct Keys {
+    existing: Mutex<Vec<Uuid>>,
+    shredded: Mutex<Vec<Uuid>>,
+    broken: bool,
+}
+
+#[async_trait::async_trait]
+impl SecretDataKeys for Keys {
+    async fn shred_account(&self, account: Uuid) -> Result<bool, SecretStoreError> {
+        if self.broken {
+            return Err(SecretStoreError::Unavailable("disk".into()));
+        }
+        self.shredded.lock().unwrap().push(account);
+        let mut existing = self.existing.lock().unwrap();
+        let had = existing.contains(&account);
+        existing.retain(|a| *a != account);
+        Ok(had)
+    }
+}
+
+fn graves(names: &[String]) -> Arc<Graves> {
+    let page = names
+        .iter()
+        .enumerate()
+        .map(|(i, n)| Tombstone {
+            seq: i as i64 + 1,
+            namespace: n.clone(),
+        })
+        .collect();
+    Arc::new(Graves(page, Mutex::new(vec![])))
+}
+
+#[tokio::test]
+async fn an_account_tombstone_shreds_its_key_once() {
+    let account = Uuid::new_v4();
+    let keys = Arc::new(Keys::default());
+    keys.existing.lock().unwrap().push(account);
+    let graves = graves(&[KeyOwner::Account(account).name()]);
+    let sweeper = SecretSweeper::new(graves.clone(), Arc::new(Mem::default()), keys.clone(), None);
+    let swept = sweeper.sweep().await.unwrap();
+    assert_eq!(
+        swept,
+        Swept {
+            purged: 0,
+            shredded: 1
+        }
+    );
+    assert!(
+        sweeper.sweep().await.unwrap().is_empty(),
+        "the cursor moved on"
+    );
+    assert_eq!(*keys.shredded.lock().unwrap(), vec![account]);
+    let asked: Vec<i64> = graves.1.lock().unwrap().iter().map(|a| a.0).collect();
+    assert_eq!(asked, vec![0, 1, 1]);
+}
+
+#[tokio::test]
+async fn a_restarted_sweep_shreds_again_harmlessly() {
+    let account = Uuid::new_v4();
+    let keys = Arc::new(Keys::default());
+    let graves = graves(&[KeyOwner::Account(account).name()]);
+    let sweeper = SecretSweeper::new(graves, Arc::new(Mem::default()), keys.clone(), None);
+    assert!(sweeper.sweep().await.unwrap().is_empty(), "no key left");
+    assert_eq!(*keys.shredded.lock().unwrap(), vec![account]);
+}
+
+#[tokio::test]
+async fn the_plane_key_and_unknown_names_are_never_shredded() {
+    let id = Uuid::new_v4();
+    let keys = Arc::new(Keys::default());
+    let names = [
+        KeyOwner::Plane.name(),
+        "account-".into(),
+        format!("account-{}", id.to_string().to_uppercase()),
+        format!("account-{id}/.."),
+        format!("../account-{id}"),
+        format!("tenant-{id}"),
+    ];
+    let graves = graves(&names);
+    let sweeper = SecretSweeper::new(graves.clone(), Arc::new(Mem::default()), keys.clone(), None);
+    assert!(sweeper.sweep().await.unwrap().is_empty());
+    assert!(keys.shredded.lock().unwrap().is_empty());
+    let last = graves.1.lock().unwrap().last().map(|a| a.0);
+    assert_eq!(last, Some(names.len() as i64), "skipped names are passed");
+}
+
+#[tokio::test]
+async fn a_failing_shred_keeps_the_cursor() {
+    let account = Uuid::new_v4();
+    let keys = Arc::new(Keys {
+        broken: true,
+        ..Keys::default()
+    });
+    let graves = graves(&[KeyOwner::Account(account).name()]);
+    let sweeper = SecretSweeper::new(graves.clone(), Arc::new(Mem::default()), keys, None);
+    assert!(sweeper.sweep().await.is_err());
+    assert!(sweeper.sweep().await.is_err());
+    let asked: Vec<i64> = graves.1.lock().unwrap().iter().map(|a| a.0).collect();
+    assert_eq!(asked, vec![0, 0], "the tombstone is retried");
 }

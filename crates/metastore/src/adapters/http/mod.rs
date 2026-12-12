@@ -6,6 +6,7 @@
 mod ai_gateway;
 pub mod audit;
 pub mod auth;
+mod billing;
 pub mod error;
 pub mod gate;
 mod gateway;
@@ -83,6 +84,7 @@ pub fn all_routes() -> impl Iterator<Item = &'static Route> {
         .flatten()
         .chain(phase9::ROUTES9)
         .chain(phase11::ROUTES11)
+        .chain(billing::ROUTES_BILLING)
 }
 
 /// The full router: every route under `/api`, nothing else registered; a

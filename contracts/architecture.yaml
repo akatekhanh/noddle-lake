@@ -465,9 +465,12 @@ code_structure:
         and the access-path decision (catalog_access). Domain, ports and
         application only - no HTTP, SQL, OpenFGA or S3 client.
       depends_on: [crates/kernel]
+    - crate: crates/billing
+      owns: "Billing (ADR-034): price books, rating, plans, credits and commitments, invoices and credit notes, budgets, dunning, the PaymentProvider port; domain, ports, application, in-memory store and dev fake provider only"
+      depends_on: [crates/kernel]
     - crate: crates/metastore
       owns: Composition root and every adapter (HTTP routes, Postgres, OpenFGA, STS, S3, agent stream), plus the contexts that are not the catalog - accounts and tenancy, workspaces and groups, jobs and scheduler, compute, workflows, serving, OLTP, query history, audit, system-table export.
-      depends_on: [crates/kernel, crates/catalog]
+      depends_on: [crates/kernel, crates/catalog, crates/billing]
   catalog_access:
     # Every way anything reaches catalog data or metadata goes through one
     # decision in crates/catalog: (caller, securable, access path, engine,
@@ -804,6 +807,7 @@ persistence:
       isolation: envelope encryption, one data key per account wrapped by the plane key (ADR-039)
   roles:
     runtime: [lake_app, lake_scheduler, lake_exporter, lake_purger, lake_platform, lake_platform_relay, openfga_owner]
+    purge: lake_purger (NOSUPERUSER, NOBYPASSRLS) deletes one account's rows under a purger RLS policy on every account_id table (lake_purger_cover()); progress, lease and report in platform.account_purges; the delete order is generated from the foreign-key graph (ADR-039).
     privileged: [lake_owner (NOLOGIN, owns objects, NOBYPASSRLS - data-writing migrations lift FORCE RLS themselves), lake_migrator (LOGIN, SET lake_owner without inheriting it)]
     rules:
       - No runtime service logs in as a superuser or a BYPASSRLS role, or reaches one by SET ROLE (P-DATA-01).

@@ -113,6 +113,11 @@ pub struct PlatformPorts {
     pub usage: Arc<dyn crate::ports::UsageLedger>,
     pub staff: Arc<dyn crate::ports::StaffRecords>,
     pub fleet: Arc<dyn crate::ports::FleetRecords>,
+    /// The account purge's adapters (ADR-039); None without a lake_purger
+    /// login.
+    pub purge: Option<platform::purge::PurgePorts>,
+    /// Billing's store, payment provider and settings (ADR-034).
+    pub billing: lake_billing::application::BillingPorts,
 }
 
 /// Everything the services depend on, as ports.

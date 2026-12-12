@@ -186,23 +186,54 @@ async fn enqueue(conn: &mut PgConnection, account: Uuid, (op, user, object): (&s
     .unwrap();
 }
 
+/// A new OpenFGA store with the model, for one test account.
+async fn own_store(srv: &Server) -> String {
+    let base = srv
+        .env
+        .vars
+        .iter()
+        .find(|(k, _)| k == "LAKE_OPENFGA_URL")
+        .map(|(_, v)| v.trim_end_matches('/').to_string())
+        .unwrap();
+    let created: Value = srv
+        .http
+        .post(format!("{base}/stores"))
+        .json(&json!({ "name": format!("review-outbox-{}", unique()) }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let store = created["id"].as_str().unwrap().to_string();
+    let model: Value = serde_json::from_str(lake_metastore::adapters::openfga::MODEL_JSON).unwrap();
+    let written = srv
+        .http
+        .post(format!("{base}/stores/{store}/authorization-models"))
+        .json(&model)
+        .send()
+        .await
+        .unwrap();
+    assert!(written.status().is_success(), "{}", written.status());
+    store
+}
+
 #[tokio::test]
 async fn a_poisoned_outbox_batch_is_dead_lettered_and_later_batches_apply() {
     let srv = Server::start().await;
     let mut conn = db(&srv).await;
-    // A fresh account, so the shared dev account's queue is never involved.
-    // It borrows the dev account's authorization store (ADR-024: every
-    // account's tuples go to its own store; the objects here are unique).
+    // A fresh account with its own authorization store (ADR-024; an
+    // account never shares a store, ADR-039), so the shared dev account's
+    // queue and store are never involved.
     let account = Uuid::new_v4();
-    sqlx::query(
-        "INSERT INTO accounts (id, name, fga_store) SELECT $1, $2, fga_store FROM accounts WHERE id = $3",
-    )
-    .bind(account)
-    .bind(format!("review-outbox-{}", unique()))
-    .bind(lake_kernel::domain::Tenant::dev().account_id)
-    .execute(&mut conn)
-    .await
-    .unwrap();
+    let store = own_store(&srv).await;
+    sqlx::query("INSERT INTO accounts (id, name, fga_store) VALUES ($1, $2, $3)")
+        .bind(account)
+        .bind(format!("review-outbox-{}", unique()))
+        .bind(&store)
+        .execute(&mut conn)
+        .await
+        .unwrap();
     let object = format!("catalog:{}", Uuid::new_v4());
     let user = format!("user:{}", Uuid::new_v4());
     enqueue(&mut conn, account, ("write", "user:a b", &object)).await;

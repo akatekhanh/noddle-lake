@@ -146,6 +146,14 @@ db_logins_ready() {
   [ "$DB_LOGINS" = 1 ]
 }
 
+# True when lake_purger can log in (dev/db-roles.sh).
+purger_login_ready() {
+  local n
+  n=$("${COMPOSE[@]}" exec -T postgres psql -X -U lake -d postgres -tA -c \
+    "SELECT count(*) FROM pg_roles WHERE rolname = 'lake_purger' AND rolcanlogin AND NOT rolsuper AND NOT rolbypassrls" 2> /dev/null || true)
+  [ "$n" = 1 ]
+}
+
 # Database settings of a metastore on database $1: the service logins when
 # they are ready, else the superuser URL (the metastore warns). Never both.
 database_env() {
@@ -156,6 +164,10 @@ database_env() {
       put "$var" "$(login_url_for "$role" "$key" "$1")"
     done <<< "$SERVICE_LOGINS"
     put LAKE_DEV_AUTO_MIGRATE 1
+    # The account purge (ADR-039): optional, off until lake_purger can log in.
+    if [ -n "$(setting LAKE_PG_PURGER_PASSWORD)" ] && purger_login_ready; then
+      put LAKE_DATABASE_URL_PURGER "$(login_url_for lake_purger LAKE_PG_PURGER_PASSWORD "$1")"
+    fi
   else
     put LAKE_DATABASE_URL "$(database_url_for "$1")"
   fi

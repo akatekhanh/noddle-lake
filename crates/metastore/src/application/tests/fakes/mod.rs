@@ -42,6 +42,7 @@ use lake_kernel::domain::{AdminLevel, Grant, Tenant, TupleOp};
 use lake_kernel::ports::{
     Clock, GroupDirectory, PrincipalRepository, TupleOutbox, WorkspaceDirectory,
 };
+pub use platform::MemPlatform;
 pub use ports::{
     Call, FakeAgents, FakeTokens, FakeVendor, FixedClock, MemFiles, MemQueue, NoopRelay,
     RecordingAuthorizer, SeqIds,
@@ -336,6 +337,8 @@ fn platform_ports() -> PlatformPorts {
         usage: ops.clone(),
         staff: ops.clone(),
         fleet: ops,
+        purge: None,
+        billing: super::billing::billing_ports(),
     }
 }
 

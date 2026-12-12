@@ -4,16 +4,19 @@ import { Coins } from "lucide-react";
 import { useState } from "react";
 import { Card, DataTable, EmptyState, PageBody, PageHeader, Select, StatTile, Toolbar, type Column, type SelectOption } from "@/components/kit";
 import { MODE_LABEL } from "@/features/tenancy/labels";
+import { formatMoney } from "@/features/billing/ledger/money";
+import type { RatedRow } from "@/lib/api/endpoints/billing-ledger";
 import type { UsageQuery } from "@/lib/api/endpoints/platform-ops";
 import type { Account, DeploymentMode, UsageRow } from "@/lib/api/types";
 import { formatCount } from "@/lib/format";
 import { useUrlState } from "@/lib/url-state";
+import { useRatedUsage } from "./billing/queries";
 import { usePlatformUsage } from "../ops-queries";
 import { useAccounts } from "../queries";
 
-// /platform/cost, usage-based only: NU per account, deployment mode and day
-// from the usage ledger. Cost, revenue and margin need prices (ADR-034,
-// billing stack, open) and a cloud cost source, so none are shown.
+// /platform/cost: NU per account, deployment mode and day from the usage
+// ledger, with the rated amount (ADR-034 price books) beside it. Cloud cost
+// and margin need a cost source, which is not connected, so none are shown.
 
 const DAY_MS = 86_400_000;
 
@@ -31,7 +34,7 @@ const VIEWS: SelectOption[] = [
   { value: "day", label: "By day" },
 ];
 
-type Line = { key: string; label: string; mode: DeploymentMode | null; accounts: number; nu: number };
+type Line = { key: string; label: string; mode: DeploymentMode | null; accounts: number; nu: number; rated?: number };
 
 function formatNu(value: number): string {
   const digits = value >= 100 ? 0 : value >= 1 ? 2 : 4;
@@ -40,6 +43,23 @@ function formatNu(value: number): string {
 
 function modeLabel(mode: DeploymentMode | null): string {
   return mode ? MODE_LABEL[mode] : "Unknown";
+}
+
+function lineKey(accountId: string, day: number | null, view: View, accounts: Map<string, Account>): string {
+  if (view === "account") return accountId;
+  if (view === "mode") return accounts.get(accountId)?.deployment_mode ?? "unknown";
+  return String(day ?? 0);
+}
+
+/** Rated amounts (micros, every meter) summed by the same keys as costLines. */
+export function ratedByLine(rows: RatedRow[], view: View, accounts: Map<string, Account>): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const r of rows) {
+    if (!r.account_id) continue;
+    const key = lineKey(r.account_id, r.day, view, accounts);
+    out.set(key, (out.get(key) ?? 0) + r.amount_micros);
+  }
+  return out;
 }
 
 /** NU rows summed by the view's key; `accounts` counts the distinct accounts in each line. */
@@ -71,6 +91,7 @@ export function costLines(rows: UsageRow[], view: View, accounts: Map<string, Ac
 }
 
 function columns(view: View, total: number): Column<Line>[] {
+  const rated: Column<Line> = { id: "rated", header: "Rated", numeric: true, cell: (r) => (r.rated === undefined ? "-" : formatMoney(r.rated)), sortValue: (r) => r.rated ?? 0 };
   const share: Column<Line> = {
     id: "share",
     header: "Share",
@@ -84,13 +105,14 @@ function columns(view: View, total: number): Column<Line>[] {
   if (view === "account") {
     return [
       { id: "account", header: "Account", flex: true, cell: (r) => r.label, sortValue: (r) => r.label },
-      { id: "mode", header: "Mode", cell: (r) => modeLabel(r.mode), sortValue: (r) => r.mode ?? "" },
+      { id: "mode", header: "Mode", hideBelow: "sm", cell: (r) => modeLabel(r.mode), sortValue: (r) => r.mode ?? "" },
       nu,
       share,
+      rated,
     ];
   }
-  if (view === "mode") return [{ id: "mode", header: "Mode", flex: true, cell: (r) => r.label, sortValue: (r) => r.label }, accounts, nu, share];
-  return [{ id: "day", header: "Day (UTC)", flex: true, cell: (r) => r.label, sortValue: (r) => Number(r.key) }, accounts, nu, share];
+  if (view === "mode") return [{ id: "mode", header: "Mode", flex: true, cell: (r) => r.label, sortValue: (r) => r.label }, accounts, nu, share, rated];
+  return [{ id: "day", header: "Day (UTC)", flex: true, cell: (r) => r.label, sortValue: (r) => Number(r.key) }, accounts, nu, share, rated];
 }
 
 export function PlatformCostPage() {
@@ -101,10 +123,14 @@ export function PlatformCostPage() {
   const [end] = useState(() => Math.ceil(Date.now() / DAY_MS) * DAY_MS);
   const query: UsageQuery = { start_time: end - Number(days) * DAY_MS, end_time: end, group_by: ["account", "day"] };
   const usage = usePlatformUsage(query);
+  const ratedUsage = useRatedUsage({ start_time: query.start_time, end_time: query.end_time, group_by: ["account", "day"] });
   const accountList = useAccounts(null);
   const byId = new Map((accountList.data ?? []).map((a) => [a.id, a]));
   const rows = usage.data?.rows;
-  const lines = rows ? costLines(rows, view, byId) : undefined;
+  const ratedRows = ratedUsage.data?.rows;
+  const rated = ratedRows ? ratedByLine(ratedRows, view, byId) : null;
+  const lines = rows ? costLines(rows, view, byId).map((l) => ({ ...l, rated: rated ? (rated.get(l.key) ?? 0) : undefined })) : undefined;
+  const ratedTotal = ratedUsage.data?.total_micros;
   const total = lines?.reduce((sum, l) => sum + l.nu, 0) ?? 0;
   const modes = rows ? costLines(rows, "mode", byId).sort((a, b) => b.nu - a.nu) : undefined;
   const accountsWithUsage = rows ? costLines(rows, "account", byId).length : 0;
@@ -128,8 +154,9 @@ export function PlatformCostPage() {
             </div>
           </div>
         </Toolbar>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <StatTile label="Total NU" value={formatNu(total)} loading={loading} />
+          <StatTile label="Rated" value={ratedTotal === undefined ? "-" : formatMoney(ratedTotal)} hint="Every meter, before credits" loading={ratedUsage.isPending && !ratedUsage.error} />
           <StatTile label="Accounts with usage" value={formatCount(accountsWithUsage)} loading={loading} />
           <StatTile
             label="Top mode"
@@ -138,7 +165,7 @@ export function PlatformCostPage() {
             loading={loading}
           />
         </div>
-        <Card flush title="NU" description="Normalized units only (interim factors until price books). Storage, bytes and tokens are on Billing.">
+        <Card flush title="NU" description="Normalized units, with the rated amount of every meter (storage, bytes and tokens included) beside them.">
           <DataTable
             aria-label="NU"
             columns={columns(view, total)}
@@ -150,10 +177,9 @@ export function PlatformCostPage() {
             empty={<EmptyState kind="no-data" title="No NU in this window" description="Usage is rolled up hourly into the ledger; see Billing to roll up now." />}
           />
         </Card>
-        <Card title="Pricing comes with ADR-034" description="Billing stack, open.">
+        <Card title="Cloud cost is not connected" description="Revenue is rated; cost is not.">
           <p className="text-[13px] text-muted">
-            Cost, revenue and margin per account and plan need price books and a cloud cost source. Until ADR-034 is decided the platform meters usage only: no
-            prices, invoices or margins.
+            Rated amounts come from the price books on Billing. Cloud cost and margin per account and plan need a cloud cost source, which is not connected yet.
           </p>
         </Card>
       </div>

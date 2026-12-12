@@ -6,6 +6,8 @@
 pub mod fleet;
 pub mod lifecycle;
 pub mod notices;
+pub mod purge;
+pub mod purge_plan;
 pub mod staff;
 pub mod support;
 pub mod usage;

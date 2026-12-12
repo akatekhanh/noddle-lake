@@ -7,6 +7,7 @@ mod gateway_log;
 mod oltp;
 mod oltp_daily;
 pub mod protocol;
+pub mod purge;
 mod query_log;
 mod stream_ingest;
 mod vector_sync;

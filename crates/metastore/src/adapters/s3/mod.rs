@@ -1,6 +1,8 @@
 //! S3 adapter: the MetadataStore port (Iceberg metadata files written by the
 //! service identity) over a minimal path-style S3 client.
 
+mod purge;
+
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -12,6 +14,8 @@ use lake_catalog::domain::securable::split_s3_url;
 use lake_catalog::ports::MetadataStore;
 use lake_kernel::application::{AppError, AppResult};
 use lake_kernel::domain::Tenant;
+
+pub use purge::S3Purge;
 
 /// Credentials for one S3 identity (service keys, or vended session keys).
 #[derive(Clone, Debug)]

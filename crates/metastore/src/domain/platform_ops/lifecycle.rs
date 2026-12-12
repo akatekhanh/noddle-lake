@@ -1,7 +1,8 @@
 //! Account closure (platform_operations.lifecycle): an account admin
 //! requests it, a PLATFORM_ADMIN confirms it; the account is then closing -
-//! read-only for a 30-day export window - and deleted afterwards. In this
-//! phase deletion is a state change plus a purge stub; nothing is deleted.
+//! read-only for a 30-day export window - and deleted afterwards by the
+//! account purge (purge.rs, ADR-039), which marks the closure deleted once
+//! its report is verified.
 
 use chrono::{DateTime, Duration, Utc};
 use uuid::Uuid;
@@ -65,7 +66,9 @@ pub struct Closure {
     pub confirmed_at: Option<DateTime<Utc>>,
     pub export_ends_at: Option<DateTime<Utc>>,
     pub deleted_at: Option<DateTime<Utc>>,
-    /// `stub_recorded` once the purge stub ran.
+    /// `stub_recorded` for closures the phase-11 stub deleted; the purge
+    /// keeps its progress in its own run (purge::PurgeRun) and leaves this
+    /// empty.
     pub purge_state: Option<String>,
     pub updated_at: DateTime<Utc>,
 }
@@ -145,14 +148,14 @@ impl Closure {
         self.state == ClosureState::Confirmed && self.export_ends_at.is_some_and(|e| e <= now)
     }
 
-    /// Deleted: the purge stub is recorded, nothing is removed.
-    pub fn mark_deleted(&mut self, now: DateTime<Utc>) -> Result<(), DomainError> {
+    /// Deleted: the account purge finished and was verified.
+    pub fn mark_purged(&mut self, now: DateTime<Utc>) -> Result<(), DomainError> {
         if !self.due(now) {
             return Err(illegal("delete", self.state));
         }
         self.state = ClosureState::Deleted;
         self.deleted_at = Some(now);
-        self.purge_state = Some("stub_recorded".into());
+        self.purge_state = None;
         self.updated_at = now;
         Ok(())
     }
@@ -171,12 +174,13 @@ mod tests {
         let id = Uuid::from_u128(1);
         let mut c = Closure::request(None, id, "alice", "moving", now()).unwrap();
         assert!(Closure::request(Some(&c), id, "alice", "", now()).is_err());
-        assert!(c.mark_deleted(now()).is_err());
+        assert!(c.mark_purged(now()).is_err());
         c.confirm("root", now()).unwrap();
         assert!(!c.due(now() + Duration::days(29)));
         assert!(c.due(now() + Duration::days(30)));
-        c.mark_deleted(now() + Duration::days(30)).unwrap();
-        assert_eq!(c.purge_state.as_deref(), Some("stub_recorded"));
+        c.mark_purged(now() + Duration::days(30)).unwrap();
+        assert_eq!(c.state, ClosureState::Deleted);
+        assert_eq!(c.purge_state, None);
         assert!(c.cancel(now()).is_err());
     }
 

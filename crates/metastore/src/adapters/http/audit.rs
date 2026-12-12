@@ -28,6 +28,7 @@ use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use super::billing::{AUDITED_BODIES_BILLING, SERVICES_BILLING};
 use super::phase9::{AUDITED_BODIES9, SERVICES9};
 use super::phase11::{AUDITED_BODIES11, SERVICES11};
 use super::{AppState, all_routes};
@@ -252,11 +253,16 @@ pub fn audited_bodies() -> impl Iterator<Item = &'static &'static str> {
         .iter()
         .chain(AUDITED_BODIES9)
         .chain(AUDITED_BODIES11)
+        .chain(AUDITED_BODIES_BILLING)
 }
 
 /// operationId -> first tag of every operation (phase 9 included).
 pub fn operation_services() -> impl Iterator<Item = &'static (&'static str, &'static str)> {
-    OPERATION_SERVICES.iter().chain(SERVICES9).chain(SERVICES11)
+    OPERATION_SERVICES
+        .iter()
+        .chain(SERVICES9)
+        .chain(SERVICES11)
+        .chain(SERVICES_BILLING)
 }
 
 /// The operation a matched route and method serve (the admission gate).

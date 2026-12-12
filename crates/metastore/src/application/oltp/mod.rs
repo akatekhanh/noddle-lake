@@ -123,6 +123,31 @@ async fn queue_cleanup(
     Ok(job)
 }
 
+/// The account purge's drop of one instance's database and logins
+/// (ADR-039): the cleanup job deleteDatabaseInstance queues, run as
+/// `system`, with no permission check - the purge itself is the platform's
+/// decision, and the instance's records go with the account's later.
+pub(crate) async fn queue_purge_drop(
+    core: &Core,
+    tenant: lake_kernel::domain::Tenant,
+    instance: Uuid,
+) -> AppResult<Uuid> {
+    let mut uow = core.begin(tenant).await?;
+    let i = instance_by_id(uow.as_mut(), instance).await?;
+    let system = Principal::new("system", tenant, false);
+    let target = CleanupTarget::Instance { instance_id: i.id };
+    let job = queue_cleanup(
+        core,
+        uow.as_mut(),
+        &system,
+        target,
+        provision_payload(&i, true),
+    )
+    .await?;
+    core.commit(uow, tenant).await?;
+    Ok(job)
+}
+
 /// Register the instance's catalog; returns the tuples to write.
 async fn register_catalog(
     core: &Core,

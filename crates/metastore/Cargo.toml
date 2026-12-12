@@ -16,6 +16,7 @@ path = "src/main.rs"
 [dependencies]
 lake-kernel = { path = "../kernel" }
 lake-catalog = { path = "../catalog" }
+lake-billing = { path = "../billing" }
 anyhow.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

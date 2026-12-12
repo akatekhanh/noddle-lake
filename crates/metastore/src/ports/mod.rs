@@ -13,6 +13,7 @@ pub mod insights;
 pub mod oltp;
 pub mod oltp_daily;
 pub mod platform_ops;
+pub mod purge;
 pub mod queue;
 pub mod repository;
 pub mod tenancy;

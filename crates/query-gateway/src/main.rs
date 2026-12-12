@@ -25,7 +25,7 @@ use lake_query_gateway::application::secret_sweep::SecretSweeper;
 use lake_query_gateway::application::secrets::SecretService;
 use lake_query_gateway::application::statements::{Clock, StatementDeps, StatementService};
 use lake_query_gateway::config::GatewayConfig;
-use lake_query_gateway::ports::secrets::SecretStore;
+use lake_query_gateway::ports::secrets::{SecretDataKeys, SecretStore};
 use lake_query_gateway::ports::warehouse::{ControlPlane, LoginIssuer};
 use lake_query_gateway::ports::{Authorizer, PolicySource};
 use std::sync::Arc;
@@ -152,21 +152,27 @@ fn spawn_foreign_lister(
     });
 }
 
-/// Sweep deleted scopes' and connections' values every
-/// LAKE_SECRET_SWEEP_SECS, when this data plane stores secrets.
+/// Sweep deleted scopes' and connections' values and purged accounts'
+/// data keys every LAKE_SECRET_SWEEP_SECS, when this data plane stores
+/// secrets (without a store there is neither a value nor a key to remove).
 fn spawn_sweeper(config: &GatewayConfig, channel: Arc<ControlChannel>, store: Arc<SecretFiles>) {
     if config.secret_sweep_secs == 0 {
         return;
     }
-    let sweeper = SecretSweeper::new(channel, store, config.account_id);
+    let keys: Arc<dyn SecretDataKeys> = store.clone();
+    let sweeper = SecretSweeper::new(channel, store, keys, config.account_id);
     let every = std::time::Duration::from_secs(config.secret_sweep_secs);
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(every);
         loop {
             tick.tick().await;
             match sweeper.sweep().await {
-                Ok(0) => {}
-                Ok(n) => tracing::info!(removed = n, "deleted secret namespaces swept"),
+                Ok(swept) if swept.is_empty() => {}
+                Ok(swept) => tracing::info!(
+                    removed = swept.purged,
+                    shredded = swept.shredded,
+                    "deleted secret namespaces and account keys swept"
+                ),
                 Err(e) => tracing::warn!("secret sweep failed: {e}"),
             }
         }

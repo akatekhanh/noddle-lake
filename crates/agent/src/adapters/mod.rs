@@ -4,6 +4,7 @@ pub mod ai_gateway;
 pub mod backups;
 pub mod clickhouse;
 pub mod clickhouse_profile;
+pub mod clickhouse_purge;
 pub mod clickhouse_reconcile;
 pub mod control;
 pub mod faults;

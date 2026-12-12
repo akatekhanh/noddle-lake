@@ -8,9 +8,12 @@
 //! Every staff action is recorded in the platform audit log and, when it
 //! acts on an account, in that account's audit log too.
 
+pub mod billing;
 pub mod fleet;
 pub mod lifecycle;
 pub mod notices;
+pub mod purge;
+mod purge_steps;
 pub mod staff;
 pub mod support;
 pub mod support_reads;
@@ -64,7 +67,7 @@ pub const ACCOUNT_OPERATION_CHECKS: OperationChecks = &[
 ];
 
 /// What one periodic pass did: usage records written, the agent snapshot,
-/// accounts moved to deleted.
+/// accounts purged and deleted.
 pub struct TickReport {
     pub rollup: AppResult<u64>,
     pub snapshot: AppResult<()>,
@@ -80,6 +83,10 @@ pub struct PlatformOps {
     pub lifecycle: lifecycle::LifecycleService,
     pub notices: notices::NoticeService,
     pub fleet: fleet::FleetService,
+    /// Billing (ADR-034): price books, rating, invoices, dunning.
+    pub billing: billing::BillingOps,
+    /// The account purge (ADR-039); None without a lake_purger login.
+    pub purge: Option<purge::PurgeService>,
 }
 
 impl PlatformOps {
@@ -90,6 +97,8 @@ impl PlatformOps {
             support: support::SupportService::new(core.clone()),
             lifecycle: lifecycle::LifecycleService::new(core.clone()),
             notices: notices::NoticeService::new(core.clone()),
+            purge: purge::PurgeService::of_core(&core),
+            billing: billing::BillingOps::new(core.clone()),
             fleet: fleet::FleetService::new(core),
         }
     }
@@ -100,7 +109,7 @@ impl PlatformOps {
         TickReport {
             rollup: self.usage.rollup().await,
             snapshot: self.fleet.snapshot_agents().await,
-            deleted: self.lifecycle.delete_due().await,
+            deleted: self.lifecycle.delete_due(self.purge.as_ref()).await,
         }
     }
 }

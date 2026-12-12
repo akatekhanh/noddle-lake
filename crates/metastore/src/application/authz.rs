@@ -282,10 +282,13 @@ pub fn relation_of(object_type: Option<AuthzKind>, permission: &str) -> Option<S
 /// The declaration of operation `op` of this crate.
 pub fn declaration(op: &'static str) -> AppResult<Declaration> {
     let account_ops = super::platform::ACCOUNT_OPERATION_CHECKS;
+    let billing_ops = super::platform::billing::BILLING_ACCOUNT_OPERATION_CHECKS;
     let table = if IDENTITY_OPERATION_CHECKS.iter().any(|(o, _)| *o == op) {
         IDENTITY_OPERATION_CHECKS
     } else if account_ops.iter().any(|(o, _)| *o == op) {
         account_ops
+    } else if billing_ops.iter().any(|(o, _)| *o == op) {
+        billing_ops
     } else {
         OPERATION_CHECKS
     };
@@ -298,6 +301,7 @@ pub fn platform_operations()
     PLATFORM_OPERATION_CHECKS
         .iter()
         .chain(super::platform::STAFF_OPERATION_CHECKS)
+        .chain(super::platform::billing::BILLING_STAFF_OPERATION_CHECKS)
 }
 
 /// Whether `op` is a platform-plane operation.
@@ -313,6 +317,7 @@ pub fn all_operations() -> impl Iterator<Item = &'static (&'static str, &'static
         .chain(OPERATION_CHECKS)
         .chain(IDENTITY_OPERATION_CHECKS)
         .chain(super::platform::ACCOUNT_OPERATION_CHECKS)
+        .chain(super::platform::billing::BILLING_ACCOUNT_OPERATION_CHECKS)
         .chain(platform_operations())
 }
 

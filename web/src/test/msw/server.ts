@@ -2,6 +2,7 @@ import { setupServer } from "msw/node";
 import { fakeAccountHandlers } from "./fake-account";
 import { fakeAiHandlers } from "./fake-ai";
 import { fakeAuditHandlers } from "./fake-audit";
+import { fakeBillingHandlers } from "./fake-billing";
 import { fakeComputeHandlers } from "./fake-compute";
 import { fakeEffectiveHandlers } from "./fake-effective";
 import { fakeGatewayHandlers } from "./fake-gateway";
@@ -46,4 +47,6 @@ export const server = setupServer(
   ...fakeAiHandlers,
   // Phase 11: platform operations (notices, usage, support access, closure).
   ...fakePlatformOpsHandlers,
+  // ADR-034: billing (price books, invoices, credits, budgets).
+  ...fakeBillingHandlers,
 );
