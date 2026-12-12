@@ -573,15 +573,18 @@ web_app:
     account: <account name>.admin.<domain>
     workspace: <workspace deployment_name>.<domain>
     fallback: >-
-      The path roots (/platform, /account, /w/<workspace>) keep working on the
-      bare <domain> while LAKE_WEB_DOMAIN is unset (tests, single-host
-      deployments); once it is set they redirect to the console host.
+      The path roots (/platform, /account, /w/<workspace>) work on one host
+      only while LAKE_WEB_DOMAIN is unset (tests, single-host deployments).
+      Once it is set, the bare <domain> is the product's public domain, not a
+      console: it serves the sign-in entry (/ and /sign-in) and the /auth
+      handoff routes, and answers 404 for every console path (user,
+      2026-12-12).
     rules:
       - The host decides the zone and the tenant. Sessions are host-only cookies; a platform session never exists on an account or workspace host, and an account or workspace host never accepts another account's session.
       - The account and workspace named by the host must match the session; a mismatch goes to that host's sign-in, never to a cross-tenant read.
       - Moving between hosts of one account (account console to a workspace, workspace switcher) hands the session over with a one-time code - signed by the web server, single use, valid 60 seconds, bound to the target host. Nothing else crosses hosts.
       - First labels platform, admin, www, api, auth, static and docs are reserved and never a deployment_name.
-      - A path outside the host's console tree redirects into it (never a rewrite - the client derives the calling workspace from the path); the bare domain and hosts outside it hold no session and only send a signed-in user to their console host.
+      - A path outside the host's console tree redirects into it (never a rewrite - the client derives the calling workspace from the path). The bare domain holds no session and has no console pages: sign-in there sends the user to their console host.
       - Dev sign-in on any host may mint a handoff to the chosen persona's host; sign-out clears the current host's cookie only.
       - The platform console shows each saas or hybrid account's console URL (<account>.admin.<domain>, derived from the name in the browser) to hand to its admins; a byoc account's console is on its own deployment's domain, which the platform does not know.
       - The query and AI gateways' CORS allowlists accept the workspace hosts (LAKE_GATEWAY_ALLOWED_ORIGINS takes a `*.<domain>` pattern next to exact origins).

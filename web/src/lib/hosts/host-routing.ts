@@ -78,8 +78,11 @@ export function routePage(ctx: PageContext): PageAction {
     return signIn(PLATFORM_SIGN_IN_PATH, next);
   }
   if (pathname === SIGN_IN_PATH) return { type: "next" };
+  // The bare domain is the product's public domain, not a console: it serves
+  // the sign-in entry only. Console paths (/platform, /account, /w/...) live
+  // on their hosts and are not found here.
+  if (host.kind === "bare") return pathname === "/" ? redirect(SIGN_IN_PATH) : { type: "not-found" };
   if (under(pathname, PLATFORM_ROOT)) return { type: "redirect", location: `${ctx.platformOrigin}${next}`, crossHost: "platform" };
-  if (host.kind === "bare") return signIn(SIGN_IN_PATH, next);
   if (!ctx.session) return signIn(SIGN_IN_PATH, next);
   const target = workspaceOfPath(pathname);
   if (host.kind === "account") {

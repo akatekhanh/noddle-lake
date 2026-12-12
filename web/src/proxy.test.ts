@@ -119,8 +119,9 @@ describe("proxy with one host per console (LAKE_WEB_DOMAIN)", () => {
     expect(forwardedAuthorization(await proxy(request("/api/1.0/lake/me", globex, { "x-lake-workspace": "sales" }, SALES)))).toBeNull();
   });
 
-  it("answers 404 on a reserved host and sends the bare domain to sign-in", async () => {
+  it("answers 404 on a reserved host and serves only sign-in on the bare domain", async () => {
     expect((await proxy(request("/", {}, {}, "http://www.localhost:3470"))).status).toBe(404);
-    expect(location(await proxy(request("/w/sales", {}, {}, "http://localhost:3470")))).toBe("http://localhost:3470/sign-in?next=%2Fw%2Fsales");
+    expect(location(await proxy(request("/", {}, {}, "http://localhost:3470")))).toBe("http://localhost:3470/sign-in");
+    expect((await proxy(request("/w/sales", {}, {}, "http://localhost:3470"))).status).toBe(404);
   });
 });

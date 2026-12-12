@@ -56,13 +56,13 @@ describe("routePage", () => {
     expect(location(page(host, "/account", own))).toBe("/auth/go?to=account&next=%2Faccount");
   });
 
-  it("sends the bare domain to sign-in and platform paths to the platform host", () => {
+  it("serves only the sign-in entry on the bare domain", () => {
     const host: ConsoleHost = { kind: "bare" };
     expect(location(page(host, "/"))).toBe("/sign-in");
-    expect(location(page(host, "/w/sales"))).toBe("/sign-in?next=%2Fw%2Fsales");
-    expect(location(page(host, "/account"))).toBe("/sign-in?next=%2Faccount");
     expect(page(host, "/sign-in")).toEqual({ type: "next" });
-    expect(location(page(host, "/platform"))).toBe(`${PLATFORM}/platform`);
+    for (const path of ["/w/sales", "/w/default/insights", "/account", "/platform", "/platform/accounts"]) {
+      expect(page(host, path)).toEqual({ type: "not-found" });
+    }
   });
 
   it("answers 404 on a reserved or malformed host", () => {
