@@ -9,7 +9,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::Utc;
 use common::*;
 use hmac::{Hmac, Mac};
-use lake_metastore::domain::{Principal, Tenant};
+use lake_kernel::domain::{Principal, Tenant};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use sha2::Sha256;
@@ -158,7 +158,10 @@ async fn data_tokens_bind_the_caller_and_workspace_for_at_most_fifteen_minutes()
         (claims["typ"].as_str(), claims["aud"].as_str()),
         (Some("data"), Some("lake-query-gateway"))
     );
-    assert_eq!(claims.as_object().unwrap().len(), 5);
+    // Phase 5 (ADR-024): the account and its authorization store too.
+    assert_eq!(claims.as_object().unwrap().len(), 7);
+    assert_eq!(claims["acc"], dev.account_id.to_string());
+    assert!(claims["fga_store"].as_str().is_some_and(|s| !s.is_empty()));
     let (s, _) = srv
         .post(
             &ext(&bob),

@@ -8,14 +8,15 @@ use uuid::Uuid;
 use super::{
     MAX_OLTP_ITEMS, OltpService, instance_by_id, instance_by_name, parse_id, queue, queue_cleanup,
 };
-use crate::application::catalogs::PageRequest;
-use crate::application::paging::PageCursor;
-use crate::application::{AppError, AppResult, Missing, resolve};
 use crate::domain::oltp::pg_table;
-use crate::domain::{
-    AuthzKind, ChangeFeed, CleanupTarget, DatabaseInstance, JobKind, Principal, TableFullName,
-};
+use crate::domain::{ChangeFeed, CleanupTarget, DatabaseInstance, JobKind};
 use crate::ports::UnitOfWork;
+use lake_catalog::application::resolve;
+use lake_catalog::domain::TableFullName;
+use lake_kernel::application::PageRequest;
+use lake_kernel::application::paging::PageCursor;
+use lake_kernel::application::{AppError, AppResult, Missing};
+use lake_kernel::domain::{AuthzKind, Principal};
 
 #[derive(Clone, Debug)]
 pub struct CreateChangeFeed {
@@ -84,6 +85,7 @@ impl OltpService {
         let g = self.core.guard("createChangeFeed", p).await?;
         let source_table = pg_table(&req.source_table)?;
         let target = TableFullName::parse(&req.target_table)?;
+        lake_catalog::application::system::ensure_writable(target.catalog.as_str(), p)?;
         let mut uow = self.core.begin(p.tenant).await?;
         let instance = instance_by_name(uow.as_mut(), &req.instance).await?;
         g.check(

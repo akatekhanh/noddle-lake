@@ -3,14 +3,16 @@
 import { Server } from "lucide-react";
 import { Card, PageBody, PageHeader, StatTile } from "@/components/kit";
 import { formatCount } from "@/lib/format";
-import { DATA_PLANES_POLL_MS, useDataPlanes } from "../queries";
+import { DATA_PLANES_POLL_MS, useAccountSummary, useDataPlanes } from "../queries";
 import { AgentsTable } from "./agents-table";
+import { RegistrationsSection } from "./registrations/registrations-section";
 
-const MODE_LABEL = { saas: "SaaS", hybrid: "Hybrid" } as const;
+const MODE_LABEL = { saas: "SaaS", hybrid: "Hybrid", byoc: "BYOC" } as const;
 
 const MODE_HINT = {
   saas: "Every plane runs in the platform account.",
   hybrid: "Data plane in the customer's account; no table data leaves it.",
+  byoc: "A dedicated deployment of every plane in the customer's account.",
 } as const;
 
 /** /account/data-planes: deployment mode and connected agents, refreshed while the tab is visible. */
@@ -19,6 +21,7 @@ export function DataPlanesPage() {
   const agents = planes.data?.agents;
   const sum = (pick: (a: NonNullable<typeof agents>[number]) => number) => formatCount((agents ?? []).reduce((total, a) => total + pick(a), 0));
   const loading = planes.isPending;
+  const summary = useAccountSummary();
 
   return (
     <PageBody>
@@ -41,6 +44,7 @@ export function DataPlanesPage() {
       <Card title="Agents" description="One row per open agent stream; the id is the CN of its client certificate." flush>
         <AgentsTable agents={agents} error={planes.error} onRetry={() => void planes.refetch()} now={planes.dataUpdatedAt} />
       </Card>
+      <RegistrationsSection mode={summary.data?.deployment_mode ?? planes.data?.deployment_mode} />
     </PageBody>
   );
 }

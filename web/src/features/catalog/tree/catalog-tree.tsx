@@ -4,10 +4,10 @@ import { Search } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Input } from "@/components/kit";
 import type { CatalogPath } from "../paths";
-import { useCatalogs } from "../queries";
+import { useCatalogPages } from "../paging";
 import { CatalogNode } from "./tree-branches";
 import { nodeId, TreeContext, visibleUnderFilter, type TreeState } from "./tree-context";
-import { TreeNote } from "./tree-note";
+import { TreeMore, TreeNote } from "./tree-note";
 import { handleTreeKeys } from "./tree-keyboard";
 
 type Props = {
@@ -25,7 +25,7 @@ function selectedNode({ catalog, schema, table }: CatalogPath): string | null {
 
 /** Catalog > schema > table browser: lazy, keyboard navigable, filterable. */
 export function CatalogTree({ selected, navigate }: Props) {
-  const catalogs = useCatalogs();
+  const catalogs = useCatalogPages();
   const [filter, setFilter] = useState("");
   // Explicit user toggles win; otherwise the selected path is open.
   const [toggled, setToggled] = useState<Record<string, boolean>>({});
@@ -45,7 +45,7 @@ export function CatalogTree({ selected, navigate }: Props) {
     navigate,
   };
 
-  const visible = catalogs.data?.filter((c) => visibleUnderFilter(c.name, state.filter, state.isExpanded(nodeId.catalog(c.name))));
+  const visible = catalogs.rows?.filter((c) => visibleUnderFilter(c.name, state.filter, state.isExpanded(nodeId.catalog(c.name))));
 
   return (
     <TreeContext.Provider value={state}>
@@ -64,10 +64,13 @@ export function CatalogTree({ selected, navigate }: Props) {
         <ul role="tree" aria-label="Catalog browser" onKeyDown={handleTreeKeys} className="flex flex-col">
           {catalogs.isPending ? <TreeNote level={1} loading /> : null}
           {catalogs.isError ? <TreeNote level={1} text="Could not load catalogs" /> : null}
-          {visible?.length === 0 ? <TreeNote level={1} text={catalogs.data?.length ? "No matches" : "No catalogs"} /> : null}
+          {visible?.length === 0 && !catalogs.hasMore ? <TreeNote level={1} text={catalogs.rows?.length ? "No matches" : "No catalogs"} /> : null}
           {visible?.map((catalog, index) => (
             <CatalogNode key={catalog.name} catalog={catalog.name} tabStop={index === 0} />
           ))}
+          {catalogs.hasMore && !catalogs.isError ? (
+            <TreeMore level={1} noun="catalogs" loading={catalogs.isFetchingNextPage} onLoadMore={catalogs.loadMore} />
+          ) : null}
         </ul>
       </div>
     </TreeContext.Provider>

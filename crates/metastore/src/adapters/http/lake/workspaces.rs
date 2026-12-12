@@ -8,21 +8,28 @@ use super::super::AppState;
 use super::super::auth::Caller;
 use super::super::error::UcError;
 use super::super::uc::dto::{PageQuery, UpdatePermissions};
-use crate::application::catalogs::PageRequest;
 use crate::application::workspaces::WorkspaceMember;
 use crate::domain::Workspace;
+use lake_kernel::application::PageRequest;
 
 #[derive(Deserialize)]
 pub struct CreateWorkspaceRequest {
     pub name: String,
+    /// DNS label of the workspace host (web_app.hosts); default rule when absent.
+    pub deployment_name: Option<String>,
+    /// Phase 5: required in hybrid accounts, absent elsewhere.
+    pub data_plane_id: Option<String>,
 }
 
 #[derive(Serialize)]
 pub struct WorkspaceDto {
     pub id: String,
     pub name: String,
+    pub deployment_name: String,
     pub created_at: i64,
     pub created_by: String,
+    /// Phase 5: the data plane the workspace runs on.
+    pub data_plane_id: Option<String>,
 }
 
 impl From<Workspace> for WorkspaceDto {
@@ -30,8 +37,10 @@ impl From<Workspace> for WorkspaceDto {
         WorkspaceDto {
             id: w.id.to_string(),
             name: w.name,
+            deployment_name: w.deployment_name,
             created_at: w.created_at.timestamp_millis(),
             created_by: w.created_by,
+            data_plane_id: w.data_plane_id.map(|d| d.to_string()),
         }
     }
 }
@@ -74,7 +83,16 @@ pub async fn create_workspace(
     Json(b): Json<CreateWorkspaceRequest>,
 ) -> Result<Json<WorkspaceDto>, UcError> {
     Ok(Json(
-        s.services.workspaces.create(&p, &b.name).await?.into(),
+        s.services
+            .workspaces
+            .create_named(
+                &p,
+                &b.name,
+                b.deployment_name.as_deref(),
+                b.data_plane_id.as_deref(),
+            )
+            .await?
+            .into(),
     ))
 }
 

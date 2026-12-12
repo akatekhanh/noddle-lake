@@ -16,20 +16,37 @@ function fresh(token: DataToken | undefined, now: number): token is DataToken {
   return token !== undefined && token.expires_at - now > RENEW_BEFORE_MS;
 }
 
-/** A usable data token for `workspace`, minting one when needed. */
-export async function dataTokenFor(workspace: string, now: () => number = Date.now): Promise<DataToken> {
-  const cached = cache.get(workspace);
-  if (fresh(cached, now())) return cached;
-  const pending = inflight.get(workspace);
+function cached(key: string, mint: () => Promise<DataToken>, now: () => number): Promise<DataToken> {
+  const token = cache.get(key);
+  if (fresh(token, now())) return Promise.resolve(token);
+  const pending = inflight.get(key);
   if (pending) return pending;
-  const request = createDataToken()
-    .then((token) => {
-      cache.set(workspace, token);
-      return token;
+  const request = mint()
+    .then((minted) => {
+      cache.set(key, minted);
+      return minted;
     })
-    .finally(() => inflight.delete(workspace));
-  inflight.set(workspace, request);
+    .finally(() => inflight.delete(key));
+  inflight.set(key, request);
   return request;
+}
+
+/** A usable data token for `workspace` (the route's workspace), minting one when needed. */
+export function dataTokenFor(workspace: string, now: () => number = Date.now): Promise<DataToken> {
+  return cached(workspace, () => createDataToken(), now);
+}
+
+/** Cache key of a token minted in a named workspace from outside the workspace console. */
+export function namedTokenKey(workspaceName: string): string {
+  return `named:${workspaceName}`;
+}
+
+/**
+ * A data token minted in `workspaceName` explicitly (X-Lake-Workspace), for
+ * calls made from the account console. Forget it with namedTokenKey(name).
+ */
+export function dataTokenIn(workspaceName: string, now: () => number = Date.now): Promise<DataToken> {
+  return cached(namedTokenKey(workspaceName), () => createDataToken(workspaceName), now);
 }
 
 /** Drops the cached token (e.g. after the gateway answered 401). */

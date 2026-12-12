@@ -7,13 +7,13 @@ import ModeSwitcher from '../../../components/ModeSwitcher.astro';
 
 ## Planes
 
-Noddle Lake is split into three planes. The split is what lets the data stay in a customer's account while we run the rest.
+Noddle Lake is split into exactly three planes (ADR-024). The split is what lets the data stay in a customer's account while we run the rest.
 
-- **Control plane** - the API gateway, the scheduler, the fleet controller and (later) the web UI. It records work; it never runs long work inline (P-PLANE-01).
-- **Governance plane** - the metastore, OpenFGA and the policy layer, always deployed together. It decides who may do what and signs storage grants.
+- **Platform control plane** - ours in every mode: the platform console, the registry of tenant accounts (status, quotas, products), provisioning, the fleet controller and billing. It knows each account as a record and nothing inside one.
+- **Control plane** - one per account, shared and isolated per account in SaaS and hybrid, dedicated in BYOC. It holds everything about the account's metadata and administration: the account and workspace consoles, the API gateway, identities, the scheduler, and the governance services - the metastore, OpenFGA and the policy layer, always deployed together, as Unity Catalog sits in the Databricks control plane. It decides who may do what and signs storage grants; it records work and never runs long work inline (P-PLANE-01).
 - **Data plane** - the data-plane agent, DuckDB job workers, sync workers, the query gateway, ClickHouse, operational Postgres and object storage. Everything that touches table data or query results.
 
-![Architecture: control, governance and data planes and their components](/diagrams/architecture.svg)
+![Architecture: the control and data planes and their components](/diagrams/architecture.svg)
 
 Where each plane runs depends on the deployment mode:
 

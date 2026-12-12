@@ -22,7 +22,7 @@ export function MembersSlideOver({ workspace, onClose }: { workspace: AccountWor
         workspace ? (
           <Link
             href={`${workspaceRoot(workspace.name)}/catalog`}
-            className="mr-1 text-xs font-medium text-ink underline decoration-ochre underline-offset-4"
+            className="mr-1 text-xs font-medium text-accent underline decoration-accent/40 underline-offset-4 hover:decoration-accent"
           >
             Open workspace
           </Link>

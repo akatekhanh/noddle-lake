@@ -8,7 +8,7 @@ export function AreaPlaceholder({ label, icon, does }: { label: string; icon: Lu
   return (
     <PageBody>
       <PageHeader title={label} icon={icon} />
-      <div className="rounded-lg border border-dashed border-parchment">
+      <div className="rounded-lg border border-dashed border-border">
         <EmptyState kind="no-data" title={`${label} is being built`} description={does} />
       </div>
     </PageBody>

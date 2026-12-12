@@ -4,9 +4,11 @@ use async_trait::async_trait;
 use uuid::Uuid;
 
 use super::{PgUnitOfWork, db_err};
-use crate::application::AppResult;
-use crate::domain::{Grant, SecurableKind};
-use crate::ports::{GrantRepository, NewGrant, StoredSubject};
+use lake_catalog::domain::SecurableKind;
+use lake_catalog::ports::{GrantRepository, NewGrant};
+use lake_kernel::application::AppResult;
+use lake_kernel::domain::Grant;
+use lake_kernel::ports::StoredSubject;
 
 #[async_trait]
 impl GrantRepository for PgUnitOfWork {

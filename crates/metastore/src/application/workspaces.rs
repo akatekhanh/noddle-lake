@@ -5,17 +5,20 @@ use std::sync::Arc;
 
 use uuid::Uuid;
 
+use super::Core;
 use super::bootstrap::workspace_tuples;
-use super::catalogs::PageRequest;
-use super::paging::PageCursor;
-use super::permissions::RawChange;
-use super::{AppError, AppResult, Core, Missing, resolve, subjects};
-use crate::domain::tuple::object;
-use crate::domain::{
-    AdminLevel, AuthzKind, Name, Principal, PrincipalName, RelationTuple, Tenant, TupleOp,
-    Workspace,
-};
+use super::tenancy;
+use crate::domain::{DeploymentName, Workspace};
 use crate::ports::UnitOfWork;
+use lake_catalog::application::permissions::RawChange;
+use lake_catalog::application::resolve;
+use lake_kernel::application::PageRequest;
+use lake_kernel::application::paging::PageCursor;
+use lake_kernel::application::{AppError, AppResult, Missing, subjects};
+use lake_kernel::domain::tuple::object;
+use lake_kernel::domain::{
+    AdminLevel, AuthzKind, Name, Principal, PrincipalName, RelationTuple, Tenant, TupleOp,
+};
 
 pub const MAX_WORKSPACES: usize = 1000;
 
@@ -56,27 +59,66 @@ impl WorkspaceService {
     }
 
     /// The creator becomes WORKSPACE_ADMIN; the workspace is attached to the
-    /// account's metastore.
-    pub async fn create(&self, p: &Principal, name: &str) -> AppResult<Workspace> {
+    /// account's metastore and runs on one data plane (phase 5: the managed
+    /// one, or `data_plane_id` in a hybrid account), within the account's
+    /// quotas (RESOURCE_EXHAUSTED past them, AC-TEN-04).
+    /// [`Self::create_named`] with the default deployment name.
+    pub async fn create(
+        &self,
+        p: &Principal,
+        name: &str,
+        data_plane_id: Option<&str>,
+    ) -> AppResult<Workspace> {
+        self.create_named(p, name, None, data_plane_id).await
+    }
+
+    /// `deployment_name` (web_app.hosts) is platform-unique: a taken one is
+    /// ALREADY_EXISTS; without one the default rule picks it.
+    pub async fn create_named(
+        &self,
+        p: &Principal,
+        name: &str,
+        deployment_name: Option<&str>,
+        data_plane_id: Option<&str>,
+    ) -> AppResult<Workspace> {
         let g = self.core.guard("createWorkspace", p).await?;
         let name = Name::parse(name)?;
+        let requested = deployment_name.map(DeploymentName::parse).transpose()?;
         g.check(
             "check account ACCOUNT_ADMIN",
             AuthzKind::Account,
             p.tenant.account_id,
         )
         .await?;
+        let account = tenancy::load(&self.core, p.tenant.account_id).await?;
+        let plane = if tenancy::provisioning::is_bootstrap(&self.core, &account)
+            && data_plane_id.is_none()
+        {
+            // The bootstrap account's workspaces run on the managed plane
+            // (LAKE_MANAGED_AGENTS) in every process mode.
+            crate::domain::data_plane::managed_plane_id()
+        } else {
+            tenancy::placement(&self.core, &account, data_plane_id).await?
+        };
         let mut uow = self.core.begin(p.tenant).await?;
+        tenancy::check_workspace_quota(&self.core, &account, uow.as_mut()).await?;
         let ms = resolve::metastore(uow.as_mut()).await?;
+        let id = self.core.new_id();
+        let deployment_name = match requested {
+            Some(d) => d,
+            None => default_deployment_name(name.as_str(), id),
+        };
         let ws = Workspace {
-            id: self.core.new_id(),
+            id,
             name: name.to_string(),
+            deployment_name: deployment_name.into_string(),
             created_at: self.core.now(),
             created_by: p.name.clone(),
+            data_plane_id: Some(plane),
         };
         uow.workspaces().insert(&ws).await?;
         // The creator is always a user: RelationTuple::grant writes user:<id>.
-        let creator = crate::domain::tuple::user(&p.name);
+        let creator = lake_kernel::domain::tuple::user(&p.name);
         uow.workspaces()
             .add_member(ws.id, &p.name, AdminLevel::WorkspaceAdmin, &creator)
             .await?;
@@ -158,6 +200,12 @@ impl WorkspaceService {
         self.core.commit(uow, p.tenant).await?;
         Ok(members)
     }
+}
+
+/// The default deployment name of workspace `name`; the suffix comes from
+/// the random bytes of its id (the low bytes in UUID v4 and v7 alike).
+pub(super) fn default_deployment_name(name: &str, random: Uuid) -> DeploymentName {
+    DeploymentName::default_for(name, &random.as_bytes()[10..])
 }
 
 pub(super) async fn load(uow: &mut dyn UnitOfWork, id: &str) -> AppResult<Workspace> {

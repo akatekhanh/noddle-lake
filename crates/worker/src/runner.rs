@@ -12,6 +12,13 @@ pub enum JobError {
     /// The catalog rejected the commit: someone else committed first.
     #[error("commit conflict: {0}")]
     CommitConflict(String),
+    /// The engine or a service it called failed in a way a later attempt
+    /// may not: a commit DuckDB could not complete (TransactionContext
+    /// Error), a catalog or storage call that timed out or answered 5xx.
+    /// Not retried inside this run (only conflicts are, ADR-006); the
+    /// control plane retries the job with its remaining attempts.
+    #[error("job failed: {0}")]
+    Transient(String),
     /// Anything else in the job's SQL.
     #[error("job failed: {0}")]
     Failed(String),
@@ -37,6 +44,8 @@ impl JobError {
         .any(|needle| m.contains(needle));
         if conflict {
             Self::CommitConflict(msg.to_string())
+        } else if is_transient(&m) {
+            Self::Transient(msg.to_string())
         } else {
             Self::Failed(msg.to_string())
         }
@@ -45,6 +54,28 @@ impl JobError {
     pub fn is_retryable(&self) -> bool {
         matches!(self, Self::CommitConflict(_))
     }
+}
+
+/// Engine failures a fresh attempt can get past (`m` lower-cased).
+fn is_transient(m: &str) -> bool {
+    [
+        // DuckDB's commit-time error class: the catalog or storage did not
+        // take the commit (a commit racing another job on the agent, a
+        // catalog call that failed).
+        "transactioncontext error",
+        "http 500",
+        "http 502",
+        "http 503",
+        "http 504",
+        "serviceunavailableexception",
+        "servererrorexception",
+        "temporarily_unavailable",
+        "timed out",
+        "connection refused",
+        "connection reset",
+    ]
+    .iter()
+    .any(|needle| m.contains(needle))
 }
 
 impl From<SessionError> for JobError {
@@ -163,6 +194,29 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn classifies_commit_time_and_dependency_failures_as_transient() {
+        for msg in [
+            "TransactionContext Error: Failed to commit: Request to 'http://x/v1/t' returned HTTP 503",
+            "TransactionContext Error: Failed to commit: ServerErrorException",
+            "IO Error: Request to 'http://x/tables/t' returned HTTP 504",
+            "HTTP Error: operation timed out",
+        ] {
+            let e = JobError::classify(msg);
+            assert!(matches!(e, JobError::Transient(_)), "{msg}");
+            // Retried by the control plane, not inside this run.
+            assert!(!e.is_retryable(), "{msg}");
+        }
+        let lost_race = "TransactionContext Error: Catalog write-write conflict on create";
+        assert!(JobError::classify(lost_race).is_retryable());
+        for msg in ["Binder Error: column x not found", "HTTP 403"] {
+            assert!(
+                matches!(JobError::classify(msg), JobError::Failed(_)),
+                "{msg}"
+            );
+        }
+    }
 
     #[test]
     fn classifies_commit_conflicts() {

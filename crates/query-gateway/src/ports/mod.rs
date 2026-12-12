@@ -1,5 +1,9 @@
 //! What the query service needs: an authorizer, the policy layer and a
-//! serving engine.
+//! serving engine; `warehouse` holds what the statement and credential
+//! services need besides.
+
+pub mod secrets;
+pub mod warehouse;
 
 use crate::domain::mart::{MartSource, WorkspaceDatabase};
 use crate::domain::policy::PolicyExpr;
@@ -11,11 +15,37 @@ use uuid::Uuid;
 #[error("authorization store: {0}")]
 pub struct AuthzError(pub String);
 
-/// OpenFGA, asked directly by the data plane (P-AUTHZ-01).
+/// Which OpenFGA store a check runs in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StoreRef<'a> {
+    /// An account's store, by id (from a phase-5 data token).
+    Id(&'a str),
+    /// The bootstrap account's store, by its configured name
+    /// (LAKE_OPENFGA_STORE), for tokens without account claims.
+    Bootstrap,
+}
+
+/// OpenFGA, asked directly by the data plane (P-AUTHZ-01). Each account has
+/// its own store (ADR-024); every check names it.
 #[async_trait::async_trait]
 pub trait Authorizer: Send + Sync {
-    /// Is the principal a MEMBER of the workspace?
-    async fn is_member(&self, principal: Uuid, workspace: Uuid) -> Result<bool, AuthzError>;
+    /// Is the principal a MEMBER of the workspace, in the account's store?
+    async fn is_member(
+        &self,
+        store: StoreRef<'_>,
+        principal: Uuid,
+        workspace: Uuid,
+    ) -> Result<bool, AuthzError>;
+    /// Does the principal, calling from the workspace (`caller`: principal,
+    /// workspace), hold `relation` on `object` (e.g. `can_use` on
+    /// `compute:<id>`)?
+    async fn holds(
+        &self,
+        store: StoreRef<'_>,
+        caller: (Uuid, Uuid),
+        relation: &str,
+        object: &str,
+    ) -> Result<bool, AuthzError>;
 }
 
 /// One table of a resolvePolicies answer.

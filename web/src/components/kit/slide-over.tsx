@@ -38,11 +38,11 @@ export function SlideOver({ open, onOpenChange, title, subtitle, actions, footer
           }}
           data-expanded={expanded || undefined}
           className={cn(
-            "fixed inset-y-0 right-0 z-50 flex w-full flex-col border-l border-parchment bg-background shadow-panel focus:outline-none",
+            "fixed inset-y-0 right-0 z-50 flex w-full flex-col border-l border-border bg-surface shadow-panel focus:outline-none",
             expanded ? "max-w-full" : "max-w-xl",
           )}
         >
-          <div className="flex items-start justify-between gap-3 border-b border-parchment px-4 py-3">
+          <div className="flex items-start justify-between gap-3 border-b border-border px-4 py-3">
             <div className="min-w-0">
               <RadixDialog.Title className="text-sm font-semibold break-words text-ink">{title}</RadixDialog.Title>
               <RadixDialog.Description className={subtitle ? "mt-0.5 text-xs text-muted" : "sr-only"}>
@@ -69,7 +69,7 @@ export function SlideOver({ open, onOpenChange, title, subtitle, actions, footer
             </div>
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">{children}</div>
-          {footer ? <div className="flex justify-end gap-2 border-t border-parchment px-4 py-3">{footer}</div> : null}
+          {footer ? <div className="flex justify-end gap-2 border-t border-border px-4 py-3">{footer}</div> : null}
         </RadixDialog.Content>
       </RadixDialog.Portal>
     </RadixDialog.Root>

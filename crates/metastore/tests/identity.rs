@@ -6,8 +6,8 @@ mod common;
 
 use chrono::Utc;
 use common::*;
+use lake_kernel::domain::Tenant;
 use lake_metastore::adapters::tokens::sign;
-use lake_metastore::domain::Tenant;
 use reqwest::StatusCode;
 use serde_json::json;
 
@@ -137,5 +137,50 @@ async fn groups_speak_scim() {
     assert_eq!(
         (s, v["schemas"][0].clone()),
         (StatusCode::NOT_FOUND, json!(ERROR_SCHEMA))
+    );
+}
+
+const USERS: &str = "/2.0/preview/scim/v2/Users";
+const PATCH_OP: &str = "urn:ietf:params:scim:api:messages:2.0:PatchOp";
+
+fn roles_op(op: &str) -> serde_json::Value {
+    json!({ "schemas": [PATCH_OP],
+        "Operations": [{ "op": op, "path": "roles", "value": [{ "value": "account_admin" }] }] })
+}
+
+// covers("AC-ID-03")
+#[tokio::test]
+async fn a_scim_roles_patch_makes_a_second_account_admin_at_once() {
+    let srv = Server::start().await;
+    let sfx = unique();
+    // No "@": the dev token reads what follows it as the workspace.
+    let name = format!("second-admin-{sfx}");
+    let (s, v) = srv.post(&admin(), USERS, json!({ "userName": name })).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    assert_eq!(v["roles"], json!([]));
+    let user = format!("{USERS}/{}", v["id"].as_str().unwrap());
+    let group = || json!({ "displayName": format!("by-second-{}", unique()) });
+    // Not an admin yet: neither changes roles nor manages groups.
+    let (s, _) = srv.patch(&job(&name), &user, roles_op("add")).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    assert_eq!(
+        srv.post(&job(&name), GROUPS, group()).await.0,
+        StatusCode::FORBIDDEN
+    );
+
+    let (s, v) = srv.patch(&admin(), &user, roles_op("add")).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["roles"], json!([{ "value": "account_admin" }]));
+    assert_eq!(srv.get(&job("anyone"), &user).await.1["roles"], v["roles"]);
+    let (s, v) = srv.post(&job(&name), GROUPS, group()).await;
+    assert_eq!(s, StatusCode::CREATED, "applies at once: {v}");
+
+    // The second admin removes its own role; it applies at once too.
+    let (s, v) = srv.patch(&job(&name), &user, roles_op("remove")).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["roles"], json!([]));
+    assert_eq!(
+        srv.post(&job(&name), GROUPS, group()).await.0,
+        StatusCode::FORBIDDEN
     );
 }

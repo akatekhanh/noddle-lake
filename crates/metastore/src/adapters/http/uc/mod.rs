@@ -4,6 +4,8 @@ pub mod bindings;
 pub mod dto;
 pub mod effective;
 pub mod grants;
+pub mod metastores;
+pub mod objects;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -11,9 +13,10 @@ use axum::extract::{Path, Query, State};
 use super::AppState;
 use super::auth::Caller;
 use super::error::UcError;
-use crate::application::AppError;
-use crate::application::catalogs::{CreateCatalog, CreateSchema, PageRequest};
 use dto::*;
+use lake_catalog::application::catalogs::{CreateCatalog, CreateSchema};
+use lake_kernel::application::AppError;
+use lake_kernel::application::PageRequest;
 
 type Res<T> = Result<Json<T>, UcError>;
 
@@ -36,9 +39,12 @@ pub async fn metastore_summary(
     State(s): State<AppState>,
     Caller(p): Caller,
 ) -> Res<MetastoreSummary> {
-    Ok(Json(
-        s.services.catalogs.metastore_summary(&p).await?.into(),
-    ))
+    let ms = s.services.catalogs.metastore_summary(&p).await?;
+    let details = s.services.metastores.details(p.tenant, ms.id).await?;
+    let mut out = MetastoreSummary::from(ms);
+    out.owner = details.owner;
+    out.region = details.region;
+    Ok(Json(out))
 }
 
 pub async fn list_catalogs(

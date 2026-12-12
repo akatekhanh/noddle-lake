@@ -6,17 +6,24 @@
 //! Agents are identified by their client certificate (the adapter passes the
 //! CN); every transition checks that the agent holds the job's lease.
 
+mod history;
+
 use std::sync::Arc;
 
 use chrono::{DateTime, Duration, Utc};
 use serde_json::Value;
 use uuid::Uuid;
 
+use super::Core;
 use super::oltp::claims::{self, InternalSpec, Rebuilt};
 pub use super::oltp::claims::{ChangeFeedSpec, OltpProvisionSpec, ServeCopySpec, SyncTableSpec};
-use super::{AppResult, Core};
-use crate::domain::{Job, JobKind, JobStatus, JobTokenClaims, Tenant};
-use crate::ports::{Completion, LockWait, ServedSnapshot};
+pub use super::system::SystemExportSpec;
+use crate::domain::compute::{ComputeSpec, lifecycle};
+use crate::domain::{ExportRange, Job, JobKind, JobStatus, JobTokenClaims};
+use crate::ports::{Completion, JobPlacement, LockWait, ServedSnapshot};
+pub use history::{JobPlace, job_entry};
+use lake_kernel::application::AppResult;
+use lake_kernel::domain::Tenant;
 
 /// Answer to Hello.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,6 +46,11 @@ pub struct JobSpec {
     pub sync_table: Option<SyncTableSpec>,
     pub change_feed: Option<ChangeFeedSpec>,
     pub oltp_provision: Option<OltpProvisionSpec>,
+    pub system_export: Option<SystemExportSpec>,
+    /// The compute the job runs on and its limits (None: queued before phase 6).
+    pub compute: Option<ComputeSpec>,
+    /// Phase 10: a vector_sync job's index rebuild (agent.proto VectorSyncSpec).
+    pub vector_sync: Option<super::ai::sync::VectorSyncSpec>,
 }
 
 /// Outcome of ClaimJob (AC-JOB-01: at most one agent is granted).
@@ -75,9 +87,17 @@ fn text(payload: &Value, key: &str) -> String {
 }
 
 /// What a completed job changes: the mart a serve_copy job now serves (the
-/// job's own mart and pinned snapshot), or an OLTP record
-/// (`oltp::claims::completion`).
+/// job's own mart and pinned snapshot), a system table's export cursor (the
+/// end of the job's range), or an OLTP record (`oltp::claims::completion`).
 fn completion(job: &Job) -> Option<Completion> {
+    if job.kind == JobKind::SystemExport {
+        let range = ExportRange::from_payload(&job.payload).ok()?;
+        return Some(Completion::SystemExported {
+            job_id: job.id,
+            table: range.table.name,
+            to_cursor: range.to,
+        });
+    }
     if job.kind != JobKind::ServeCopy {
         return claims::completion(job);
     }
@@ -117,20 +137,42 @@ impl SchedulerService {
         }
     }
 
-    /// Pending jobs this agent can run, at most `slots` of them. Offers are hints.
-    pub async fn offers(&self, kinds: &[JobKind], slots: usize) -> AppResult<Vec<(Uuid, JobKind)>> {
+    /// Pending jobs this agent can run, at most `slots` of them: jobs of
+    /// active accounts whose workspace runs on the agent's data plane
+    /// (`plane`, from its admission; R-11). Offers are hints.
+    pub async fn offers(
+        &self,
+        plane: Uuid,
+        kinds: &[JobKind],
+        slots: usize,
+    ) -> AppResult<Vec<(Uuid, JobKind)>> {
         if kinds.is_empty() || slots == 0 {
             return Ok(vec![]);
         }
-        self.core.deps.queue.pending(kinds, slots).await
+        self.core.deps.queue.pending(plane, kinds, slots).await
     }
 
-    /// pending -> running under a row lock; a competing claim is refused.
-    pub async fn claim(&self, agent: &str, job_id: &str) -> AppResult<Claim> {
+    /// The compute of each offered job that has one (JobOffer.compute_id, engine).
+    pub async fn placements(&self, jobs: &[Uuid]) -> AppResult<Vec<JobPlacement>> {
+        if jobs.is_empty() {
+            return Ok(vec![]);
+        }
+        self.core.deps.compute.placements(jobs).await
+    }
+
+    /// pending -> running under a row lock; a competing claim is refused,
+    /// and so is a job of another data plane or of a suspended account
+    /// (its attempt count stays as it was, AC-TEN-03).
+    pub async fn claim(&self, agent: &str, plane: Uuid, job_id: &str) -> AppResult<Claim> {
         let Ok(id) = Uuid::parse_str(job_id) else {
             return Ok(Claim::refused());
         };
-        let Some((mut job, lock)) = self.core.deps.queue.lock(id, LockWait::Skip).await? else {
+        let placed = self.core.deps.queue.placement(id).await?;
+        let Some(place) = placed.filter(|p| p.account_active && p.data_plane_id == Some(plane))
+        else {
+            return Ok(Claim::refused());
+        };
+        let Some((mut job, mut lock)) = self.core.deps.queue.lock(id, LockWait::Skip).await? else {
             return Ok(Claim::refused());
         };
         let now = self.core.now();
@@ -139,8 +181,16 @@ impl SchedulerService {
         {
             return Ok(Claim::refused());
         }
+        // At most max_workers jobs of a running compute (business-spec compute.rules).
+        let compute = match lock.compute().await? {
+            Some(a) => match lifecycle::admit(&a) {
+                Ok(spec) => Some(spec),
+                Err(_) => return Ok(Claim::refused()),
+            },
+            None => None,
+        };
         let internal = if job.kind.is_internal() {
-            match claims::rebuild(&self.core, &job).await? {
+            match claims::rebuild(&self.core, &job, place.account_id).await? {
                 Rebuilt::Granted(spec) => *spec,
                 Rebuilt::Refused(why) => {
                     // Final: retrying cannot bring the record or the permission back.
@@ -152,7 +202,8 @@ impl SchedulerService {
         } else {
             InternalSpec::default()
         };
-        let spec = self.spec(&job, now, internal)?;
+        let mut spec = self.spec(&job, place.account_id, now, internal)?;
+        spec.compute = compute;
         lock.save(&job, None).await?;
         Ok(Claim {
             granted: true,
@@ -165,10 +216,16 @@ impl SchedulerService {
     /// The spec a granted claim hands the agent. Only a user kind (sql)
     /// reads its statement from the payload; an internal kind's spec was
     /// rebuilt from its record (`claims::rebuild`).
-    fn spec(&self, job: &Job, now: DateTime<Utc>, internal: InternalSpec) -> AppResult<JobSpec> {
+    fn spec(
+        &self,
+        job: &Job,
+        account: Uuid,
+        now: DateTime<Utc>,
+        internal: InternalSpec,
+    ) -> AppResult<JobSpec> {
         let ttl = Duration::seconds(self.core.deps.settings.job_token_ttl_secs.max(60));
         let tenant = Tenant {
-            account_id: Tenant::dev().account_id,
+            account_id: account,
             workspace_id: job.workspace_id,
         };
         let claims = JobTokenClaims::new(&job.run_as, tenant, job.id, (now + ttl).timestamp());
@@ -189,6 +246,9 @@ impl SchedulerService {
             sync_table: internal.sync_table,
             change_feed: internal.change_feed,
             oltp_provision: internal.oltp_provision,
+            system_export: internal.system_export,
+            compute: None,
+            vector_sync: internal.vector_sync,
         })
     }
 
@@ -207,10 +267,18 @@ impl SchedulerService {
     }
 
     /// running -> succeeded; a serve_copy job also marks its mart served.
-    /// Returns false when the agent no longer holds the job (stale result).
-    pub async fn complete(&self, agent: &str, job_id: &str, result_json: &str) -> AppResult<bool> {
+    /// Returns false when the agent no longer holds the job or `attempt` is
+    /// not the job's current one (stale result; 0 = an agent older than the
+    /// field, accepted while it holds the lease).
+    pub async fn complete(
+        &self,
+        agent: &str,
+        job_id: &str,
+        attempt: u32,
+        result_json: &str,
+    ) -> AppResult<bool> {
         let result = serde_json::from_str::<Value>(result_json).ok();
-        self.transition(agent, job_id, |job, now| {
+        self.transition(agent, job_id, attempt, |job, now| {
             job.result = result.clone();
             job.complete(now).is_ok()
         })
@@ -223,10 +291,10 @@ impl SchedulerService {
         &self,
         agent: &str,
         job_id: &str,
-        error: &str,
-        retryable: bool,
+        attempt: u32,
+        (error, retryable): (&str, bool),
     ) -> AppResult<bool> {
-        self.transition(agent, job_id, |job, now| {
+        self.transition(agent, job_id, attempt, |job, now| {
             job.fail_or_retry(error, retryable, now).is_ok()
         })
         .await
@@ -236,6 +304,7 @@ impl SchedulerService {
         &self,
         agent: &str,
         job_id: &str,
+        attempt: u32,
         change: impl Fn(&mut Job, DateTime<Utc>) -> bool + Send,
     ) -> AppResult<bool> {
         let Ok(id) = Uuid::parse_str(job_id) else {
@@ -245,7 +314,8 @@ impl SchedulerService {
         let Some((mut job, lock)) = self.core.deps.queue.lock(id, LockWait::Wait).await? else {
             return Ok(false);
         };
-        if !job.held_by(agent) || !change(&mut job, self.core.now()) {
+        let current = attempt == 0 || i64::from(attempt) == i64::from(job.attempt);
+        if !current || !job.held_by(agent) || !change(&mut job, self.core.now()) {
             return Ok(false);
         }
         let effect = match job.status {
@@ -253,6 +323,11 @@ impl SchedulerService {
             _ => None,
         };
         lock.save(&job, effect).await?;
+        if job.status.is_terminal() {
+            // A workflow task may be waiting on this job.
+            self.core.wake_workflows();
+            self.record_statement(&job).await;
+        }
         Ok(true)
     }
 
@@ -283,6 +358,10 @@ impl SchedulerService {
             if expired && job.expire_lease(now).is_ok() {
                 lock.save(&job, None).await?;
                 changed += 1;
+                if job.status.is_terminal() {
+                    self.core.wake_workflows();
+                    self.record_statement(&job).await;
+                }
             }
         }
         Ok(changed)

@@ -1,10 +1,14 @@
 //! lake-worker processes. The environment is cleared, so the only storage
 //! access a worker has is what the catalog vends for the job's principal
-//! (R-02, P-CRED-01); the token travels in LAKE_TOKEN, never on argv.
+//! (R-02, P-CRED-01); the token travels in LAKE_TOKEN, never on argv. Job
+//! SQL goes in on stdin (`--sql-stdin`): it may carry row values (change
+//! feeds, system exports), which do not belong on argv and can exceed its
+//! per-argument limit.
 //!
 //! Output is read line by line and reduced to counts and the export schema;
 //! row values are dropped as they arrive.
 
+use crate::domain::job::WorkerLimits;
 use crate::domain::serving::SourceColumn;
 use crate::ports::{
     CancelSignal, DescribeRun, ExportReport, ExportRun, SqlReport, SqlRun, TargetState, Worker,
@@ -14,7 +18,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 
 /// Variables a worker may inherit; everything else is dropped.
@@ -25,6 +29,15 @@ pub struct ProcessWorker {
     /// Iceberg REST base of the metastore.
     endpoint: String,
     extension_dir: Option<PathBuf>,
+}
+
+/// One worker process to start.
+struct Launch {
+    cmd: Command,
+    /// Written to the worker's stdin, which is then closed.
+    input: Option<Vec<u8>>,
+    /// Read schema and metadata rows (export and describe runs).
+    export: bool,
 }
 
 /// What one worker run printed, reduced.
@@ -89,6 +102,7 @@ impl Reduced {
         };
         let kind = match kind.as_str() {
             "commit_conflict" => WorkerErrorKind::CommitConflict,
+            "transient" => WorkerErrorKind::Transient,
             "session" => WorkerErrorKind::Session,
             _ => WorkerErrorKind::Failed,
         };
@@ -132,6 +146,25 @@ impl ProcessWorker {
         }
     }
 
+    /// One worker process for one job, with its compute's limits and tag.
+    fn limited(
+        &self,
+        (catalog, token, work_dir): (&str, &str, &Path),
+        limits: &WorkerLimits,
+    ) -> Command {
+        let mut cmd = self.command(catalog, token, work_dir);
+        if let Some(threads) = limits.threads {
+            cmd.args(["--threads", &threads.to_string()]);
+        }
+        if let Some(gb) = limits.memory_gb {
+            cmd.args(["--memory-limit", &format!("{gb}GB")]);
+        }
+        if let Some(label) = &limits.label {
+            cmd.args(["--label", label]);
+        }
+        cmd
+    }
+
     fn command(&self, catalog: &str, token: &str, work_dir: &Path) -> Command {
         let mut cmd = Command::new(&self.bin);
         cmd.env_clear();
@@ -156,17 +189,27 @@ impl ProcessWorker {
 
     async fn run(
         &self,
-        mut cmd: Command,
+        launch: Launch,
         work_dir: &Path,
         cancel: CancelSignal,
-        export: bool,
     ) -> Result<Reduced, WorkerError> {
         tokio::fs::create_dir_all(work_dir)
             .await
             .map_err(|_| crashed("cannot create the job's work directory"))?;
+        let Launch {
+            mut cmd,
+            input,
+            export,
+        } = launch;
+        if input.is_some() {
+            cmd.stdin(Stdio::piped());
+        }
         let mut child = cmd
             .spawn()
             .map_err(|_| crashed("cannot start lake-worker"))?;
+        if let Some(input) = input {
+            feed_stdin(&mut child, input)?;
+        }
         let reduced = read_until_exit(&mut child, cancel, export).await?;
         let status = child
             .wait()
@@ -178,6 +221,28 @@ impl ProcessWorker {
             Err(reduced.failure())
         }
     }
+}
+
+/// Writes `input` to the worker's stdin in the background, then closes it;
+/// the worker reads all of it before it starts, while stdout is drained here.
+fn feed_stdin(child: &mut Child, input: Vec<u8>) -> Result<(), WorkerError> {
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| crashed("worker has no stdin"))?;
+    tokio::spawn(async move {
+        // A worker that died early closes the pipe; its exit status reports it.
+        let _ = stdin.write_all(&input).await;
+        let _ = stdin.shutdown().await;
+    });
+    Ok(())
+}
+
+/// The statements as lake-worker's `--sql-stdin` reads them: a JSON array.
+fn statements_input(statements: &[String]) -> Vec<u8> {
+    serde_json::Value::from(statements.to_vec())
+        .to_string()
+        .into_bytes()
 }
 
 /// Reads stdout to the end, or kills the worker when the job is cancelled.
@@ -214,15 +279,27 @@ async fn read_until_exit(
 #[async_trait::async_trait]
 impl Worker for ProcessWorker {
     async fn run_sql(&self, run: &SqlRun, cancel: CancelSignal) -> Result<SqlReport, WorkerError> {
-        let mut cmd = self.command(&run.catalog, run.token.expose(), &run.work_dir);
-        for sql in &run.statements {
-            cmd.args(["--sql", sql]);
-        }
+        let target = (
+            run.catalog.as_str(),
+            run.token.expose(),
+            run.work_dir.as_path(),
+        );
+        let mut cmd = self.limited(target, &run.limits);
+        cmd.arg("--sql-stdin");
         if run.transaction {
             cmd.arg("--transaction");
         }
-        let reduced = self.run(cmd, &run.work_dir, cancel, false).await?;
-        let statements = reduced.row_counts.keys().max().map_or(0, |last| last + 1);
+        let launch = Launch {
+            cmd,
+            input: Some(statements_input(&run.statements)),
+            export: false,
+        };
+        let reduced = self.run(launch, &run.work_dir, cancel).await?;
+        // One count per statement, 0 for one that returned no rows.
+        let emitted = reduced.row_counts.keys().max().map_or(0, |last| last + 1);
+        let statements = u64::try_from(run.statements.len())
+            .unwrap_or(u64::MAX)
+            .max(emitted);
         let mut row_counts = Vec::new();
         for stmt in 0..statements {
             row_counts.push(reduced.row_counts.get(&stmt).copied().unwrap_or(0));
@@ -238,12 +315,22 @@ impl Worker for ProcessWorker {
         run: &ExportRun,
         cancel: CancelSignal,
     ) -> Result<ExportReport, WorkerError> {
-        let mut cmd = self.command(&run.catalog, run.token.expose(), &run.work_dir);
+        let target = (
+            run.catalog.as_str(),
+            run.token.expose(),
+            run.work_dir.as_path(),
+        );
+        let mut cmd = self.limited(target, &run.limits);
         cmd.args(["--export-table", &run.source_table])
             .args(["--snapshot-id", &run.snapshot_id.to_string()])
             .arg("--export-path")
             .arg(&run.path);
-        let reduced = self.run(cmd, &run.work_dir, cancel, true).await?;
+        let launch = Launch {
+            cmd,
+            input: None,
+            export: true,
+        };
+        let reduced = self.run(launch, &run.work_dir, cancel).await?;
         let row_count = reduced
             .exported_rows
             .ok_or_else(|| crashed("export reported no row count"))?;
@@ -262,7 +349,12 @@ impl Worker for ProcessWorker {
         for sql in &run.statements {
             cmd.args(["--sql", sql]);
         }
-        let reduced = self.run(cmd, &run.work_dir, cancel, true).await?;
+        let launch = Launch {
+            cmd,
+            input: None,
+            export: true,
+        };
+        let reduced = self.run(launch, &run.work_dir, cancel).await?;
         Ok(TargetState {
             columns: reduced.schema,
             properties: reduced.properties,
@@ -277,6 +369,13 @@ impl Worker for ProcessWorker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn statements_go_in_as_one_json_array() {
+        let input = statements_input(&["SELECT 'it''s'".into(), "SELECT 2".into()]);
+        let parsed: Vec<String> = serde_json::from_slice(&input).unwrap();
+        assert_eq!(parsed, vec!["SELECT 'it''s'", "SELECT 2"]);
+    }
 
     #[test]
     fn categories_never_carry_values() {
@@ -314,5 +413,16 @@ mod tests {
         assert_eq!(r.properties["noddle.change-feed.lsn"], "0/2A");
         assert_eq!(r.attempts, 2);
         assert_eq!(r.row_counts.get(&2), Some(&1));
+    }
+
+    #[test]
+    fn a_transient_worker_error_keeps_its_kind() {
+        let mut r = Reduced::default();
+        r.absorb(
+            r#"{"event":"error","kind":"transient","message":"job failed: TransactionContext Error: Failed to commit"}"#,
+        );
+        let e = r.failure();
+        assert_eq!(e.kind, WorkerErrorKind::Transient);
+        assert_eq!(e.category, "TransactionContext Error");
     }
 }

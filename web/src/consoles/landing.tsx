@@ -33,7 +33,7 @@ export function Landing() {
           title="You are not in any workspace"
           description="Ask an account admin to add you to a workspace, then sign in again."
           action={
-            <button type="button" onClick={() => void endSession()} className="text-[13px] font-medium text-ink underline decoration-ochre underline-offset-4">
+            <button type="button" onClick={() => void endSession()} className="text-[13px] font-medium text-accent underline decoration-accent/40 underline-offset-4 hover:decoration-accent">
               Sign out
             </button>
           }

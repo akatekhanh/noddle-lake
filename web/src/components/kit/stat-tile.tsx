@@ -5,7 +5,7 @@ type Props = { label: string; value: ReactNode; hint?: ReactNode; loading?: bool
 
 export function StatTile({ label, value, hint, loading = false }: Props) {
   return (
-    <div className="rounded-lg border border-parchment bg-background px-4 py-3">
+    <div className="rounded-lg border border-border bg-surface px-4 py-3">
       <div className="text-[10px] font-semibold tracking-wider text-muted uppercase">{label}</div>
       <div className="mt-1 text-xl font-semibold text-ink tabular-nums">
         {loading ? <Skeleton className="h-6 w-12" /> : value}

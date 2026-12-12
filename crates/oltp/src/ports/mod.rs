@@ -2,7 +2,7 @@
 //! from operational Postgres. Implementations speak the Postgres wire
 //! protocol only; provider-specific APIs stay inside them.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
 
@@ -93,4 +93,49 @@ pub trait OltpSession: Send {
     async fn drop_feed(&mut self, feed: &FeedSource) -> Result<(), OltpError>;
     /// Drop the Postgres table of a deleted synced table, if it exists.
     async fn drop_table(&mut self, table: &PgTable) -> Result<(), OltpError>;
+}
+
+/// A short-lived login on one database (generateDatabaseCredential).
+#[derive(Clone, PartialEq, Eq)]
+pub struct Login {
+    pub database: String,
+    /// Plain Postgres name starting with `role_prefix`.
+    pub role: String,
+    /// Shown to the caller once; never logged.
+    pub password: String,
+    /// Unix seconds; Postgres refuses the password after it.
+    pub valid_until: i64,
+    /// Read and write (CAN_MANAGE and up) or read only (CAN_USE).
+    pub write: bool,
+    /// Connections the database accepts in total (its capacity).
+    pub database_connection_limit: i32,
+    /// Every login of this database starts with it; expired ones are dropped.
+    pub role_prefix: String,
+}
+
+impl std::fmt::Debug for Login {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Login")
+            .field("database", &self.database)
+            .field("role", &self.role)
+            .field("valid_until", &self.valid_until)
+            .field("write", &self.write)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Daily operations on a database instance's database.
+#[async_trait]
+pub trait DatabaseAdmin: Send + Sync {
+    /// Host and port apps connect to.
+    fn endpoint(&self) -> (String, u16);
+    /// Stop (`allow` false: revoke CONNECT, refuse new connections and end
+    /// the open ones; returns how many ended) or start the database again.
+    async fn set_connections(&self, database: &str, allow: bool) -> Result<u64, OltpError>;
+    /// Drop the database's expired logins, then create `login` with grants
+    /// on every schema, table and sequence of the database.
+    async fn issue_login(&self, login: &Login) -> Result<(), OltpError>;
+    /// A logical dump of the database as SQL (psql restores it) written to
+    /// `out`; returns the bytes written.
+    async fn dump(&self, database: &str, out: &Path) -> Result<u64, OltpError>;
 }

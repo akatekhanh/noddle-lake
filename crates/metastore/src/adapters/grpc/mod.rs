@@ -21,6 +21,8 @@ use tonic::transport::{Certificate, Identity, Server, ServerTlsConfig};
 use tonic::{Request, Response, Status, Streaming};
 
 use crate::application::scheduler::SchedulerService;
+use crate::application::tenancy::data_planes::DataPlaneService;
+use crate::domain::Refusal;
 pub use agent_relay::AgentRelay;
 pub use registry::AgentRegistry;
 
@@ -66,6 +68,7 @@ struct AgentService {
     /// Hybrid only: Iceberg metadata relayed over agent streams.
     relay: Option<Arc<AgentRelay>>,
     registry: Arc<AgentRegistry>,
+    data_planes: DataPlaneService,
 }
 
 /// The agent's identity: CN of the verified client certificate.
@@ -88,6 +91,34 @@ fn agent_identity<T>(req: &Request<T>) -> Result<String, Status> {
     Ok(cn.to_string())
 }
 
+impl AgentService {
+    /// R-11: only a registered, unrevoked identity, on one stream at a
+    /// time. Returns the agent's data plane.
+    async fn admit(&self, agent: &str) -> Result<uuid::Uuid, Status> {
+        let open = self.registry.is_open(agent);
+        let decided = self.data_planes.admit(agent, open).await.map_err(|e| {
+            tracing::warn!(%agent, error = %e, "agent admission failed");
+            Status::unavailable("agent admission is unavailable; retry")
+        })?;
+        decided
+            .map(|a| a.data_plane_id)
+            .map_err(|r| refusal(agent, r))
+    }
+}
+
+/// The agent.proto status of a refused connect.
+fn refusal(agent: &str, refusal: Refusal) -> Status {
+    tracing::info!(%agent, ?refusal, "refused an agent stream");
+    match refusal {
+        Refusal::NotRegistered => Status::permission_denied(
+            "this agent identity is not registered on any data plane, or was revoked",
+        ),
+        Refusal::Duplicate => {
+            Status::already_exists("an agent with this identity already has an open stream")
+        }
+    }
+}
+
 #[tonic::async_trait]
 impl AgentControl for AgentService {
     type ConnectStream = ReceiverStream<Result<ControlMessage, Status>>;
@@ -97,11 +128,13 @@ impl AgentControl for AgentService {
         request: Request<Streaming<AgentMessage>>,
     ) -> Result<Response<Self::ConnectStream>, Status> {
         let agent = agent_identity(&request)?;
+        let plane = self.admit(&agent).await?;
         let inbound = request.into_inner();
         let (out, rx) = mpsc::channel(64);
         let session = session::Session::new(agent, self.scheduler.clone(), out, self.tick)
             .with_relay(self.relay.clone())
-            .with_registry(self.registry.clone());
+            .with_registry(self.registry.clone())
+            .with_admission(plane, self.data_planes.clone());
         tokio::spawn(session.run(inbound));
         Ok(Response::new(ReceiverStream::new(rx)))
     }
@@ -114,6 +147,8 @@ pub struct StreamServices {
     pub relay: Option<Arc<AgentRelay>>,
     /// Open streams, for getDataPlanes.
     pub registry: Arc<AgentRegistry>,
+    /// Admission of connecting agents (R-11).
+    pub data_planes: DataPlaneService,
 }
 
 /// Bind the listener now (so a bad address fails at startup) and serve in
@@ -140,6 +175,7 @@ pub async fn spawn(
             tick,
             relay: services.relay,
             registry: services.registry,
+            data_planes: services.data_planes,
         }));
     tokio::spawn(async move {
         if let Err(e) = server

@@ -32,6 +32,14 @@ tags:
   - name: serving
   - name: policies
   - name: oltp
+  - name: audit
+  - name: system
+  - name: platform
+  - name: compute
+  - name: workflows
+  - name: warehouse
+  - name: insights
+  - name: ai
 security:
   - platformToken: []
 # x-authz (P-AUTHZ-02): what every operation checks, one string each -
@@ -52,6 +60,14 @@ security:
 # Guards: tests/test_spec.py (grammar), crates/metastore/tests/contract_guards.rs
 # (routes and declared checks equal this file) and the metastore's
 # application tests (each handler makes exactly these checks).
+#
+# Audit (business-spec audit): every operation the metastore serves writes
+# one audit event, whatever its outcome. `x-audit-request-body: true` marks
+# the operations whose JSON request body is also kept, as the event's
+# request_params (cut off past 16 KiB); only governance changes are marked,
+# never bodies that carry SQL, Iceberg metadata or credentials. The guard in
+# crates/metastore/tests/contract_guards.rs keeps the server's list equal to
+# the marked operations.
 paths:
   /2.1/unity-catalog/metastore_summary:
     get:
@@ -69,6 +85,8 @@ paths:
                 properties:
                   metastore_id: { type: string, format: uuid }
                   name: { type: string }
+                  owner: { type: string, description: "Phase 5 - the metastore admin (user or group), so the console can say whom to ask for CREATE CATALOG." }
+                  region: { type: [string, "null"], description: Phase 5. }
         default: { $ref: "#/components/responses/Error" }
   /2.1/unity-catalog/catalogs:
     get:
@@ -97,6 +115,7 @@ paths:
       operationId: createCatalog
       tags: [catalog]
       x-authz: [check metastore CREATE CATALOG]
+      x-audit-request-body: true
       requestBody:
         required: true
         content:
@@ -128,6 +147,7 @@ paths:
       operationId: updateCatalog
       tags: [catalog]
       x-authz: [check catalog MANAGE]
+      x-audit-request-body: true
       description: >-
         Change the comment, properties, owner or isolation mode. Renaming is
         not supported yet (INVALID_PARAMETER_VALUE). Switching to ISOLATED
@@ -171,6 +191,7 @@ paths:
       operationId: updateBindings
       tags: [catalog]
       x-authz: [check catalog MANAGE]
+      x-audit-request-body: true
       description: >-
         Removals apply before additions; adding an existing binding changes
         its type. Bindings take effect only while the catalog is ISOLATED
@@ -194,7 +215,7 @@ paths:
     get:
       operationId: listSchemas
       tags: [catalog]
-      x-authz: [check catalog USE CATALOG, filter schema USE SCHEMA]
+      x-authz: [check catalog BROWSE, filter schema READ METADATA]
       parameters:
         - { name: catalog_name, in: query, required: true, schema: { type: string } }
         - $ref: "#/components/parameters/MaxResults"
@@ -215,6 +236,7 @@ paths:
       operationId: createSchema
       tags: [catalog]
       x-authz: [check catalog CREATE SCHEMA]
+      x-audit-request-body: true
       requestBody:
         required: true
         content:
@@ -231,7 +253,7 @@ paths:
     get:
       operationId: listTables
       tags: [catalog]
-      x-authz: [check schema USE SCHEMA, filter table SELECT]
+      x-authz: [check schema READ METADATA, filter table READ METADATA]
       parameters:
         - { name: catalog_name, in: query, required: true, schema: { type: string } }
         - { name: schema_name, in: query, required: true, schema: { type: string } }
@@ -253,7 +275,7 @@ paths:
     get:
       operationId: getTable
       tags: [catalog]
-      x-authz: [check table SELECT]
+      x-authz: [check table READ METADATA]
       parameters:
         - { name: full_name, in: path, required: true, schema: { type: string }, description: catalog.schema.table }
       responses:
@@ -270,7 +292,7 @@ paths:
       x-authz: [filter any MANAGE]
       description: >-
         Answers NOT_FOUND, as get* does, unless the caller can see the
-        securable (BROWSE, USE SCHEMA, SELECT, MANAGE or a grant on it).
+        securable (BROWSE, READ METADATA, USE SCHEMA, SELECT, MANAGE or a grant on it).
         Callers holding MANAGE see every direct grant; others see only their
         own. Phase 1 serves securable types metastore (full_name = id or
         name), catalog, schema and table.
@@ -289,6 +311,7 @@ paths:
       operationId: updatePermissions
       tags: [permissions]
       x-authz: [check any MANAGE]
+      x-audit-request-body: true
       description: >-
         Grants and revokes in one metastore transaction with their tuple
         operations (outbox), applied to the authorization store before the
@@ -315,6 +338,7 @@ paths:
       operationId: generateTemporaryTableCredentials
       tags: [credentials]
       x-authz: [check table SELECT, check table MODIFY, check schema EXTERNAL USE SCHEMA when external]
+      x-audit-request-body: true
       description: >-
         STS credentials scoped to the table's location only, read-only for
         READ and read-write for READ_WRITE (MODIFY is checked only then),
@@ -584,6 +608,7 @@ paths:
     get:
       operationId: listJobs
       tags: [jobs]
+      x-product: lakehouse
       x-authz: [filter job CAN_VIEW]
       description: >-
         Jobs of the calling workspace the caller has CAN_VIEW on, newest
@@ -616,6 +641,7 @@ paths:
     post:
       operationId: submitJob
       tags: [jobs]
+      x-product: lakehouse
       x-authz: [authenticated]
       description: Records a pending job and returns 202 (P-PLANE-01); the caller becomes IS_OWNER and run-as.
       requestBody:
@@ -628,7 +654,7 @@ paths:
               properties:
                 kind:
                   type: string
-                  enum: [ingest, transform, quality_scan, sync, export, sql]
+                  enum: [ingest, transform, quality_scan, sync, export, sql, stream_ingest]
                   description: >-
                     User kinds only. serve_copy, sync_table, change_feed and
                     oltp_provision are internal: only the service that owns
@@ -637,7 +663,18 @@ paths:
                     with INVALID_PARAMETER_VALUE (security review 2026-12-11,
                     finding 1).
                 max_attempts: { type: integer, minimum: 1, maximum: 100, default: 3 }
-                payload: { type: object }
+                payload:
+                  type: object
+                  description: >-
+                    Per kind. stream_ingest (ADR-031, business-spec streaming)
+                    takes {connection, topics (1-16 names), target_table
+                    (catalog.schema.table), format (raw|json, default json),
+                    starting_offsets (earliest|latest, default earliest; only
+                    for partitions with no rows yet), max_records (default
+                    1000000, at most 10000000)}; USE CONNECTION on the
+                    connection is checked at submit, the table write as the
+                    run-as principal.
+                compute_id: { type: [string, "null"], format: uuid, description: "Phase 6 - the compute to run on (CAN_USE needed); default the workspace's default compute." }
       responses:
         "202":
           description: Job queued.
@@ -649,6 +686,7 @@ paths:
     get:
       operationId: getJob
       tags: [jobs]
+      x-product: lakehouse
       x-authz: [check job CAN_VIEW]
       parameters:
         - $ref: "#/components/parameters/JobId"
@@ -663,6 +701,7 @@ paths:
     post:
       operationId: cancelJob
       tags: [jobs]
+      x-product: lakehouse
       x-authz: [check job CAN_MANAGE_RUN]
       description: pending or running -> cancelled; any other state is INVALID_PARAMETER_VALUE.
       parameters:
@@ -678,6 +717,7 @@ paths:
     get:
       operationId: getJobPermissions
       tags: [jobs]
+      x-product: lakehouse
       x-authz: [check job CAN_MANAGE]
       parameters:
         - $ref: "#/components/parameters/JobId"
@@ -691,7 +731,9 @@ paths:
     patch:
       operationId: updateJobPermissions
       tags: [jobs]
+      x-product: lakehouse
       x-authz: [check job CAN_MANAGE]
+      x-audit-request-body: true
       description: add/remove ACL levels; IS_OWNER cannot be granted.
       parameters:
         - $ref: "#/components/parameters/JobId"
@@ -731,6 +773,7 @@ paths:
       operationId: createWorkspace
       tags: [workspaces]
       x-authz: [check account ACCOUNT_ADMIN]
+      x-audit-request-body: true
       description: The new workspace is attached to the account's metastore; its creator becomes WORKSPACE_ADMIN.
       requestBody:
         required: true
@@ -741,6 +784,14 @@ paths:
               required: [name]
               properties:
                 name: { type: string, description: Unique in the account; also the `@<workspace>` of development tokens. }
+                deployment_name: { type: string, description: "Optional DNS label (lowercase letters, digits, hyphens, 3-40, platform-unique; reserved labels platform, admin, www, api, auth, static, docs are INVALID_PARAMETER_VALUE, a taken one ALREADY_EXISTS). Default: the workspace name lowercased with _ as -, cut to 32, plus - and 6 random lowercase letters or digits." }
+                data_plane_id:
+                  type: string
+                  format: uuid
+                  description: >-
+                    Phase 5 (business-spec tenancy.data_planes) - the data plane the
+                    workspace runs on: required in hybrid accounts, absent elsewhere
+                    (the managed one). Fixed after creation.
       responses:
         "200":
           description: The new workspace.
@@ -783,6 +834,7 @@ paths:
       operationId: updateWorkspaceMembers
       tags: [workspaces]
       x-authz: [check workspace WORKSPACE_ADMIN]
+      x-audit-request-body: true
       description: >-
         add/remove roles MEMBER or WORKSPACE_ADMIN per principal (a user or a
         group display name), in the UpdatePermissions shape.
@@ -820,6 +872,7 @@ paths:
       operationId: createGroup
       tags: [identity]
       x-authz: [check account ACCOUNT_ADMIN]
+      x-audit-request-body: true
       requestBody:
         required: true
         content:
@@ -856,6 +909,7 @@ paths:
       operationId: patchGroup
       tags: [identity]
       x-authz: [check account ACCOUNT_ADMIN]
+      x-audit-request-body: true
       description: >-
         SCIM PatchOp: add/remove/replace of members (including the
         `members[value eq "<name>"]` path) and displayName. Membership changes
@@ -890,6 +944,7 @@ paths:
       operationId: createDataToken
       tags: [serving]
       x-authz: [check workspace MEMBER]
+      x-audit-request-body: true
       description: >-
         A short-lived token for the query gateway, bound to the caller and the
         calling workspace. The browser holds only this token, never a serving
@@ -913,6 +968,7 @@ paths:
     get:
       operationId: listMarts
       tags: [serving]
+      x-product: lakehouse
       x-authz: [filter table SELECT]
       description: Marts of the calling workspace whose source table the caller may SELECT.
       parameters:
@@ -933,7 +989,9 @@ paths:
     post:
       operationId: createMart
       tags: [serving]
+      x-product: lakehouse
       x-authz: [check table MANAGE]
+      x-audit-request-body: true
       description: >-
         Record a mart of a lake table and queue a serve_copy job pinned to the
         table's current snapshot (AC-SERVE-02). A table with no snapshot is
@@ -954,6 +1012,7 @@ paths:
     post:
       operationId: refreshMart
       tags: [serving]
+      x-product: lakehouse
       x-authz: [check table MANAGE]
       description: Queue a new serve_copy job pinned to the source table's current snapshot.
       parameters:
@@ -969,6 +1028,7 @@ paths:
     post:
       operationId: runServingQuery
       tags: [serving]
+      x-product: lakehouse
       x-served-by: query_gateway
       x-authz: [check workspace MEMBER, check table SELECT]
       security:
@@ -1029,6 +1089,7 @@ paths:
       operationId: setRowFilter
       tags: [policies]
       x-authz: [check table MANAGE]
+      x-audit-request-body: true
       description: >-
         Set or replace the row filter, a boolean expression in
         policies.expression_language over the table's own columns; anything
@@ -1067,6 +1128,7 @@ paths:
       operationId: setColumnMask
       tags: [policies]
       x-authz: [check table MANAGE]
+      x-audit-request-body: true
       description: >-
         Set or replace the mask of one column, an expression in
         policies.expression_language of the column's type (checked as far as
@@ -1147,6 +1209,7 @@ paths:
     get:
       operationId: listDatabaseInstances
       tags: [oltp]
+      x-product: lakehouse
       x-authz: [filter database_instance CAN_USE]
       description: Instances of the calling workspace the caller can use, by name.
       parameters:
@@ -1167,7 +1230,9 @@ paths:
     post:
       operationId: createDatabaseInstance
       tags: [oltp]
+      x-product: lakehouse
       x-authz: [check workspace MEMBER]
+      x-audit-request-body: true
       description: >-
         Record an instance in the calling workspace and queue its
         provisioning in the data plane; the caller becomes IS_OWNER.
@@ -1187,6 +1252,7 @@ paths:
     get:
       operationId: getDatabaseInstance
       tags: [oltp]
+      x-product: lakehouse
       x-authz: [check database_instance CAN_USE]
       parameters:
         - { name: name, in: path, required: true, schema: { type: string } }
@@ -1200,6 +1266,7 @@ paths:
     delete:
       operationId: deleteDatabaseInstance
       tags: [oltp]
+      x-product: lakehouse
       x-authz: [check database_instance IS_OWNER]
       description: >-
         Forget the instance and queue the drop of its database (slots
@@ -1218,6 +1285,7 @@ paths:
     get:
       operationId: getDatabaseInstancePermissions
       tags: [oltp]
+      x-product: lakehouse
       x-authz: [check database_instance CAN_MANAGE]
       description: The instance's ACL (business-spec workspace_objects database_instance), like getJobPermissions.
       parameters:
@@ -1232,7 +1300,9 @@ paths:
     patch:
       operationId: updateDatabaseInstancePermissions
       tags: [oltp]
+      x-product: lakehouse
       x-authz: [check database_instance CAN_MANAGE]
+      x-audit-request-body: true
       description: >-
         Add or remove CAN_USE / CAN_MANAGE for users and groups (a principal
         naming a group grants to its members); IS_OWNER cannot be granted
@@ -1257,6 +1327,7 @@ paths:
     get:
       operationId: listSyncedTables
       tags: [oltp]
+      x-product: lakehouse
       x-authz: [check database_instance CAN_USE]
       description: Synced tables of one instance, by target table.
       parameters:
@@ -1278,7 +1349,9 @@ paths:
     post:
       operationId: createSyncedTable
       tags: [oltp]
+      x-product: lakehouse
       x-authz: [check table MANAGE, check database_instance CAN_MANAGE]
+      x-audit-request-body: true
       description: >-
         Copy a lake table into a Postgres table of an instance, pinned to the
         table's current snapshot (modes snapshot, triggered). Refused for a
@@ -1300,6 +1373,7 @@ paths:
     get:
       operationId: getSyncedTable
       tags: [oltp]
+      x-product: lakehouse
       x-authz: [check database_instance CAN_USE]
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
@@ -1313,6 +1387,7 @@ paths:
     delete:
       operationId: deleteSyncedTable
       tags: [oltp]
+      x-product: lakehouse
       x-authz: [check database_instance CAN_MANAGE]
       description: >-
         Remove the synced table and, in the same transaction, queue a
@@ -1336,6 +1411,7 @@ paths:
     post:
       operationId: refreshSyncedTable
       tags: [oltp]
+      x-product: lakehouse
       x-authz: [check database_instance CAN_MANAGE]
       description: >-
         Triggered mode only (else INVALID_PARAMETER_VALUE). Queue a
@@ -1356,6 +1432,7 @@ paths:
     get:
       operationId: listChangeFeeds
       tags: [oltp]
+      x-product: lakehouse
       x-authz: [check database_instance CAN_USE]
       description: Change feeds of one instance, by source table.
       parameters:
@@ -1377,7 +1454,9 @@ paths:
     post:
       operationId: createChangeFeed
       tags: [oltp]
+      x-product: lakehouse
       x-authz: [check database_instance CAN_MANAGE, check table MODIFY]
+      x-audit-request-body: true
       description: >-
         Feed inserts, updates and deletes of a Postgres table with a primary
         key into an existing lake table with the same columns; runs act as
@@ -1398,6 +1477,7 @@ paths:
     get:
       operationId: getChangeFeed
       tags: [oltp]
+      x-product: lakehouse
       x-authz: [check database_instance CAN_USE]
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
@@ -1411,6 +1491,7 @@ paths:
     delete:
       operationId: deleteChangeFeed
       tags: [oltp]
+      x-product: lakehouse
       x-authz: [check database_instance CAN_MANAGE]
       description: >-
         Remove the feed and, in the same transaction, queue a change_feed job
@@ -1433,6 +1514,7 @@ paths:
     post:
       operationId: refreshChangeFeed
       tags: [oltp]
+      x-product: lakehouse
       x-authz: [check database_instance CAN_MANAGE]
       description: Queue a change_feed job that applies every change committed since the last applied LSN.
       parameters:
@@ -1470,7 +1552,7 @@ paths:
       x-authz: [check any MANAGE]
       description: >-
         Answers NOT_FOUND, as get* does, unless the caller can see the
-        securable (BROWSE, USE SCHEMA, SELECT, MANAGE or a grant on it).
+        securable (BROWSE, READ METADATA, USE SCHEMA, SELECT, MANAGE or a grant on it).
         Effective privileges on a securable for one principal (query
         parameter `principal`, default the caller), each with its sources
         (direct grant, a group, an ancestor's inherited grant, ownership, the
@@ -1496,11 +1578,11 @@ paths:
     get:
       operationId: getSchema
       tags: [catalog]
-      x-authz: [check schema USE SCHEMA]
+      x-authz: [check schema READ METADATA]
       description: >-
-        One schema by full name (catalog.schema), visible exactly when
-        listSchemas would list it (USE SCHEMA takes effect only with USE
-        CATALOG on the catalog).
+        One schema by full name (catalog.schema), visible with READ METADATA
+        on it - granted, inherited, implied by BROWSE on its catalog or by
+        USE SCHEMA; no usage on the catalog is needed.
       parameters:
         - { name: full_name, in: path, required: true, schema: { type: string }, description: catalog.schema }
       responses:
@@ -1566,15 +1648,2599 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/DataPlanes" }
         default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/audit-events:
+    get:
+      operationId: listAuditEvents
+      tags: [audit]
+      x-authz: [check account ACCOUNT_ADMIN]
+      description: >-
+        The account's audit events (business-spec audit), newest first
+        (event_time, then event_id, descending), optionally filtered. Live
+        view of the same events system.access.audit receives; events older
+        than the retention period that already reached the system table are
+        gone from here.
+      parameters:
+        - $ref: "#/components/parameters/AuditPrincipal"
+        - $ref: "#/components/parameters/AuditAction"
+        - $ref: "#/components/parameters/AuditOutcome"
+        - $ref: "#/components/parameters/AuditStartTime"
+        - $ref: "#/components/parameters/AuditEndTime"
+        - name: workspace_id
+          in: query
+          schema: { type: string, format: uuid }
+          description: Only events whose calling workspace is this one.
+        - $ref: "#/components/parameters/MaxResults"
+        - $ref: "#/components/parameters/PageToken"
+      responses:
+        "200":
+          description: One page of audit events, newest first.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuditEventList" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/workspaces/{id}/audit-events:
+    get:
+      operationId: listWorkspaceAuditEvents
+      tags: [audit]
+      x-authz: [check workspace WORKSPACE_ADMIN]
+      description: >-
+        Audit events whose calling workspace is this workspace, for its
+        WORKSPACE_ADMINs; same filters, order and paging as
+        listAuditEvents.
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+        - $ref: "#/components/parameters/AuditPrincipal"
+        - $ref: "#/components/parameters/AuditAction"
+        - $ref: "#/components/parameters/AuditOutcome"
+        - $ref: "#/components/parameters/AuditStartTime"
+        - $ref: "#/components/parameters/AuditEndTime"
+        - $ref: "#/components/parameters/MaxResults"
+        - $ref: "#/components/parameters/PageToken"
+      responses:
+        "200":
+          description: One page of the workspace's audit events, newest first.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuditEventList" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/system-tables:
+    get:
+      operationId: listSystemTables
+      tags: [system]
+      x-authz: [check account ACCOUNT_ADMIN]
+      description: >-
+        The system tables (business-spec system_catalog) with their columns
+        and export state, for the account console. Reading the rows is a
+        normal table read and needs SELECT; this operation returns no rows.
+      responses:
+        "200":
+          description: Every system table, by full name.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SystemTables" }
+        default: { $ref: "#/components/responses/Error" }
+  # Phase 6 - compute (business-spec compute, ADR-027). Engines plug into
+  # the catalog; DuckDB native, Spark and Trino add-ons per account.
+  /1.0/lake/engines:
+    get:
+      operationId: listEngines
+      tags: [compute]
+      x-authz: [check workspace MEMBER]
+      description: The engines the calling workspace's account may use (business-spec compute.engines) - DuckDB always, add-ons only when enabled - with the kinds and run modes each supports.
+      responses:
+        "200":
+          description: Engines by name.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [engines]
+                properties:
+                  engines: { type: array, items: { $ref: "#/components/schemas/EngineInfo" } }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/computes:
+    get:
+      operationId: listComputes
+      tags: [compute]
+      x-authz: [check workspace MEMBER]
+      description: Computes of the calling workspace the caller has at least CAN_USE on (workspace admins see all).
+      parameters:
+        - { name: engine, in: query, schema: { type: string, enum: [duckdb, spark, trino] } }
+        - { name: kind, in: query, schema: { type: string, enum: [job_pool, sql_warehouse] } }
+      responses:
+        "200":
+          description: Computes by name.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [computes]
+                properties:
+                  computes: { type: array, items: { $ref: "#/components/schemas/Compute" } }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createCompute
+      tags: [compute]
+      x-authz: [check workspace MEMBER]
+      x-audit-request-body: true
+      description: >-
+        Creates a compute in the calling workspace. Needs WORKSPACE_ADMIN or
+        the workspace's members-may-create setting, an engine enabled for the
+        account (else PERMISSION_DENIED) and a kind the engine supports, and
+        stays within compute policies (INVALID_PARAMETER_VALUE) and quotas
+        (RESOURCE_EXHAUSTED). An attached compute also creates its compute
+        principal; its connection settings come from getComputeConnection.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateCompute" }
+      responses:
+        "201":
+          description: Created, stopped.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Compute" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/computes/{id}:
+    get:
+      operationId: getCompute
+      tags: [compute]
+      x-authz: [check compute CAN_USE]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: The compute.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Compute" }
+        default: { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: updateCompute
+      tags: [compute]
+      x-authz: [check compute CAN_MANAGE]
+      x-audit-request-body: true
+      description: Renames or resizes a compute or changes max_workers and auto_stop_minutes; engine, kind and run mode are fixed. A running managed compute applies a new size on its next worker.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string }
+                size: { $ref: "#/components/schemas/ComputeSize" }
+                max_workers: { type: integer, minimum: 1 }
+                auto_stop_minutes: { type: integer, minimum: 0 }
+      responses:
+        "200":
+          description: The compute after the change.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Compute" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteCompute
+      tags: [compute]
+      x-authz: [check compute IS_OWNER]
+      description: Stops and deletes a compute that runs no job; an attached compute's principal is deactivated. A compute still named by a workflow task is FAILED_PRECONDITION.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "204": { description: Deleted. }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/computes/{id}/permissions:
+    get:
+      operationId: getComputePermissions
+      tags: [compute]
+      x-authz: [check compute CAN_MANAGE]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: The ACL (levels CAN_USE, CAN_MONITOR, CAN_MANAGE; the owner as IS_OWNER).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PermissionsList" }
+        default: { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: updateComputePermissions
+      tags: [compute]
+      x-authz: [check compute CAN_MANAGE]
+      x-audit-request-body: true
+      description: add/remove ACL levels; IS_OWNER cannot be granted (ownership moves by transfer).
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdatePermissions" }
+      responses:
+        "200":
+          description: The ACL after the change.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PermissionsList" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/computes/{id}/start:
+    post:
+      operationId: startCompute
+      tags: [compute]
+      x-authz: [check compute CAN_MANAGE]
+      description: Starts a stopped managed compute (no-op when running). Attached computes have no start; their state follows their heartbeats.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: The compute, starting or running.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Compute" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/computes/{id}/stop:
+    post:
+      operationId: stopCompute
+      tags: [compute]
+      x-authz: [check compute CAN_MANAGE]
+      description: Stops a managed compute after its running jobs finish; queued jobs wait for the next start.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: The compute, stopping or stopped.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Compute" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/computes/{id}/connection:
+    get:
+      operationId: getComputeConnection
+      tags: [compute]
+      x-authz: [check compute CAN_MANAGE]
+      description: >-
+        For an attached compute - how to plug its engine into the catalog:
+        the UC and Iceberg REST base URLs, the warehouse (catalog) names it
+        can reach, the compute principal, and engine-specific settings
+        (Spark catalog properties, Trino catalog properties file). The
+        secret is not included; it is issued once by rotateComputeSecret.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Connection settings.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ComputeConnection" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/computes/{id}/secret:
+    post:
+      operationId: rotateComputeSecret
+      tags: [compute]
+      x-authz: [check compute IS_OWNER]
+      description: Issues a new secret for an attached compute's principal, shown once; the previous one stops working.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: The new secret, shown once.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [client_id, client_secret]
+                properties:
+                  client_id: { type: string }
+                  client_secret: { type: string }
+        default: { $ref: "#/components/responses/Error" }
+  # Compute health (business-spec insights.compute_health), served with compute.
+  /1.0/lake/computes/{id}/health:
+    get:
+      operationId: getComputeHealth
+      tags: [insights]
+      x-authz: [check compute CAN_MONITOR]
+      description: Compute health (business-spec insights.compute_health) - state timeline, running and queued jobs, worker CPU, memory and spill, failures and restarts, agents' last heartbeat.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: window_minutes, in: query, schema: { type: integer, minimum: 5, maximum: 10080, default: 60 } }
+      responses:
+        "200":
+          description: Health.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ComputeHealth" }
+        default: { $ref: "#/components/responses/Error" }
+  # Phase 5 - SaaS tenancy (business-spec tenancy, ADR-024). The operator
+  # console's API; callers are platform admins, who hold nothing inside any
+  # account, so no response carries an account's catalogs, identities, jobs
+  # or audit events.
+  /1.0/platform/me:
+    get:
+      operationId: getPlatformPrincipal
+      tags: [platform]
+      x-authz: [authenticated]
+      description: >-
+        Who the platform token names and whether that name is a platform
+        admin, so the platform console can show a calm "not a platform admin"
+        page instead of a 403 on every call.
+      responses:
+        "200":
+          description: The caller.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [name, platform_admin]
+                properties:
+                  name: { type: string }
+                  platform_admin: { type: boolean }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/platform/accounts:
+    get:
+      operationId: listAccounts
+      tags: [platform]
+      x-authz: [check platform PLATFORM_ADMIN]
+      description: Every account on the platform by name, with status, mode, region and workspace count.
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string, enum: [active, suspended] }
+        - $ref: "#/components/parameters/MaxResults"
+        - $ref: "#/components/parameters/PageToken"
+      responses:
+        "200":
+          description: One page of accounts.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [accounts]
+                properties:
+                  accounts: { type: array, items: { $ref: "#/components/schemas/Account" } }
+                  next_page_token: { type: string }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createAccount
+      tags: [platform]
+      x-authz: [check platform PLATFORM_ADMIN]
+      x-audit-request-body: true
+      description: >-
+        Provisions a tenant - the account, its metastore, default workspace,
+        system catalog, storage root and the first account admin's relation -
+        and returns 201. A name already used, even by a closed account, is
+        ALREADY_EXISTS.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateAccount" }
+      responses:
+        "201":
+          description: The new account.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CreatedAccount" }
+        default: { $ref: "#/components/responses/Error" }
+  /2.1/unity-catalog/metastores:
+    get:
+      operationId: listMetastores
+      tags: [catalog]
+      x-authz: [check account ACCOUNT_ADMIN]
+      description: The account's metastores (one per region, business-spec tenancy) with the workspaces assigned to each, for the account console.
+      responses:
+        "200":
+          description: Metastores by name.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [metastores]
+                properties:
+                  metastores: { type: array, items: { $ref: "#/components/schemas/MetastoreInfo" } }
+        default: { $ref: "#/components/responses/Error" }
+  /2.1/unity-catalog/metastores/{id}:
+    get:
+      operationId: getMetastore
+      tags: [catalog]
+      x-authz: [check account ACCOUNT_ADMIN]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: The metastore.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MetastoreInfo" }
+        default: { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: updateMetastore
+      tags: [catalog]
+      x-authz: [check account ACCOUNT_ADMIN]
+      x-audit-request-body: true
+      description: >-
+        Changes the metastore admin (a user or group, business-spec
+        actors.metastore_admin - from phase 5 set here, LAKE_METASTORE_ADMINS
+        only seeds the bootstrap account) or whether external engines may
+        get credentials at all (external_access_enabled; EXTERNAL USE SCHEMA
+        still applies per schema).
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                owner: { type: string, description: "The new metastore admin, a user or group." }
+                external_access_enabled: { type: boolean }
+      responses:
+        "200":
+          description: The metastore after the change.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MetastoreInfo" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/account:
+    get:
+      operationId: getAccountSummary
+      tags: [workspaces]
+      x-authz: [check account ACCOUNT_ADMIN]
+      description: The calling account for its own admins - name, mode, status, quotas and usage (business-spec tenancy.quotas).
+      responses:
+        "200":
+          description: The account.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Account" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/account/data-planes/registrations:
+    get:
+      operationId: listDataPlaneRegistrations
+      tags: [workspaces]
+      x-authz: [check account ACCOUNT_ADMIN]
+      description: The account's data planes and their registered agents (business-spec tenancy.data_planes), with revocation state.
+      responses:
+        "200":
+          description: Data planes by name.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data_planes]
+                properties:
+                  data_planes: { type: array, items: { $ref: "#/components/schemas/DataPlane" } }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: registerDataPlane
+      tags: [workspaces]
+      x-authz: [check account ACCOUNT_ADMIN]
+      x-audit-request-body: true
+      description: >-
+        Registers a customer data plane (hybrid accounts only; others get
+        INVALID_PARAMETER_VALUE) with its first agent identity. Names are
+        unique in the account.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, agent_identity]
+              properties:
+                name: { type: string }
+                agent_identity: { type: string, description: CN of the agent's client certificate; unique on the platform. }
+                gateway_url: { type: [string, "null"], description: "Phase 10 - base URL of this data plane's query gateway (DataPlane.gateway_url)." }
+                ai_gateway_url: { type: [string, "null"], description: "Phase 10 - base URL of this data plane's AI gateway (DataPlane.ai_gateway_url)." }
+      responses:
+        "201":
+          description: The data plane.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DataPlane" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/account/data-planes/registrations/{id}/agents:
+    post:
+      operationId: updateDataPlaneAgents
+      tags: [workspaces]
+      x-authz: [check account ACCOUNT_ADMIN]
+      x-audit-request-body: true
+      description: Adds agent identities to a data plane or revokes them; a revoked identity is never accepted again.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                add: { type: array, items: { type: string } }
+                revoke: { type: array, items: { type: string } }
+      responses:
+        "200":
+          description: The data plane after the change.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DataPlane" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/platform/deployments/{id}/record:
+    get:
+      operationId: getDeploymentRecord
+      tags: [platform]
+      x-authz: [authenticated]
+      description: >-
+        Pulled by a byoc deployment with its deployment token (issued once,
+        in createAccount's response, for byoc accounts): the account's
+        record, status and quotas. The platform never calls a deployment.
+        Any other caller, or a token of another deployment, is
+        UNAUTHENTICATED.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid }, description: The account id. }
+      responses:
+        "200":
+          description: The account record.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Account" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/platform/deployments/{id}/reports:
+    post:
+      operationId: reportDeploymentHealth
+      tags: [platform]
+      x-authz: [authenticated]
+      description: >-
+        Pushed by a byoc deployment with its deployment token - version,
+        health and usage only (offerings.byoc.may_leave), never names of
+        catalogs, tables or principals.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid }, description: The account id. }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DeploymentReport" }
+      responses:
+        "204": { description: Recorded. }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/platform/accounts/{id}:
+    get:
+      operationId: getAccount
+      tags: [platform]
+      x-authz: [check platform PLATFORM_ADMIN]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: The account.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Account" }
+        default: { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: updateAccount
+      tags: [platform]
+      x-authz: [check platform PLATFORM_ADMIN]
+      x-audit-request-body: true
+      description: Suspends or reactivates an account, changes its display name, its quotas or its products (at least one; disabling one hides its objects, it does not delete them).
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                display_name: { type: string }
+                status: { type: string, enum: [active, suspended] }
+                quotas: { $ref: "#/components/schemas/AccountQuotas" }
+                products: { type: array, minItems: 1, items: { type: string, enum: [lakehouse, ai] } }
+                engines: { type: array, items: { type: string, enum: [spark, trino] }, description: Replaces the enabled add-on engines; removing one stops its computes. }
+      responses:
+        "200":
+          description: The account after the change.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Account" }
+        default: { $ref: "#/components/responses/Error" }
+  # Phase 7 - workflows (business-spec workflows). Tasks run as jobs on a
+  # compute; one schedule store in the scheduler (P-SOT-01).
+  /1.0/lake/workflows:
+    get:
+      operationId: listWorkflows
+      tags: [workflows]
+      x-product: lakehouse
+      x-authz: [check workspace MEMBER]
+      description: Workflows of the calling workspace the caller has at least CAN_VIEW on, with their trigger and last run.
+      parameters:
+        - { name: page_token, in: query, schema: { type: string } }
+        - { name: max_results, in: query, schema: { type: integer, minimum: 1, maximum: 200 } }
+      responses:
+        "200":
+          description: Workflows by name.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [workflows]
+                properties:
+                  workflows: { type: array, items: { $ref: "#/components/schemas/WorkflowSummary" } }
+                  next_page_token: { type: [string, "null"] }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createWorkflow
+      tags: [workflows]
+      x-product: lakehouse
+      x-authz: [check workspace MEMBER]
+      description: >-
+        Creates a workflow; the caller becomes IS_OWNER and its default
+        run-as. Tasks must form a DAG (a cycle or an unknown depends_on is
+        INVALID_PARAMETER_VALUE) and name computes the run-as has CAN_USE on.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/WorkflowSettings" }
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Workflow" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/workflows/{id}:
+    get:
+      operationId: getWorkflow
+      tags: [workflows]
+      x-product: lakehouse
+      x-authz: [check workflow CAN_VIEW]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: The workflow.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Workflow" }
+        default: { $ref: "#/components/responses/Error" }
+    put:
+      operationId: updateWorkflow
+      tags: [workflows]
+      x-product: lakehouse
+      x-authz: [check workflow CAN_MANAGE]
+      description: Replaces tasks, trigger, parameters and limits; changing run_as needs IS_OWNER. Runs already started keep their settings.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/WorkflowSettings" }
+      responses:
+        "200":
+          description: The workflow after the change.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Workflow" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteWorkflow
+      tags: [workflows]
+      x-product: lakehouse
+      x-authz: [check workflow IS_OWNER]
+      description: Deletes the workflow and cancels its active runs; run history stays in system.lakeflow.job_runs.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "204": { description: Deleted. }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/workflows/{id}/permissions:
+    get:
+      operationId: getWorkflowPermissions
+      tags: [workflows]
+      x-product: lakehouse
+      x-authz: [check workflow CAN_MANAGE]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: The ACL (levels CAN_VIEW, CAN_MANAGE_RUN, CAN_MANAGE; the owner as IS_OWNER).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PermissionsList" }
+        default: { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: updateWorkflowPermissions
+      tags: [workflows]
+      x-product: lakehouse
+      x-authz: [check workflow CAN_MANAGE]
+      x-audit-request-body: true
+      description: add/remove ACL levels; IS_OWNER cannot be granted (ownership moves by transfer).
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdatePermissions" }
+      responses:
+        "200":
+          description: The ACL after the change.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PermissionsList" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/workflows/{id}/pause:
+    post:
+      operationId: setWorkflowPaused
+      tags: [workflows]
+      x-product: lakehouse
+      x-authz: [check workflow CAN_MANAGE]
+      description: Pauses or resumes the workflow's trigger; a resumed cron runs once for the slots missed while paused, never once per slot.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [paused]
+              properties:
+                paused: { type: boolean }
+      responses:
+        "200":
+          description: The workflow.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Workflow" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/workflows/{id}/runs:
+    get:
+      operationId: listWorkflowRuns
+      tags: [workflows]
+      x-product: lakehouse
+      x-authz: [check workflow CAN_VIEW]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: state, in: query, schema: { type: string, enum: [queued, running, succeeded, failed, cancelled, skipped] } }
+        - { name: page_token, in: query, schema: { type: string } }
+        - { name: max_results, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 25 } }
+      responses:
+        "200":
+          description: Runs, newest first.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [runs]
+                properties:
+                  runs: { type: array, items: { $ref: "#/components/schemas/WorkflowRun" } }
+                  next_page_token: { type: [string, "null"] }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: runWorkflow
+      tags: [workflows]
+      x-product: lakehouse
+      x-authz: [check workflow CAN_MANAGE_RUN]
+      description: Starts a manual run with optional parameter overrides; past max_concurrent_runs it is recorded as skipped.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                parameters: { type: object, additionalProperties: { type: string } }
+      responses:
+        "201":
+          description: The run.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkflowRun" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/workflows/{id}/runs/{run_id}:
+    get:
+      operationId: getWorkflowRun
+      tags: [workflows]
+      x-product: lakehouse
+      x-authz: [check workflow CAN_VIEW]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: run_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: The run with its task runs.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkflowRun" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/workflows/{id}/runs/{run_id}/cancel:
+    post:
+      operationId: cancelWorkflowRun
+      tags: [workflows]
+      x-product: lakehouse
+      x-authz: [check workflow CAN_MANAGE_RUN]
+      description: Cancels the run's queued and running tasks; downstream tasks are not started.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: run_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: The run.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkflowRun" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/workflows/{id}/runs/{run_id}/repair:
+    post:
+      operationId: repairWorkflowRun
+      tags: [workflows]
+      x-product: lakehouse
+      x-authz: [check workflow CAN_MANAGE_RUN]
+      description: Re-runs the run's failed and cancelled tasks (or the listed ones) and everything downstream of them, with the same parameters, as a new attempt of the same run.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: run_id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                tasks: { type: array, items: { type: string }, description: Task keys to re-run; default every failed or cancelled task. }
+      responses:
+        "200":
+          description: The run, with a new attempt.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkflowRun" }
+        default: { $ref: "#/components/responses/Error" }
+  # Phase 8 - SQL warehouses, query insights, compute health, OLTP for daily
+  # use (business-spec warehouse_queries, insights, oltp). Statement text,
+  # results and profiles are M2: served by the query gateway in the
+  # workspace's data plane, called by the browser with a data token.
+  /1.0/lake/statements:
+    post:
+      operationId: executeStatement
+      tags: [warehouse]
+      x-product: lakehouse
+      x-served-by: query_gateway
+      x-authz: [check compute CAN_USE, check table SELECT]
+      security:
+        - dataToken: []
+      description: >-
+        Runs one read-only statement on a SQL warehouse as the token's
+        principal (business-spec warehouse_queries): every table read needs
+        USE CATALOG, USE SCHEMA and SELECT; a table with a non-inert row
+        filter or column mask is refused (PERMISSION_DENIED) - query its
+        mart through the serving gateway instead. Waits up to
+        wait_seconds, then returns the statement running; poll getStatement.
+        Statements that write are INVALID_PARAMETER_VALUE (run them as a job).
+        A grant or policy refusal found while the statement runs ends it
+        FAILED with error_code PERMISSION_DENIED and the business-spec copy
+        message; engine text, internal URLs and hostnames never reach the
+        caller.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [warehouse_id, statement]
+              additionalProperties: false
+              properties:
+                warehouse_id: { type: string, format: uuid }
+                statement: { type: string }
+                catalog: { type: string }
+                schema: { type: string }
+                parameters: { type: array, items: { type: object, required: [name, value], properties: { name: { type: string }, value: { type: [string, "null"] }, type: { type: string } } } }
+                row_limit: { type: integer, minimum: 1, maximum: 100000, default: 10000 }
+                wait_seconds: { type: integer, minimum: 0, maximum: 50, default: 10 }
+      responses:
+        "200":
+          description: The statement, finished or running.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Statement" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/statements/{statement_id}:
+    get:
+      operationId: getStatement
+      tags: [warehouse]
+      x-product: lakehouse
+      x-served-by: query_gateway
+      x-authz: [check compute CAN_USE]
+      security:
+        - dataToken: []
+      description: The statement's state and, once succeeded, its result; only its author (or CAN_MONITOR on the warehouse) may read it.
+      parameters:
+        - { name: statement_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: The statement.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Statement" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/statements/{statement_id}/cancel:
+    post:
+      operationId: cancelStatement
+      tags: [warehouse]
+      x-product: lakehouse
+      x-served-by: query_gateway
+      x-authz: [check compute CAN_USE]
+      security:
+        - dataToken: []
+      parameters:
+        - { name: statement_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: The statement, cancelled or already finished.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Statement" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/statements/{statement_id}/profile:
+    get:
+      operationId: getStatementProfile
+      tags: [insights]
+      x-product: lakehouse
+      x-served-by: query_gateway
+      x-authz: [check compute CAN_MONITOR]
+      security:
+        - dataToken: []
+      description: The statement's text and profile (operators, rows, time, memory, spill) - M2, from the data plane; its author may read their own without CAN_MONITOR.
+      parameters:
+        - { name: statement_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: The profile.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/StatementProfile" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/query-history:
+    get:
+      operationId: listQueryHistory
+      tags: [insights]
+      x-product: lakehouse
+      x-authz: [check workspace MEMBER, filter compute CAN_MONITOR]
+      description: >-
+        The M1 part of query history (business-spec insights.query_history):
+        who, compute, statement kind, tables read, start, duration, rows,
+        bytes, status, error class - never the text. A member sees their own
+        queries; CAN_MONITOR on a compute adds everyone's on it.
+      parameters:
+        - { name: compute_id, in: query, schema: { type: string, format: uuid } }
+        - { name: principal, in: query, schema: { type: string } }
+        - { name: status, in: query, schema: { type: string, enum: [running, succeeded, failed, cancelled] } }
+        - { name: start_time, in: query, schema: { type: integer }, description: "epoch ms, inclusive" }
+        - { name: end_time, in: query, schema: { type: integer }, description: "epoch ms, exclusive" }
+        - { name: min_duration_ms, in: query, schema: { type: integer } }
+        - { name: page_token, in: query, schema: { type: string } }
+      responses:
+        "200":
+          description: Entries, newest first.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [entries]
+                properties:
+                  entries: { type: array, items: { $ref: "#/components/schemas/QueryHistoryEntry" } }
+                  next_page_token: { type: [string, "null"] }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/database-instances/{name}/state:
+    post:
+      operationId: setDatabaseInstanceState
+      tags: [oltp]
+      x-product: lakehouse
+      x-authz: [check database_instance CAN_MANAGE]
+      description: Stops or starts a database instance; a stopped instance keeps its data and refuses connections, synced tables wait.
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [state]
+              properties:
+                state: { type: string, enum: [running, stopped] }
+                capacity: { type: string, enum: [CU_1, CU_2, CU_4, CU_8], description: Optional resize on start. }
+                backup_retention_days: { type: integer, minimum: 1, maximum: 35 }
+      responses:
+        "200":
+          description: The instance.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DatabaseInstance" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/database-instances/{name}/credentials:
+    post:
+      operationId: generateDatabaseCredential
+      tags: [oltp]
+      x-product: lakehouse
+      x-served-by: query_gateway
+      x-authz: [check database_instance CAN_USE]
+      security:
+        - dataToken: []
+      description: >-
+        A short-lived Postgres login (at most 1 hour) for the token's
+        principal, whose Postgres role carries only what its grants allow;
+        issued by the data plane, never by the control plane, never
+        long-lived (business-spec oltp).
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: The credential.
+          content:
+            application/json:
+              schema: { type: object, required: [host, port, database, username, password, expires_at], properties: { host: { type: string }, port: { type: integer }, database: { type: string }, username: { type: string }, password: { type: string }, expires_at: { type: integer, description: "Epoch milliseconds, like every other timestamp in this API." } } }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/database-instances/{name}/backups:
+    get:
+      operationId: listDatabaseBackups
+      tags: [oltp]
+      x-product: lakehouse
+      x-authz: [check database_instance CAN_USE]
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Backups, newest first.
+          content:
+            application/json:
+              schema: { type: object, required: [backups], properties: { backups: { type: array, items: { $ref: "#/components/schemas/DatabaseBackup" } } } }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createDatabaseBackup
+      tags: [oltp]
+      x-product: lakehouse
+      x-authz: [check database_instance CAN_MANAGE]
+      description: Takes a backup now; scheduled backups run daily and are kept for retention_days (instance setting).
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: The backup, running.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DatabaseBackup" }
+        default: { $ref: "#/components/responses/Error" }
+  # Phase 10 - the AI platform (business-spec ai, ADR-026). x-product: ai.
+  /1.0/lake/serving-endpoints:
+    get:
+      operationId: listServingEndpoints
+      tags: [ai]
+      x-product: ai
+      x-authz: [check workspace MEMBER]
+      responses:
+        "200":
+          description: Endpoints the caller has at least CAN_VIEW on.
+          content:
+            application/json:
+              schema: { type: object, properties: { endpoints: { type: array, items: { $ref: "#/components/schemas/ServingEndpoint" } } } }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createServingEndpoint
+      tags: [ai]
+      x-product: ai
+      x-authz: [check workspace MEMBER]
+      x-audit-request-body: true
+      description: Needs WORKSPACE_ACCESS; EXECUTE on each served model and USE CONNECTION on each connection, checked as the caller, who is recorded as the endpoint's creator (business-spec ai.serving_endpoints).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateServingEndpoint" }
+      responses:
+        "201":
+          description: Created; starts provisioning.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ServingEndpoint" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/serving-endpoints/{name}:
+    get:
+      operationId: getServingEndpoint
+      tags: [ai]
+      x-product: ai
+      x-authz: [check serving_endpoint CAN_VIEW]
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: The endpoint.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ServingEndpoint" }
+        default: { $ref: "#/components/responses/Error" }
+    put:
+      operationId: updateServingEndpointConfig
+      tags: [ai]
+      x-product: ai
+      x-authz: [check serving_endpoint CAN_MANAGE]
+      x-audit-request-body: true
+      description: Replaces served entities, traffic split and gateway settings; the recorded creator's EXECUTE is re-checked.
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ServingEndpointConfig" }
+      responses:
+        "200":
+          description: The endpoint, updating.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ServingEndpoint" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteServingEndpoint
+      tags: [ai]
+      x-product: ai
+      x-authz: [check serving_endpoint CAN_MANAGE]
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+      responses:
+        "204": { description: Deleted. }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/serving-endpoints/{name}/usage:
+    get:
+      operationId: getServingEndpointUsage
+      tags: [ai]
+      x-product: ai
+      x-authz: [check serving_endpoint CAN_VIEW]
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+        - { name: start_time, in: query, schema: { type: integer }, description: Epoch milliseconds; default 24 hours ago. }
+        - { name: end_time, in: query, schema: { type: integer }, description: Epoch milliseconds; default now. }
+      responses:
+        "200":
+          description: Usage buckets (M1 - counts only).
+          content:
+            application/json:
+              schema: { type: object, properties: { buckets: { type: array, items: { type: object, properties: { start: { type: integer }, requests: { type: integer }, input_tokens: { type: integer }, output_tokens: { type: integer }, errors: { type: integer }, p50_ms: { type: number }, p95_ms: { type: number } } } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/ai/serving-endpoints/{name}/invocations:
+    post:
+      operationId: queryServingEndpoint
+      tags: [ai]
+      x-product: ai
+      x-served-by: ai_gateway
+      x-authz: [check serving_endpoint CAN_QUERY]
+      description: Served by the AI gateway in the workspace's data plane (ADR-026); rate limits and guardrails apply; the payload never reaches the control plane.
+      security:
+        - dataToken: []
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, description: "OpenAI-style chat (messages), completions (prompt) or embeddings (input) request; or dataframe_records for a custom model." }
+      responses:
+        "200":
+          description: The model's answer.
+          content:
+            application/json:
+              schema: { type: object }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/ai/v1/chat/completions:
+    post:
+      operationId: createChatCompletion
+      tags: [ai]
+      x-product: ai
+      x-served-by: ai_gateway
+      x-authz: [check serving_endpoint CAN_QUERY]
+      description: OpenAI-compatible surface of the gateway, so OpenAI SDKs work by changing the base URL; model = serving endpoint name.
+      security:
+        - dataToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [model, messages], properties: { model: { type: string, description: Serving endpoint name. }, messages: { type: array, items: { type: object } }, stream: { type: boolean }, max_tokens: { type: integer }, temperature: { type: number } } }
+      responses:
+        "200":
+          description: OpenAI-compatible chat completion (or an SSE stream).
+          content:
+            application/json:
+              schema: { type: object }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/ai/v1/embeddings:
+    post:
+      operationId: createEmbeddings
+      tags: [ai]
+      x-product: ai
+      x-served-by: ai_gateway
+      x-authz: [check serving_endpoint CAN_QUERY]
+      security:
+        - dataToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [model, input], properties: { model: { type: string }, input: { oneOf: [{ type: string }, { type: array, items: { type: string } }] } } }
+      responses:
+        "200":
+          description: OpenAI-compatible embeddings.
+          content:
+            application/json:
+              schema: { type: object }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/vector-search/endpoints:
+    get:
+      operationId: listVectorSearchEndpoints
+      tags: [ai]
+      x-product: ai
+      x-authz: [check workspace MEMBER]
+      responses:
+        "200":
+          description: Endpoints.
+          content:
+            application/json:
+              schema: { type: object, properties: { endpoints: { type: array, items: { $ref: "#/components/schemas/VectorSearchEndpoint" } } } }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createVectorSearchEndpoint
+      tags: [ai]
+      x-product: ai
+      x-authz: [check workspace MEMBER]
+      x-audit-request-body: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [name], properties: { name: { type: string } } }
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VectorSearchEndpoint" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/vector-search/endpoints/{name}:
+    delete:
+      operationId: deleteVectorSearchEndpoint
+      tags: [ai]
+      x-product: ai
+      x-authz: [check vector_search_endpoint CAN_MANAGE]
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+      responses:
+        "204": { description: Deleted with its indexes. }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/vector-search/indexes:
+    get:
+      operationId: listVectorIndexes
+      tags: [ai]
+      x-product: ai
+      x-authz: [filter table SELECT]
+      parameters:
+        - { name: endpoint_name, in: query, schema: { type: string } }
+      responses:
+        "200":
+          description: Indexes the caller can SELECT, optionally on one endpoint.
+          content:
+            application/json:
+              schema: { type: object, properties: { indexes: { type: array, items: { $ref: "#/components/schemas/VectorIndex" } } } }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createVectorIndex
+      tags: [ai]
+      x-product: ai
+      x-authz: [check vector_search_endpoint CAN_USE]
+      x-audit-request-body: true
+      description: Also needs CREATE TABLE on the target schema and SELECT on the source table (checked as the caller); refused on a source with a row filter or column mask.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateVectorIndex" }
+      responses:
+        "201":
+          description: Created; first sync queued.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VectorIndex" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/vector-search/indexes/{name}:
+    get:
+      operationId: getVectorIndex
+      tags: [ai]
+      x-product: ai
+      x-authz: [check table SELECT]
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: The index (name = catalog.schema.index).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VectorIndex" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteVectorIndex
+      tags: [ai]
+      x-product: ai
+      x-authz: [check table MANAGE]
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+      responses:
+        "204": { description: Deleted. }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/vector-search/indexes/{name}/sync:
+    post:
+      operationId: syncVectorIndex
+      tags: [ai]
+      x-product: ai
+      x-authz: [check table MANAGE]
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+      responses:
+        "202":
+          description: Sync queued as a job.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VectorIndex" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/ai/vector-search/indexes/{name}/query:
+    post:
+      operationId: queryVectorIndex
+      tags: [ai]
+      x-product: ai
+      x-served-by: ai_gateway
+      x-authz: [check table SELECT]
+      security:
+        - dataToken: []
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [num_results], properties: { query_text: { type: string }, query_vector: { type: array, items: { type: number } }, columns: { type: array, items: { type: string } }, num_results: { type: integer, minimum: 1, maximum: 100 }, filters: { type: object } } }
+      responses:
+        "200":
+          description: Nearest rows with scores.
+          content:
+            application/json:
+              schema: { type: object, properties: { columns: { type: array, items: { type: string } }, rows: { type: array, items: { type: array, items: {} } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/feature-tables:
+    get:
+      operationId: listFeatureTables
+      tags: [ai]
+      x-product: ai
+      x-authz: [filter table SELECT]
+      responses:
+        "200":
+          description: Catalog tables marked as feature tables (primary key, optional timestamp key).
+          content:
+            application/json:
+              schema: { type: object, properties: { tables: { type: array, items: { $ref: "#/components/schemas/FeatureTable" } } } }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createFeatureTable
+      tags: [ai]
+      x-product: ai
+      x-authz: [check schema CREATE TABLE]
+      x-audit-request-body: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [full_name, primary_keys, columns], properties: { full_name: { type: string }, primary_keys: { type: array, items: { type: string } }, timestamp_key: { type: string }, columns: { type: array, items: { type: object, properties: { name: { type: string }, type: { type: string } } } }, comment: { type: string } } }
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FeatureTable" }
+        default: { $ref: "#/components/responses/Error" }
+  # Phase 9 - UC completeness (business-spec securables, privileges).
+  /2.1/unity-catalog/volumes:
+    get:
+      operationId: listVolumes
+      tags: [catalog]
+      x-authz: [filter volume READ METADATA]
+      parameters:
+        - { name: max_results, in: query, schema: { type: integer, minimum: 0 } }
+        - { name: page_token, in: query, schema: { type: string } }
+        - { name: catalog_name, in: query, required: true, schema: { type: string } }
+        - { name: schema_name, in: query, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Volumes the caller may see.
+          content:
+            application/json:
+              schema: { type: object, properties: { volumes: { type: array, items: { $ref: "#/components/schemas/Volume" } }, next_page_token: { type: [string, "null"] } } }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createVolume
+      tags: [catalog]
+      x-authz: [check schema CREATE VOLUME]
+      x-audit-request-body: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateVolume" }
+      responses:
+        "200":
+          description: The new volume.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Volume" }
+        default: { $ref: "#/components/responses/Error" }
+  /2.1/unity-catalog/volumes/{name}:
+    get:
+      operationId: getVolume
+      tags: [catalog]
+      x-authz: [check volume READ METADATA]
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: The volume.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Volume" }
+        default: { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: updateVolume
+      tags: [catalog]
+      x-authz: [check volume MANAGE]
+      x-audit-request-body: true
+      description: Renames, comments, changes owner (owner or MANAGE plus the new owner's eligibility) or settings.
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdateVolume" }
+      responses:
+        "200":
+          description: The volume after the change.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Volume" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteVolume
+      tags: [catalog]
+      x-authz: [check volume MANAGE]
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+        - { name: force, in: query, schema: { type: boolean, default: false } }
+      responses:
+        "200": { description: Deleted. }
+        default: { $ref: "#/components/responses/Error" }
+  /2.1/unity-catalog/functions:
+    get:
+      operationId: listFunctions
+      tags: [catalog]
+      x-authz: [filter function READ METADATA]
+      parameters:
+        - { name: max_results, in: query, schema: { type: integer, minimum: 0 } }
+        - { name: page_token, in: query, schema: { type: string } }
+        - { name: catalog_name, in: query, required: true, schema: { type: string } }
+        - { name: schema_name, in: query, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Functions the caller may see.
+          content:
+            application/json:
+              schema: { type: object, properties: { functions: { type: array, items: { $ref: "#/components/schemas/Function" } }, next_page_token: { type: [string, "null"] } } }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createFunction
+      tags: [catalog]
+      x-authz: [check schema CREATE FUNCTION]
+      x-audit-request-body: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateFunction" }
+      responses:
+        "200":
+          description: The new function.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Function" }
+        default: { $ref: "#/components/responses/Error" }
+  /2.1/unity-catalog/functions/{name}:
+    get:
+      operationId: getFunction
+      tags: [catalog]
+      x-authz: [check function READ METADATA]
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: The function.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Function" }
+        default: { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: updateFunction
+      tags: [catalog]
+      x-authz: [check function MANAGE]
+      x-audit-request-body: true
+      description: Renames, comments, changes owner (owner or MANAGE plus the new owner's eligibility) or settings.
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdateFunction" }
+      responses:
+        "200":
+          description: The function after the change.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Function" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteFunction
+      tags: [catalog]
+      x-authz: [check function MANAGE]
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+        - { name: force, in: query, schema: { type: boolean, default: false } }
+      responses:
+        "200": { description: Deleted. }
+        default: { $ref: "#/components/responses/Error" }
+  /2.1/unity-catalog/models:
+    get:
+      operationId: listRegisteredModels
+      tags: [catalog]
+      x-authz: [filter registered_model READ METADATA]
+      parameters:
+        - { name: max_results, in: query, schema: { type: integer, minimum: 0 } }
+        - { name: page_token, in: query, schema: { type: string } }
+        - { name: catalog_name, in: query, schema: { type: string }, description: Omit with schema_name to list models across every catalog the caller can see. }
+        - { name: schema_name, in: query, schema: { type: string }, description: Needs catalog_name. }
+      responses:
+        "200":
+          description: RegisteredModels the caller may see.
+          content:
+            application/json:
+              schema: { type: object, properties: { models: { type: array, items: { $ref: "#/components/schemas/RegisteredModel" } }, next_page_token: { type: [string, "null"] } } }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createRegisteredModel
+      tags: [catalog]
+      x-authz: [check schema CREATE MODEL]
+      x-audit-request-body: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateRegisteredModel" }
+      responses:
+        "200":
+          description: The new registered_model.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RegisteredModel" }
+        default: { $ref: "#/components/responses/Error" }
+  /2.1/unity-catalog/models/{full_name}:
+    get:
+      operationId: getRegisteredModel
+      tags: [catalog]
+      x-authz: [check registered_model READ METADATA]
+      parameters:
+        - { name: full_name, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: The registered_model.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RegisteredModel" }
+        default: { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: updateRegisteredModel
+      tags: [catalog]
+      x-authz: [check registered_model MANAGE]
+      x-audit-request-body: true
+      description: Renames, comments, changes owner (owner or MANAGE plus the new owner's eligibility) or settings.
+      parameters:
+        - { name: full_name, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdateRegisteredModel" }
+      responses:
+        "200":
+          description: The registered_model after the change.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RegisteredModel" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteRegisteredModel
+      tags: [catalog]
+      x-authz: [check registered_model MANAGE]
+      parameters:
+        - { name: full_name, in: path, required: true, schema: { type: string } }
+        - { name: force, in: query, schema: { type: boolean, default: false } }
+      responses:
+        "200": { description: Deleted. }
+        default: { $ref: "#/components/responses/Error" }
+  /2.1/unity-catalog/models/{full_name}/versions:
+    get:
+      operationId: listModelVersions
+      tags: [catalog]
+      x-authz: [check registered_model READ METADATA]
+      parameters:
+        - { name: full_name, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Versions, newest first.
+          content:
+            application/json:
+              schema: { type: object, properties: { model_versions: { type: array, items: { $ref: "#/components/schemas/ModelVersion" } } } }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createModelVersion
+      tags: [catalog]
+      x-authz: [check registered_model CREATE MODEL VERSION]
+      x-audit-request-body: true
+      parameters:
+        - { name: full_name, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [source], properties: { source: { type: string, description: Storage path of the model artifacts under the model storage location. }, comment: { type: string }, run_id: { type: string } } }
+      responses:
+        "200":
+          description: The new version (PENDING_REGISTRATION until its files are finalized).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ModelVersion" }
+        default: { $ref: "#/components/responses/Error" }
+  /2.1/unity-catalog/models/{full_name}/aliases/{alias}:
+    put:
+      operationId: setRegisteredModelAlias
+      tags: [catalog]
+      x-authz: [check registered_model MANAGE]
+      x-audit-request-body: true
+      parameters:
+        - { name: full_name, in: path, required: true, schema: { type: string } }
+        - { name: alias, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [version_num], properties: { version_num: { type: integer } } }
+      responses:
+        "200":
+          description: The alias.
+          content:
+            application/json:
+              schema: { type: object, properties: { alias_name: { type: string }, version_num: { type: integer } } }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteRegisteredModelAlias
+      tags: [catalog]
+      x-authz: [check registered_model MANAGE]
+      parameters:
+        - { name: full_name, in: path, required: true, schema: { type: string } }
+        - { name: alias, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Deleted. }
+        default: { $ref: "#/components/responses/Error" }
+  /2.1/unity-catalog/storage-credentials:
+    get:
+      operationId: listStorageCredentials
+      tags: [catalog]
+      x-authz: [filter storage_credential READ METADATA]
+      parameters:
+        - { name: max_results, in: query, schema: { type: integer, minimum: 0 } }
+        - { name: page_token, in: query, schema: { type: string } }
+      responses:
+        "200":
+          description: StorageCredentials the caller may see.
+          content:
+            application/json:
+              schema: { type: object, properties: { storage_credentials: { type: array, items: { $ref: "#/components/schemas/StorageCredential" } }, next_page_token: { type: [string, "null"] } } }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createStorageCredential
+      tags: [catalog]
+      x-authz: [check metastore CREATE STORAGE CREDENTIAL]
+      x-audit-request-body: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateStorageCredential" }
+      responses:
+        "200":
+          description: The new storage_credential.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/StorageCredential" }
+        default: { $ref: "#/components/responses/Error" }
+  /2.1/unity-catalog/storage-credentials/{name}:
+    get:
+      operationId: getStorageCredential
+      tags: [catalog]
+      x-authz: [check storage_credential READ METADATA]
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: The storage_credential.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/StorageCredential" }
+        default: { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: updateStorageCredential
+      tags: [catalog]
+      x-authz: [check storage_credential MANAGE]
+      x-audit-request-body: true
+      description: Renames, comments, changes owner (owner or MANAGE plus the new owner's eligibility) or settings.
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdateStorageCredential" }
+      responses:
+        "200":
+          description: The storage_credential after the change.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/StorageCredential" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteStorageCredential
+      tags: [catalog]
+      x-authz: [check storage_credential MANAGE]
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+        - { name: force, in: query, schema: { type: boolean, default: false } }
+      responses:
+        "200": { description: Deleted. }
+        default: { $ref: "#/components/responses/Error" }
+  /2.1/unity-catalog/external-locations:
+    get:
+      operationId: listExternalLocations
+      tags: [catalog]
+      x-authz: [filter external_location READ METADATA]
+      parameters:
+        - { name: max_results, in: query, schema: { type: integer, minimum: 0 } }
+        - { name: page_token, in: query, schema: { type: string } }
+      responses:
+        "200":
+          description: ExternalLocations the caller may see.
+          content:
+            application/json:
+              schema: { type: object, properties: { external_locations: { type: array, items: { $ref: "#/components/schemas/ExternalLocation" } }, next_page_token: { type: [string, "null"] } } }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createExternalLocation
+      tags: [catalog]
+      x-authz: [check metastore CREATE EXTERNAL LOCATION]
+      x-audit-request-body: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateExternalLocation" }
+      responses:
+        "200":
+          description: The new external_location.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExternalLocation" }
+        default: { $ref: "#/components/responses/Error" }
+  /2.1/unity-catalog/external-locations/{name}:
+    get:
+      operationId: getExternalLocation
+      tags: [catalog]
+      x-authz: [check external_location READ METADATA]
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: The external_location.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExternalLocation" }
+        default: { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: updateExternalLocation
+      tags: [catalog]
+      x-authz: [check external_location MANAGE]
+      x-audit-request-body: true
+      description: Renames, comments, changes owner (owner or MANAGE plus the new owner's eligibility) or settings.
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdateExternalLocation" }
+      responses:
+        "200":
+          description: The external_location after the change.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExternalLocation" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteExternalLocation
+      tags: [catalog]
+      x-authz: [check external_location MANAGE]
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+        - { name: force, in: query, schema: { type: boolean, default: false } }
+      responses:
+        "200": { description: Deleted. }
+        default: { $ref: "#/components/responses/Error" }
+  /2.1/unity-catalog/connections:
+    get:
+      operationId: listConnections
+      tags: [catalog]
+      x-authz: [filter connection READ METADATA]
+      parameters:
+        - { name: max_results, in: query, schema: { type: integer, minimum: 0 } }
+        - { name: page_token, in: query, schema: { type: string } }
+      responses:
+        "200":
+          description: Connections the caller may see.
+          content:
+            application/json:
+              schema: { type: object, properties: { connections: { type: array, items: { $ref: "#/components/schemas/Connection" } }, next_page_token: { type: [string, "null"] } } }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createConnection
+      tags: [catalog]
+      x-authz: [check metastore CREATE CONNECTION]
+      x-audit-request-body: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateConnection" }
+      responses:
+        "200":
+          description: The new connection.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Connection" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/connections/{name}/secret-options:
+    put:
+      operationId: putConnectionSecrets
+      tags: [catalog]
+      x-served-by: query_gateway
+      security:
+        - dataToken: []
+      x-authz: [check connection MANAGE]
+      description: >-
+        Stores a connection's secret options (password, api_key, ...)
+        encrypted in the data plane of the caller's workspace, replacing the
+        previous set; the browser calls the query gateway directly, so the
+        values never pass through the control plane (P-BOUNDARY-01). The AI
+        gateway and the OLTP/connection readers read them there; they are
+        never returned, logged or audited. Deleting the connection (or a
+        secret scope) leaves a tombstone the data plane's gateways poll
+        through their outbound channel, and they then delete the stored
+        values.
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [options], properties: { options: { type: object, additionalProperties: { type: string } } } }
+      responses:
+        "204": { description: Stored. }
+        default: { $ref: "#/components/responses/Error" }
+  /2.1/unity-catalog/connections/{name}:
+    get:
+      operationId: getConnection
+      tags: [catalog]
+      x-authz: [check connection READ METADATA]
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: The connection.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Connection" }
+        default: { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: updateConnection
+      tags: [catalog]
+      x-authz: [check connection MANAGE]
+      x-audit-request-body: true
+      description: Renames, comments, changes owner (owner or MANAGE plus the new owner's eligibility) or settings.
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdateConnection" }
+      responses:
+        "200":
+          description: The connection after the change.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Connection" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteConnection
+      tags: [catalog]
+      x-authz: [check connection MANAGE]
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+        - { name: force, in: query, schema: { type: boolean, default: false } }
+      responses:
+        "200": { description: Deleted. }
+        default: { $ref: "#/components/responses/Error" }
+  /2.1/unity-catalog/credentials:
+    get:
+      operationId: listServiceCredentials
+      tags: [catalog]
+      x-authz: [filter service_credential READ METADATA]
+      parameters:
+        - { name: max_results, in: query, schema: { type: integer, minimum: 0 } }
+        - { name: page_token, in: query, schema: { type: string } }
+      responses:
+        "200":
+          description: ServiceCredentials the caller may see.
+          content:
+            application/json:
+              schema: { type: object, properties: { credentials: { type: array, items: { $ref: "#/components/schemas/ServiceCredential" } }, next_page_token: { type: [string, "null"] } } }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createServiceCredential
+      tags: [catalog]
+      x-authz: [check metastore CREATE SERVICE CREDENTIAL]
+      x-audit-request-body: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateServiceCredential" }
+      responses:
+        "200":
+          description: The new service_credential.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ServiceCredential" }
+        default: { $ref: "#/components/responses/Error" }
+  /2.1/unity-catalog/credentials/{name}:
+    get:
+      operationId: getServiceCredential
+      tags: [catalog]
+      x-authz: [check service_credential READ METADATA]
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: The service_credential.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ServiceCredential" }
+        default: { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: updateServiceCredential
+      tags: [catalog]
+      x-authz: [check service_credential MANAGE]
+      x-audit-request-body: true
+      description: Renames, comments, changes owner (owner or MANAGE plus the new owner's eligibility) or settings.
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdateServiceCredential" }
+      responses:
+        "200":
+          description: The service_credential after the change.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ServiceCredential" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteServiceCredential
+      tags: [catalog]
+      x-authz: [check service_credential MANAGE]
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+        - { name: force, in: query, schema: { type: boolean, default: false } }
+      responses:
+        "200": { description: Deleted. }
+        default: { $ref: "#/components/responses/Error" }
+  # Phase 9 - identities, roles, entitlements, the permissions API.
+  /2.0/preview/scim/v2/Users:
+    get:
+      operationId: listUsers
+      tags: [identity]
+      x-authz: [authenticated]
+      parameters:
+        - { name: filter, in: query, schema: { type: string } }
+        - { name: startIndex, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: count, in: query, schema: { type: integer, minimum: 0 } }
+      responses:
+        "200":
+          description: SCIM ListResponse of Users.
+          content:
+            application/json:
+              schema: { type: object, properties: { totalResults: { type: integer }, Resources: { type: array, items: { $ref: "#/components/schemas/ScimUser" } } } }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createUser
+      tags: [identity]
+      x-authz: [check account ACCOUNT_ADMIN]
+      x-audit-request-body: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ScimUser" }
+      responses:
+        "201":
+          description: The new User.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ScimUser" }
+        default: { $ref: "#/components/responses/Error" }
+  /2.0/preview/scim/v2/Users/{id}:
+    get:
+      operationId: getUser
+      tags: [identity]
+      x-authz: [authenticated]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: The User.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ScimUser" }
+        default: { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: patchUser
+      tags: [identity]
+      x-authz: [check account ACCOUNT_ADMIN]
+      x-audit-request-body: true
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ScimPatchOp" }
+      responses:
+        "200":
+          description: Updated.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ScimUser" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteUser
+      tags: [identity]
+      x-authz: [check account ACCOUNT_ADMIN]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "204": { description: Deleted. }
+        default: { $ref: "#/components/responses/Error" }
+  /2.0/preview/scim/v2/ServicePrincipals:
+    get:
+      operationId: listServicePrincipals
+      tags: [identity]
+      x-authz: [authenticated]
+      parameters:
+        - { name: filter, in: query, schema: { type: string } }
+        - { name: startIndex, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: count, in: query, schema: { type: integer, minimum: 0 } }
+      responses:
+        "200":
+          description: SCIM ListResponse of ServicePrincipals.
+          content:
+            application/json:
+              schema: { type: object, properties: { totalResults: { type: integer }, Resources: { type: array, items: { $ref: "#/components/schemas/ScimServicePrincipal" } } } }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createServicePrincipal
+      tags: [identity]
+      x-authz: [check account ACCOUNT_ADMIN]
+      x-audit-request-body: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ScimServicePrincipal" }
+      responses:
+        "201":
+          description: The new ServicePrincipal.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ScimServicePrincipal" }
+        default: { $ref: "#/components/responses/Error" }
+  /2.0/preview/scim/v2/ServicePrincipals/{id}:
+    get:
+      operationId: getServicePrincipal
+      tags: [identity]
+      x-authz: [authenticated]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: The ServicePrincipal.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ScimServicePrincipal" }
+        default: { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: patchServicePrincipal
+      tags: [identity]
+      x-authz: [check account ACCOUNT_ADMIN]
+      x-audit-request-body: true
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ScimPatchOp" }
+      responses:
+        "200":
+          description: Updated.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ScimServicePrincipal" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteServicePrincipal
+      tags: [identity]
+      x-authz: [check account ACCOUNT_ADMIN]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "204": { description: Deleted. }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/service-principals/{id}/secrets:
+    get:
+      operationId: listServicePrincipalSecrets
+      tags: [identity]
+      x-authz: [check service_principal SERVICE_PRINCIPAL_MANAGER]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Secrets without their values.
+          content:
+            application/json:
+              schema: { type: object, properties: { secrets: { type: array, items: { $ref: "#/components/schemas/ServicePrincipalSecret" } } } }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createServicePrincipalSecret
+      tags: [identity]
+      x-authz: [check service_principal SERVICE_PRINCIPAL_MANAGER]
+      description: Issues an OAuth client secret (identity_objects.rules); the value is in this response only.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: The secret, its value shown once.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ServicePrincipalSecret" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/service-principals/{id}/secrets/{secret_id}:
+    delete:
+      operationId: deleteServicePrincipalSecret
+      tags: [identity]
+      x-authz: [check service_principal SERVICE_PRINCIPAL_MANAGER]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: secret_id, in: path, required: true, schema: { type: string } }
+      responses:
+        "204": { description: Revoked. }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/oauth/token:
+    post:
+      operationId: issueOAuthToken
+      tags: [identity]
+      x-authz: [authenticated]
+      description: OAuth 2.0 client-credentials for service principals (and attached compute principals); the client is authenticated by its secret, so no bearer token is needed.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema: { type: object, required: [grant_type, client_id, client_secret], properties: { grant_type: { type: string, enum: [client_credentials] }, client_id: { type: string }, client_secret: { type: string }, scope: { type: string } } }
+      responses:
+        "200":
+          description: An access token (platform token for the service principal), at most 1 hour.
+          content:
+            application/json:
+              schema: { type: object, required: [access_token, token_type, expires_in], properties: { access_token: { type: string }, token_type: { type: string }, expires_in: { type: integer } } }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/access-control/rule-sets:
+    get:
+      operationId: getRuleSet
+      tags: [identity]
+      x-authz: [authenticated]
+      description: >-
+        The rule set (role grants) of a group or service principal, by name
+        accounts/{account_id}/groups/{id}/ruleSets/default or
+        .../servicePrincipals/{application_id}/ruleSets/default. Readable by
+        the identity's managers and account admins.
+      parameters:
+        - { name: name, in: query, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: The rule set with its etag.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RuleSet" }
+        default: { $ref: "#/components/responses/Error" }
+    put:
+      operationId: updateRuleSet
+      tags: [identity]
+      x-authz: [authenticated]
+      x-audit-request-body: true
+      description: Replaces the rule set's grant_rules (read-modify-write); a stale etag is 409 ALREADY_EXISTS. Needs GROUP_MANAGER or SERVICE_PRINCIPAL_MANAGER on the identity.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RuleSet" }
+      responses:
+        "200":
+          description: The rule set after the change.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RuleSet" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/workspaces/{id}/assignments:
+    get:
+      operationId: listWorkspaceAssignments
+      tags: [workspaces]
+      x-authz: [check workspace WORKSPACE_ADMIN]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Assignments with direct and effective entitlements.
+          content:
+            application/json:
+              schema: { type: object, properties: { assignments: { type: array, items: { $ref: "#/components/schemas/WorkspaceAssignment" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/workspaces/{id}/assignments/{principal}:
+    put:
+      operationId: setWorkspaceAssignment
+      tags: [workspaces]
+      x-authz: [check workspace WORKSPACE_ADMIN]
+      x-audit-request-body: true
+      description: Assigns a user, service principal or group to the workspace with these entitlements (WORKSPACE_ADMIN makes it a workspace admin), replacing the previous ones.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: principal, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [entitlements], properties: { entitlements: { type: array, minItems: 1, items: { type: string, enum: [WORKSPACE_ACCESS, SQL_ACCESS, CONSUMER_ACCESS, ALLOW_COMPUTE_CREATE, WORKSPACE_ADMIN] } } } }
+      responses:
+        "200":
+          description: The assignment.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkspaceAssignment" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteWorkspaceAssignment
+      tags: [workspaces]
+      x-authz: [check workspace WORKSPACE_ADMIN]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: principal, in: path, required: true, schema: { type: string } }
+      responses:
+        "204": { description: Unassigned. }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/permissions/{object_type}/{object_id}:
+    get:
+      operationId: getObjectPermissions
+      tags: [permissions]
+      x-authz: [check workspace MEMBER]
+      description: The object's ACL with inherited entries (business-spec permissions_api); needs the object type's CAN_MANAGE (MANAGE for secret scopes).
+      parameters:
+        - { name: object_type, in: path, required: true, schema: { type: string, enum: [jobs, workflows, computes, compute-policies, database-instances, secret-scopes, tokens, serving-endpoints, vector-search-endpoints] } }
+        - { name: object_id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: The ACL.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ObjectPermissions" }
+        default: { $ref: "#/components/responses/Error" }
+    put:
+      operationId: setObjectPermissions
+      tags: [permissions]
+      x-authz: [check workspace MEMBER]
+      x-audit-request-body: true
+      description: Replaces every direct entry; levels must be the type's; inherited entries stay.
+      parameters:
+        - { name: object_type, in: path, required: true, schema: { type: string, enum: [jobs, workflows, computes, compute-policies, database-instances, secret-scopes, tokens, serving-endpoints, vector-search-endpoints] } }
+        - { name: object_id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ObjectAclUpdate" }
+      responses:
+        "200":
+          description: The ACL.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ObjectPermissions" }
+        default: { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: updateObjectPermissions
+      tags: [permissions]
+      x-authz: [check workspace MEMBER]
+      x-audit-request-body: true
+      description: Adds entries; never lowers or removes one.
+      parameters:
+        - { name: object_type, in: path, required: true, schema: { type: string, enum: [jobs, workflows, computes, compute-policies, database-instances, secret-scopes, tokens, serving-endpoints, vector-search-endpoints] } }
+        - { name: object_id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ObjectAclUpdate" }
+      responses:
+        "200":
+          description: The ACL.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ObjectPermissions" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/permissions/{object_type}/{object_id}/permission-levels:
+    get:
+      operationId: getObjectPermissionLevels
+      tags: [permissions]
+      x-authz: [check workspace MEMBER]
+      parameters:
+        - { name: object_type, in: path, required: true, schema: { type: string, enum: [jobs, workflows, computes, compute-policies, database-instances, secret-scopes, tokens, serving-endpoints, vector-search-endpoints] } }
+        - { name: object_id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: The type's levels, lowest first.
+          content:
+            application/json:
+              schema: { type: object, properties: { permission_levels: { type: array, items: { type: object, properties: { permission_level: { type: string }, description: { type: string } } } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/compute-policies:
+    get:
+      operationId: listComputePolicies
+      tags: [permissions]
+      x-authz: [check workspace MEMBER]
+      description: Compute policies (business-spec compute rules) - limits on engines, sizes, max_workers, serverless, auto-stop.
+      responses:
+        "200":
+          description: Compute policies the caller can use.
+          content:
+            application/json:
+              schema: { type: object, properties: { items: { type: array, items: { $ref: "#/components/schemas/ComputePolicy" } } } }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createComputePolicy
+      tags: [permissions]
+      x-authz: [check workspace WORKSPACE_ADMIN]
+      x-audit-request-body: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ComputePolicy" }
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ComputePolicy" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/compute-policies/{id}:
+    patch:
+      operationId: updateComputePolicy
+      tags: [permissions]
+      x-authz: [check workspace WORKSPACE_ADMIN]
+      x-audit-request-body: true
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ComputePolicy" }
+      responses:
+        "200":
+          description: The policy after the change; computes created under it keep running and are checked on their next start or resize.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ComputePolicy" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteComputePolicy
+      tags: [permissions]
+      x-authz: [check workspace WORKSPACE_ADMIN]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "204": { description: Deleted. }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/secret-scopes:
+    get:
+      operationId: listSecretScopes
+      tags: [permissions]
+      x-authz: [check workspace MEMBER]
+      description: Secret scopes; the creator gets MANAGE. Values live in the data plane.
+      responses:
+        "200":
+          description: Secret scopes the caller can use.
+          content:
+            application/json:
+              schema: { type: object, properties: { items: { type: array, items: { $ref: "#/components/schemas/SecretScope" } } } }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createSecretScope
+      tags: [permissions]
+      x-authz: [check workspace MEMBER]
+      x-audit-request-body: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SecretScope" }
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SecretScope" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/secret-scopes/{id}:
+    delete:
+      operationId: deleteSecretScope
+      tags: [permissions]
+      x-authz: [check secret_scope MANAGE]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "204": { description: Deleted. }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/secret-scopes/{id}/secrets:
+    get:
+      operationId: listSecrets
+      tags: [permissions]
+      x-authz: [check secret_scope READ]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Keys and update times, never values.
+          content:
+            application/json:
+              schema: { type: object, properties: { secrets: { type: array, items: { type: object, properties: { key: { type: string }, updated_at: { type: integer } } } } } }
+        default: { $ref: "#/components/responses/Error" }
+    put:
+      operationId: putSecret
+      tags: [permissions]
+      x-authz: [check secret_scope WRITE]
+      x-served-by: query_gateway
+      security:
+        - dataToken: []
+      description: Stores a secret value, encrypted, in the workspace's data plane; the browser calls the data plane's query gateway with a data token, and the control plane records only the key name and time.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [key, value], properties: { key: { type: string }, value: { type: string, description: Sent to the data plane and stored there; never logged or audited. } } }
+      responses:
+        "204": { description: Stored. }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/secret-scopes/{id}/secrets/{key}:
+    delete:
+      operationId: deleteSecret
+      tags: [permissions]
+      x-authz: [check secret_scope WRITE]
+      x-served-by: query_gateway
+      security:
+        - dataToken: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: key, in: path, required: true, schema: { type: string } }
+      responses:
+        "204": { description: Deleted from the data plane. }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/tokens:
+    get:
+      operationId: listTokens
+      tags: [identity]
+      x-authz: [check tokens CAN_USE]
+      responses:
+        "200":
+          description: The caller's tokens (CAN_MANAGE - everyone's), never values.
+          content:
+            application/json:
+              schema: { type: object, properties: { tokens: { type: array, items: { $ref: "#/components/schemas/PersonalAccessToken" } } } }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createToken
+      tags: [identity]
+      x-authz: [check tokens CAN_USE]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, properties: { comment: { type: string }, lifetime_seconds: { type: integer, minimum: 60, maximum: 7776000 } } }
+      responses:
+        "200":
+          description: The token, its value shown once.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PersonalAccessToken" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/tokens/{id}:
+    delete:
+      operationId: revokeToken
+      tags: [identity]
+      x-authz: [check tokens CAN_USE]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "204": { description: Revoked (CAN_MANAGE revokes anyone's). }
+        default: { $ref: "#/components/responses/Error" }
 x-planned-operations: {}
+  # x-product (business-spec product_rules): an operation that belongs to one
+  # product carries `x-product: lakehouse` or `x-product: ai`; the gate
+  # refuses it with PERMISSION_DENIED in a workspace without that product.
+  # Operations without x-product are shared by every product.
   # Specified, not implemented. A PR that implements one moves the whole
   # block into `paths`; the guard then requires a real route for it.
   # x-served-by names the component that serves an operation when it is not
   # the metastore (architecture.yaml#components), in either section; the
   # metastore's route guard skips those.
-  # Later phases: volumes, functions, models, credentials, external
-  # locations, staging tables and the UC Delta API (read-only Delta); the
-  # /iceberg-rest alias; tags, connections and foreign catalogs, lineage.
+  # Every phase 1-10 operation is live. Not specified yet: staging tables
+  # and the UC Delta API (read-only Delta), the /iceberg-rest alias, tags,
+  # foreign catalogs, lineage.
   # Job claim, progress and completion are not REST: they ride the agent
   # stream (agent.proto).
 components:
@@ -1592,6 +4258,16 @@ components:
         each optionally suffixed `@<workspace-name>` to call from that
         workspace (no suffix: the account's default workspace, which every
         principal is a member of; an unknown workspace is UNAUTHENTICATED).
+        The principal name `system` is reserved (business-spec identity):
+        a dev token naming it is UNAUTHENTICATED; only a job token of a
+        system_export job carries it. Phase 5 (ADR-024, planned): the
+        workspace part becomes `@<account>/<workspace>` (`@<account>/` for
+        the account console, the account's default workspace); a token
+        without an account part means the account the dev bootstrap
+        seeds. `devplatform:<name>` identifies a platform admin
+        (LAKE_PLATFORM_ADMINS; a name not in it is PERMISSION_DENIED) and is
+        accepted by the /1.0/platform operations only, which accept nothing else but a byoc
+        deployment's `deployment:<token>` on the deployments operations.
         A claimed job's worker presents `job:<token>` (JobSpec.catalog_token,
         agent.proto): HMAC-SHA256 under LAKE_TOKEN_KEY over claims
         {sub, acc, ws, job, exp}, in the DataToken wire format; it acts as an
@@ -1608,7 +4284,7 @@ components:
       name: securable_type
       in: path
       required: true
-      schema: { type: string, enum: [metastore, catalog, schema, table, function, volume, registered_model, external_location, credential] }
+      schema: { type: string, enum: [metastore, catalog, schema, table, function, volume, registered_model, external_location, credential, storage_credential, service_credential, connection, materialized_view] }
     FullName: { name: full_name, in: path, required: true, schema: { type: string } }
     Catalog: { name: catalog, in: path, required: true, schema: { type: string } }
     Namespace: { name: schema, in: path, required: true, schema: { type: string }, description: Namespace (schema name; one level). }
@@ -1627,7 +4303,16 @@ components:
       schema: { type: string, enum: [catalog, external_location, storage_credential, credential] }
       description: Only catalog is served in this phase.
     BindingSecurableName: { name: securable_name, in: path, required: true, schema: { type: string } }
-    Column: { name: column, in: path, required: true, schema: { type: string }, description: A column of the table (matched exactly, else case-insensitively). }
+    Column: { name: column, in: path, required: true, schema: { type: string }, description: "A column of the table (matched exactly, else case-insensitively)." }
+    AuditPrincipal: { name: principal, in: query, schema: { type: string }, description: Only events of this principal (exact). }
+    AuditAction: { name: action, in: query, schema: { type: string }, description: Only events of this operationId (exact). }
+    AuditOutcome:
+      name: outcome
+      in: query
+      schema: { type: string, enum: [success, failure] }
+      description: success = status below 400; failure = 400 and above.
+    AuditStartTime: { name: start_time, in: query, schema: { type: integer, format: int64 }, description: "epoch ms, inclusive" }
+    AuditEndTime: { name: end_time, in: query, schema: { type: integer, format: int64 }, description: "epoch ms, exclusive" }
   responses:
     Error:
       description: Error
@@ -1651,11 +4336,12 @@ components:
       description: >-
         error_code follows business-spec errors: 401 UNAUTHENTICATED,
         403 PERMISSION_DENIED, 404 NOT_FOUND, 409 ALREADY_EXISTS,
-        400 INVALID_PARAMETER_VALUE, 500 INTERNAL_ERROR.
+        400 INVALID_PARAMETER_VALUE, 429 RESOURCE_EXHAUSTED (phase 5,
+        tenancy.quotas), 500 INTERNAL_ERROR.
       properties:
         error_code:
           type: string
-          enum: [PERMISSION_DENIED, NOT_FOUND, ALREADY_EXISTS, INVALID_PARAMETER_VALUE, UNAUTHENTICATED, INTERNAL_ERROR]
+          enum: [PERMISSION_DENIED, NOT_FOUND, ALREADY_EXISTS, INVALID_PARAMETER_VALUE, FAILED_PRECONDITION, UNAUTHENTICATED, RESOURCE_EXHAUSTED, TEMPORARILY_UNAVAILABLE, INTERNAL_ERROR]
         message: { type: string }
     IcebergErrorResponse:
       type: object
@@ -1699,6 +4385,10 @@ components:
           enum: [OPEN, ISOLATED]
           description: Extension (ADR-003 layer 3).
         browse_only: { type: boolean }
+        catalog_type:
+          type: string
+          enum: [MANAGED_CATALOG, SYSTEM_CATALOG]
+          description: SYSTEM_CATALOG for the read-only system catalog (business-spec system_catalog), as in Databricks.
         created_at: { type: integer, description: epoch ms }
         created_by: { type: string }
         updated_at: { type: integer }
@@ -1851,12 +4541,14 @@ components:
         workspace_id: { type: string, format: uuid }
         kind:
           type: string
-          enum: [ingest, transform, quality_scan, sync, export, sql, serve_copy, sync_table, change_feed, oltp_provision]
+          enum: [ingest, transform, quality_scan, sync, export, sql, serve_copy, sync_table, change_feed, oltp_provision, system_export, vector_sync, stream_ingest]
           description: >-
             Data-plane agents run sql (payload {catalog, sql}), serve_copy
-            (queued by createMart/refreshMart), and sync_table, change_feed and
-            oltp_provision (queued by the oltp operations); other kinds wait
-            for their runner. For internal kinds the agent spec is rebuilt
+            (queued by createMart/refreshMart), sync_table, change_feed and
+            oltp_provision (queued by the oltp operations), and system_export
+            (queued by the scheduler, run as the reserved principal system,
+            business-spec system_catalog); other kinds wait for their
+            runner. For internal kinds the agent spec is rebuilt
             at claim time from the owning record (instance, synced table,
             feed, mart) - database, table names and slot - never from the
             stored payload, and completion updates only that record in the
@@ -1894,14 +4586,15 @@ components:
         source_table_id, snapshot_id, database, target_table, drop;
         change_feed - change_feed_id, catalog, database, source_table,
         target_table, slot_name, drop, backfill; oltp_provision -
-        instance_id, database, drop). Other kinds return the object they were
+        instance_id, database, drop; system_export - catalog, system_table,
+        from_cursor, to_cursor). Other kinds return the object they were
         submitted with ({} when none). Never carries a token or a credential:
         a claimed job's catalog token travels only on the agent stream.
       properties:
         catalog: { type: string, description: Catalog the job reads or writes through. }
         sql: { type: string, description: The statement of a sql job. }
         mart_id: { type: string, format: uuid }
-        source_table: { type: string, description: Three-level lake table name, or a Postgres schema.table for a change feed. }
+        source_table: { type: string, description: "Three-level lake table name, or a Postgres schema.table for a change feed." }
         source_table_id: { type: string, format: uuid }
         snapshot_id: { type: integer, format: int64, description: Iceberg snapshot the copy is pinned to. }
         target_table: { type: string }
@@ -1913,6 +4606,9 @@ components:
         slot_name: { type: string, description: Replication slot of a change feed. }
         drop: { type: boolean, description: Cleanup run - drop the target instead of filling it. }
         backfill: { type: boolean, description: The change-feed run first copies the existing rows. }
+        system_table: { type: string, description: "System table a system_export run writes, e.g. access.audit." }
+        from_cursor: { type: integer, format: int64, description: "The export batch holds source rows after this cursor (exclusive)." }
+        to_cursor: { type: integer, format: int64, description: "Last source cursor in the export batch (inclusive)." }
       additionalProperties: true
     UpdateCatalog:
       type: object
@@ -1956,12 +4652,14 @@ components:
               workspace_id: { type: string, format: uuid }
     Workspace:
       type: object
-      required: [id, name, created_at, created_by]
+      required: [id, name, deployment_name, created_at, created_by]
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
         created_at: { type: integer, description: epoch ms }
         created_by: { type: string }
+        deployment_name: { type: string, description: "Platform-unique DNS label of the workspace host <deployment_name>.<domain> (architecture.yaml#web_app.hosts); set at creation, never changed." }
+        data_plane_id: { type: [string, "null"], format: uuid, description: "Phase 5 - the data plane the workspace runs on (business-spec tenancy.data_planes); null for a hybrid default workspace before the account's first data plane." }
     CurrentPrincipal:
       type: object
       required: [id, name, account_admin, workspace_id, workspaces, groups]
@@ -1969,6 +4667,7 @@ components:
         id: { type: string, format: uuid, description: The principal id (also the subject of data tokens). }
         name: { type: string }
         account_admin: { type: boolean }
+        deployment_mode: { type: string, enum: [saas, hybrid, byoc], description: "Phase 5 - the caller's account mode, so the console can hide what the mode does not offer (serverless in hybrid)." }
         workspace_id: { type: string, format: uuid, description: The calling workspace. }
         workspaces:
           type: array
@@ -1980,7 +4679,11 @@ components:
               id: { type: string, format: uuid }
               name: { type: string }
               level: { type: string, enum: [MEMBER, WORKSPACE_ADMIN] }
-        groups: { type: array, items: { type: string }, description: Groups the caller belongs to, directly or nested. }
+        groups: { type: array, items: { type: string }, description: "Groups the caller belongs to, directly or nested." }
+        products:
+          type: array
+          items: { type: string, enum: [lakehouse, ai] }
+          description: Phase 5 - products enabled for the calling workspace (business-spec products); absent before phase 5 means [lakehouse].
     EffectivePermissions:
       type: object
       required: [principal, securable_type, full_name, privileges]
@@ -2010,7 +4713,7 @@ components:
                         securable (or, for MANAGE, an ancestor).
                     granted: { type: string, description: "The privilege granted when a grant is the source (e.g. ALL PRIVILEGES)." }
                     group: { type: string, description: The group the principal holds it through. }
-                    securable_type: { type: string, description: Where the grant, ownership or admin role sits. }
+                    securable_type: { type: string, description: "Where the grant, ownership or admin role sits." }
                     full_name: { type: string }
     AccountWorkspace:
       allOf:
@@ -2020,11 +4723,756 @@ components:
           properties:
             member_count: { type: integer, description: Distinct principals with any role. }
             admin_count: { type: integer, description: WORKSPACE_ADMIN rows. }
+    CreateAccount:
+      type: object
+      required: [name, first_admin]
+      properties:
+        name: { type: string, description: "Platform-unique account name (lowercase letters, digits, hyphens), never reused." }
+        display_name: { type: string }
+        region: { type: string, description: Region of the account's metastore and storage. }
+        deployment_mode: { type: string, enum: [saas, hybrid, byoc], default: saas, description: business-spec tenancy.modes; fixed after creation. }
+        first_admin: { type: string, description: Principal name of the first account admin. }
+        quotas: { $ref: "#/components/schemas/AccountQuotas" }
+        products: { type: array, items: { type: string, enum: [lakehouse, ai] }, default: [lakehouse, ai], description: business-spec products; at least one. }
+        engines: { type: array, items: { type: string, enum: [spark, trino] }, default: [], description: Add-on engines (business-spec compute.engines); DuckDB is always included. }
+    WorkflowTask:
+      type: object
+      required: [key, kind]
+      properties:
+        key: { type: string, description: "Unique within the workflow ([a-z0-9_-]+)." }
+        kind: { type: string, enum: [sql, mart_refresh, synced_table_refresh, change_feed_refresh, run_workflow] }
+        depends_on: { type: array, items: { type: string } }
+        run_if: { type: string, enum: [all_succeeded, all_done, at_least_one_failed], default: all_succeeded }
+        compute_id: { type: [string, "null"], format: uuid, description: Default = the workspace's default compute. }
+        sql: { type: string, description: kind sql; parameters bind as literals via :name. }
+        catalog: { type: string, description: kind sql - default catalog. }
+        target_id: { type: string, description: "The mart, synced table, change feed or workflow id the other kinds refresh or run." }
+        max_retries: { type: integer, minimum: 0, default: 0 }
+        retry_delay_seconds: { type: integer, minimum: 0, default: 60 }
+        timeout_seconds: { type: integer, minimum: 0, default: 0, description: 0 = none. }
+    WorkflowTrigger:
+      type: object
+      required: [kind]
+      properties:
+        kind: { type: string, enum: [manual, cron, table_update] }
+        cron: { type: string, description: Quartz-style or 5-field cron (kind cron). }
+        timezone: { type: string, default: UTC }
+        tables: { type: array, items: { type: string }, description: Watched catalog.schema.table names (kind table_update). }
+        min_interval_seconds: { type: integer, minimum: 0, default: 0 }
+    WorkflowParameter:
+      type: object
+      required: [name, type]
+      properties:
+        name: { type: string }
+        type: { type: string, enum: [string, long, double, boolean, date, timestamp] }
+        default: { type: [string, "null"] }
+    WorkflowSettings:
+      type: object
+      required: [name, tasks]
+      properties:
+        name: { type: string }
+        description: { type: [string, "null"] }
+        run_as: { type: string, description: Default the creator; changing it needs IS_OWNER. }
+        tasks: { type: array, minItems: 1, items: { $ref: "#/components/schemas/WorkflowTask" } }
+        trigger: { $ref: "#/components/schemas/WorkflowTrigger" }
+        parameters: { type: array, items: { $ref: "#/components/schemas/WorkflowParameter" } }
+        max_concurrent_runs: { type: integer, minimum: 1, default: 1 }
+    Workflow:
+      allOf:
+        - { $ref: "#/components/schemas/WorkflowSettings" }
+        - type: object
+          required: [id, owner, paused, created_at]
+          properties:
+            id: { type: string, format: uuid }
+            owner: { type: string }
+            paused: { type: boolean }
+            caller_level: { type: [string, "null"], enum: [CAN_VIEW, CAN_MANAGE_RUN, CAN_MANAGE, IS_OWNER, null] }
+            next_run_at: { type: [integer, "null"], description: epoch ms }
+            created_at: { type: integer }
+            created_by: { type: string }
+    WorkflowSummary:
+      type: object
+      required: [id, name, owner, trigger_kind, paused]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        owner: { type: string }
+        run_as: { type: string }
+        caller_level: { type: [string, "null"], enum: [CAN_VIEW, CAN_MANAGE_RUN, CAN_MANAGE, IS_OWNER, null] }
+        trigger_kind: { type: string, enum: [manual, cron, table_update] }
+        paused: { type: boolean }
+        next_run_at: { type: [integer, "null"] }
+        last_run: { oneOf: [{ $ref: "#/components/schemas/WorkflowRun" }, { type: "null" }] }
+    TaskRun:
+      type: object
+      required: [task_key, state, attempt]
+      properties:
+        task_key: { type: string }
+        state: { type: string, enum: [queued, running, succeeded, failed, cancelled, skipped] }
+        attempt: { type: integer }
+        job_id: { type: [string, "null"], format: uuid, description: The job that ran it (state_machine). }
+        child_run_id: { type: [string, "null"], format: uuid, description: For a run_workflow task - the child workflow run. }
+        started_at: { type: [integer, "null"] }
+        ended_at: { type: [integer, "null"] }
+        error: { type: [string, "null"] }
+    WorkflowRun:
+      type: object
+      required: [run_id, workflow_id, state, trigger, attempt, created_at]
+      properties:
+        run_id: { type: string, format: uuid }
+        workflow_id: { type: string, format: uuid }
+        state: { type: string, enum: [queued, running, succeeded, failed, cancelled, skipped] }
+        trigger: { type: string, enum: [manual, cron, table_update], description: What started the run; a repair keeps it and raises attempt. }
+        attempt: { type: integer, description: 1 + number of repairs. }
+        caller_level: { type: [string, "null"], enum: [CAN_VIEW, CAN_MANAGE_RUN, CAN_MANAGE, IS_OWNER, null] }
+        parameters: { type: object, additionalProperties: { type: string } }
+        run_as: { type: string }
+        created_at: { type: integer }
+        started_at: { type: [integer, "null"] }
+        ended_at: { type: [integer, "null"] }
+        tasks: { type: array, items: { $ref: "#/components/schemas/TaskRun" } }
+    Statement:
+      type: object
+      required: [statement_id, status, warehouse_id]
+      properties:
+        statement_id: { type: string, format: uuid }
+        warehouse_id: { type: string, format: uuid }
+        status: { type: string, enum: [pending, running, succeeded, failed, cancelled] }
+        error: { type: [object, "null"], properties: { error_code: { type: string }, message: { type: string } } }
+        columns: { type: array, items: { type: object, required: [name, type], properties: { name: { type: string }, type: { type: string } } } }
+        rows: { type: array, items: { type: array, items: {} } }
+        row_count: { type: integer }
+        truncated: { type: boolean }
+        duration_ms: { type: [integer, "null"] }
+        bytes_read: { type: [integer, "null"] }
+        tables: { type: array, items: { type: string }, description: Tables read (full names). }
+    StatementProfile:
+      type: object
+      required: [statement_id, statement]
+      properties:
+        statement_id: { type: string, format: uuid }
+        statement: { type: string }
+        operators:
+          type: array
+          items:
+            type: object
+            required: [id, name]
+            properties:
+              id: { type: integer }
+              parent_id: { type: [integer, "null"] }
+              name: { type: string }
+              rows: { type: integer }
+              time_ms: { type: number }
+              memory_bytes: { type: integer }
+              spill_bytes: { type: integer }
+    QueryHistoryEntry:
+      type: object
+      required: [statement_id, principal, compute_id, status, started_at]
+      properties:
+        statement_id: { type: string, format: uuid }
+        principal: { type: string }
+        compute_id: { type: string, format: uuid }
+        compute_name: { type: string }
+        source: { type: string, enum: [sql_editor, job, workflow, dashboard, api] }
+        statement_kind: { type: string, description: "SELECT, INSERT, MERGE, CREATE ... (never the text)" }
+        tables: { type: array, items: { type: string } }
+        status: { type: string, enum: [running, succeeded, failed, cancelled] }
+        error_class: { type: [string, "null"] }
+        started_at: { type: integer }
+        duration_ms: { type: [integer, "null"] }
+        rows: { type: [integer, "null"] }
+        bytes_read: { type: [integer, "null"] }
+    ComputeHealth:
+      type: object
+      required: [compute_id, state, timeline]
+      properties:
+        compute_id: { type: string, format: uuid }
+        state: { type: string, enum: [stopped, starting, running, stopping, error] }
+        timeline: { type: array, items: { type: object, required: [at, state], properties: { at: { type: integer }, state: { type: string }, message: { type: [string, "null"] } } } }
+        running_jobs: { type: integer }
+        queued_jobs: { type: integer }
+        samples: { type: array, items: { type: object, required: [at], properties: { at: { type: integer }, cpu_pct: { type: number }, memory_bytes: { type: integer }, spill_bytes: { type: integer }, running: { type: integer }, queued: { type: integer } } } }
+        failures: { type: integer }
+        restarts: { type: integer }
+        agents: { type: array, items: { type: object, required: [id, last_heartbeat_at], properties: { id: { type: string }, last_heartbeat_at: { type: [integer, "null"] }, connected: { type: boolean } } } }
+    DatabaseBackup:
+      type: object
+      required: [backup_id, state, created_at]
+      properties:
+        backup_id: { type: string, format: uuid }
+        state: { type: string, enum: [running, succeeded, failed] }
+        kind: { type: string, enum: [scheduled, manual] }
+        size_bytes: { type: [integer, "null"] }
+        created_at: { type: integer }
+        expires_at: { type: [integer, "null"] }
+    UcObjectBase:
+      type: object
+      properties:
+        name: { type: string }
+        full_name: { type: string }
+        owner: { type: string }
+        comment: { type: [string, "null"] }
+        created_at: { type: integer }
+        created_by: { type: string }
+        updated_at: { type: [integer, "null"] }
+        browse_only: { type: boolean, description: The caller sees this object through BROWSE only. }
+    Volume:
+      allOf:
+        - { $ref: "#/components/schemas/UcObjectBase" }
+        - type: object
+          properties:
+            catalog_name: { type: string }
+            schema_name: { type: string }
+            volume_type: { type: string, enum: [MANAGED, EXTERNAL] }
+            storage_location: { type: string }
+    CreateVolume:
+      type: object
+      required: [catalog_name, schema_name, name, volume_type]
+      properties:
+        catalog_name: { type: string }
+        schema_name: { type: string }
+        name: { type: string }
+        volume_type: { type: string, enum: [MANAGED, EXTERNAL] }
+        storage_location: { type: string, description: EXTERNAL only; needs CREATE EXTERNAL VOLUME on the external location. }
+        comment: { type: string }
+    UpdateVolume: { type: object, properties: { new_name: { type: string }, owner: { type: string }, comment: { type: string } } }
+    Function:
+      allOf:
+        - { $ref: "#/components/schemas/UcObjectBase" }
+        - type: object
+          properties:
+            catalog_name: { type: string }
+            schema_name: { type: string }
+            input_params: { type: array, items: { type: object, properties: { name: { type: string }, type_text: { type: string } } } }
+            data_type: { type: string }
+            routine_body: { type: string, enum: [SQL] }
+            routine_definition: { type: string }
+    CreateFunction:
+      type: object
+      required: [catalog_name, schema_name, name, data_type, routine_definition]
+      properties:
+        catalog_name: { type: string }
+        schema_name: { type: string }
+        name: { type: string }
+        input_params: { type: array, items: { type: object, properties: { name: { type: string }, type_text: { type: string } } } }
+        data_type: { type: string }
+        routine_body: { type: string, enum: [SQL] }
+        routine_definition: { type: string, description: A SQL expression; row filters and column masks are functions too. }
+        comment: { type: string }
+    UpdateFunction: { type: object, properties: { owner: { type: string }, comment: { type: string } } }
+    RegisteredModel:
+      allOf:
+        - { $ref: "#/components/schemas/UcObjectBase" }
+        - type: object
+          properties:
+            catalog_name: { type: string }
+            schema_name: { type: string }
+            storage_location: { type: string }
+            aliases: { type: array, items: { type: object, properties: { alias_name: { type: string }, version_num: { type: integer } } } }
+    CreateRegisteredModel:
+      type: object
+      required: [catalog_name, schema_name, name]
+      properties:
+        catalog_name: { type: string }
+        schema_name: { type: string }
+        name: { type: string }
+        comment: { type: string }
+    UpdateRegisteredModel: { type: object, properties: { new_name: { type: string }, owner: { type: string }, comment: { type: string } } }
+    ModelVersion:
+      type: object
+      required: [model_name, version, status]
+      properties:
+        model_name: { type: string }
+        version: { type: integer }
+        status: { type: string, enum: [PENDING_REGISTRATION, READY, FAILED_REGISTRATION] }
+        source: { type: string }
+        storage_location: { type: string }
+        run_id: { type: [string, "null"] }
+        comment: { type: [string, "null"] }
+        created_at: { type: integer }
+        created_by: { type: string }
+    StorageCredential:
+      allOf:
+        - { $ref: "#/components/schemas/UcObjectBase" }
+        - type: object
+          properties:
+            kind: { type: string, enum: [s3_role, s3_access_key] }
+            role_arn: { type: [string, "null"] }
+            read_only: { type: boolean }
+            used_for_managed_storage: { type: boolean }
+    CreateStorageCredential:
+      type: object
+      required: [name, kind]
+      properties:
+        name: { type: string }
+        kind: { type: string, enum: [s3_role, s3_access_key] }
+        role_arn: { type: string }
+        access_key_id: { type: string, description: s3_access_key only (dev/RustFS); never returned. }
+        secret_access_key: { type: string, description: Never returned or audited. }
+        read_only: { type: boolean }
+        comment: { type: string }
+    UpdateStorageCredential: { type: object, properties: { new_name: { type: string }, owner: { type: string }, comment: { type: string }, read_only: { type: boolean } } }
+    ExternalLocation:
+      allOf:
+        - { $ref: "#/components/schemas/UcObjectBase" }
+        - type: object
+          properties:
+            url: { type: string }
+            credential_name: { type: string }
+            read_only: { type: boolean }
+    CreateExternalLocation:
+      type: object
+      required: [name, url, credential_name]
+      properties:
+        name: { type: string }
+        url: { type: string, description: "s3://bucket/prefix; may not overlap another external location or a managed storage root." }
+        credential_name: { type: string, description: Needs CREATE EXTERNAL LOCATION on this storage credential too. }
+        read_only: { type: boolean }
+        comment: { type: string }
+    UpdateExternalLocation: { type: object, properties: { new_name: { type: string }, owner: { type: string }, comment: { type: string }, read_only: { type: boolean }, url: { type: string } } }
+    Connection:
+      allOf:
+        - { $ref: "#/components/schemas/UcObjectBase" }
+        - type: object
+          properties:
+            connection_type: { type: string, enum: [POSTGRESQL, MYSQL, HTTP, OPENAI_COMPATIBLE, KAFKA] }
+            options: { type: object, additionalProperties: { type: string }, description: "Non-secret options only (host, port, base_url)." }
+            secret_options:
+              type: array
+              description: Where putConnectionSecrets stored secret options - one entry per data plane, names only (never values); a workspace on another data plane needs them set there too.
+              items: { type: object, required: [data_plane_id, names, updated_at], properties: { data_plane_id: { type: string, format: uuid }, names: { type: array, items: { type: string } }, updated_at: { type: integer } } }
+    CreateConnection:
+      type: object
+      required: [name, connection_type, options]
+      properties:
+        name: { type: string }
+        connection_type: { type: string, enum: [POSTGRESQL, MYSQL, HTTP, OPENAI_COMPATIBLE, KAFKA], description: "OPENAI_COMPATIBLE holds an AI provider key (ADR-026). KAFKA reaches a Kafka-protocol broker - Redpanda or Kafka - with options bootstrap_servers, security_protocol, sasl_mechanism, flavor (redpanda|kafka), schema_registry_url and username; sasl_password goes through putConnectionSecrets (ADR-031)." }
+        options: { type: object, additionalProperties: { type: string }, description: "Non-secret options only (host, port, base_url). An option whose name contains password, api_key, token, secret, client_secret, private_key or secret_access_key (case-insensitive) is INVALID_PARAMETER_VALUE - send secrets with putConnectionSecrets." }
+        comment: { type: string }
+    UpdateConnection: { type: object, properties: { new_name: { type: string }, owner: { type: string }, comment: { type: string }, options: { type: object, additionalProperties: { type: string } } } }
+    ServiceCredential:
+      allOf:
+        - { $ref: "#/components/schemas/UcObjectBase" }
+        - type: object
+          properties:
+            purpose: { type: string, enum: [SERVICE] }
+            role_arn: { type: [string, "null"] }
+    CreateServiceCredential:
+      type: object
+      required: [name, role_arn]
+      properties:
+        name: { type: string }
+        role_arn: { type: string }
+        comment: { type: string }
+    UpdateServiceCredential: { type: object, properties: { new_name: { type: string }, owner: { type: string }, comment: { type: string } } }
+    ScimUser:
+      type: object
+      properties:
+        id: { type: string }
+        userName: { type: string }
+        displayName: { type: string }
+        active: { type: boolean }
+        groups: { type: array, items: { type: object, properties: { value: { type: string }, display: { type: string } } } }
+        roles: { type: array, description: "Account-level roles (business-spec actors.account_admin). Set with a SCIM PATCH on path roles; only account_admin exists.", items: { type: object, properties: { value: { type: string, enum: [account_admin] } } } }
+    ScimServicePrincipal:
+      type: object
+      properties:
+        id: { type: string }
+        applicationId: { type: string, format: uuid }
+        displayName: { type: string }
+        active: { type: boolean }
+        groups: { type: array, items: { type: object, properties: { value: { type: string }, display: { type: string } } } }
+        roles: { type: array, description: "Account-level roles (business-spec actors.account_admin). Set with a SCIM PATCH on path roles; only account_admin exists.", items: { type: object, properties: { value: { type: string, enum: [account_admin] } } } }
+    ServicePrincipalSecret:
+      type: object
+      required: [id, status, create_time]
+      properties:
+        id: { type: string }
+        secret: { type: string, description: Only in the createServicePrincipalSecret response. }
+        secret_hash: { type: string, description: "Last characters, for recognition." }
+        status: { type: string, enum: [ACTIVE, EXPIRED] }
+        create_time: { type: integer }
+        expire_time: { type: integer }
+    RuleSet:
+      type: object
+      required: [name, etag, grant_rules]
+      properties:
+        name: { type: string }
+        etag: { type: string }
+        grant_rules:
+          type: array
+          items:
+            type: object
+            required: [role, principals]
+            properties:
+              role: { type: string, enum: [GROUP_MANAGER, GROUP_ASSUMER, SERVICE_PRINCIPAL_MANAGER, SERVICE_PRINCIPAL_USER] }
+              principals: { type: array, items: { type: string, description: "users/<name>, groups/<name> or servicePrincipals/<application_id>" } }
+    WorkspaceAssignment:
+      type: object
+      required: [principal, principal_type, entitlements]
+      properties:
+        principal: { type: string }
+        principal_type: { type: string, enum: [user, service_principal, group] }
+        entitlements: { type: array, items: { type: string } }
+        effective_entitlements: { type: array, items: { type: string }, description: Direct plus inherited through groups. }
+    ObjectPermissions:
+      type: object
+      required: [object_type, object_id, access_control_list]
+      properties:
+        object_type: { type: string }
+        object_id: { type: string }
+        access_control_list:
+          type: array
+          items:
+            type: object
+            required: [principal, all_permissions]
+            properties:
+              principal: { type: string }
+              principal_type: { type: string, enum: [user, service_principal, group] }
+              all_permissions:
+                type: array
+                items:
+                  type: object
+                  required: [permission_level, inherited]
+                  properties:
+                    permission_level: { type: string }
+                    inherited: { type: boolean }
+                    inherited_from_object: { type: array, items: { type: string } }
+    ObjectAclUpdate:
+      type: object
+      required: [access_control_list]
+      properties:
+        access_control_list:
+          type: array
+          items:
+            type: object
+            required: [principal, permission_level]
+            properties:
+              principal: { type: string }
+              permission_level: { type: string }
+    ComputePolicy:
+      type: object
+      required: [name]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        engines: { type: array, items: { type: string, enum: [duckdb, spark, trino] } }
+        sizes: { type: array, items: { $ref: "#/components/schemas/ComputeSize" } }
+        max_workers: { type: integer, minimum: 1 }
+        allow_serverless: { type: boolean }
+        max_auto_stop_minutes: { type: integer, minimum: 0 }
+    SecretScope:
+      type: object
+      required: [name]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        created_by: { type: string }
+    PersonalAccessToken:
+      type: object
+      required: [id, created_at]
+      properties:
+        id: { type: string }
+        token_value: { type: string, description: Only in the createToken response. }
+        comment: { type: [string, "null"] }
+        owner: { type: string }
+        created_at: { type: integer }
+        expires_at: { type: [integer, "null"] }
+    ServedEntity:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string }
+        entity_name: { type: string, description: "catalog.schema.model for a model version, or the connection name for an external model." }
+        entity_version: { type: string, description: Version number or alias (model_version). }
+        external_model: { type: [object, "null"], properties: { connection: { type: string }, provider_model: { type: string }, task: { type: string, enum: [chat, completions, embeddings] } } }
+        compute_size: { type: string, enum: [Small, Medium, Large] }
+        scale_to_zero: { type: boolean }
+    ServingEndpointConfig:
+      type: object
+      required: [served_entities]
+      properties:
+        served_entities: { type: array, minItems: 1, items: { $ref: "#/components/schemas/ServedEntity" } }
+        traffic: { type: array, items: { type: object, properties: { served_entity: { type: string }, percentage: { type: integer, minimum: 0, maximum: 100 } } } }
+        rate_limits: { type: array, items: { type: object, properties: { key: { type: string, enum: [endpoint, principal] }, calls: { type: integer }, tokens: { type: integer }, renewal_period: { type: string, enum: [minute] } } } }
+        usage_tracking: { type: boolean }
+        payload_logging: { type: boolean, description: Payloads go only to system.ai.gateway_requests in the workspace's lake. }
+        guardrails: { type: [object, "null"], properties: { blocked_keywords: { type: array, items: { type: string } }, pii: { type: string, enum: [none, block, mask] } } }
+    CreateServingEndpoint:
+      allOf:
+        - { $ref: "#/components/schemas/ServingEndpointConfig" }
+        - type: object
+          required: [name]
+          properties:
+            name: { type: string }
+    ServingEndpoint:
+      type: object
+      required: [id, name, state, config, creator]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        state: { type: string, enum: [NOT_READY, READY, UPDATE_FAILED, STOPPED] }
+        config: { $ref: "#/components/schemas/ServingEndpointConfig" }
+        creator: { type: string, description: Recorded at creation; whose EXECUTE is checked. }
+        caller_level: { type: [string, "null"], enum: [CAN_VIEW, CAN_QUERY, CAN_MANAGE, null] }
+        created_at: { type: integer }
+    VectorSearchEndpoint:
+      type: object
+      required: [id, name, state]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        state: { type: string, enum: [PROVISIONING, ONLINE, OFFLINE] }
+        index_count: { type: integer }
+        creator: { type: string }
+        caller_level: { type: [string, "null"], enum: [CAN_USE, CAN_MANAGE, null] }
+    CreateVectorIndex:
+      type: object
+      required: [name, endpoint_name, source_table, primary_key, embedding_source_column]
+      properties:
+        name: { type: string, description: catalog.schema.index }
+        endpoint_name: { type: string }
+        source_table: { type: string }
+        primary_key: { type: string }
+        embedding_source_column: { type: string, description: "Text column to embed, or a vector column with embedding_dimension." }
+        embedding_endpoint: { type: string, description: Serving endpoint that embeds text (the creator needs CAN_QUERY). }
+        embedding_dimension: { type: integer }
+        sync: { type: string, enum: [triggered, continuous], default: triggered }
+    VectorIndex:
+      type: object
+      required: [name, endpoint_name, source_table, status]
+      properties:
+        name: { type: string }
+        endpoint_name: { type: string }
+        source_table: { type: string }
+        primary_key: { type: string }
+        status: { type: string, enum: [PROVISIONING, ONLINE, SYNCING, FAILED] }
+        indexed_rows: { type: integer }
+        last_synced_snapshot: { type: [integer, "null"] }
+    FeatureTable:
+      type: object
+      required: [full_name, primary_keys]
+      properties:
+        full_name: { type: string }
+        primary_keys: { type: array, items: { type: string } }
+        timestamp_key: { type: [string, "null"] }
+        owner: { type: string }
+        comment: { type: [string, "null"] }
+    EngineInfo:
+      type: object
+      required: [name, tier, kinds, run_modes, enforces_policies]
+      properties:
+        name: { type: string, enum: [duckdb, spark, trino] }
+        tier: { type: string, enum: [native, add_on] }
+        kinds: { type: array, items: { type: string, enum: [job_pool, sql_warehouse] } }
+        run_modes: { type: array, items: { type: string, enum: [managed, attached] } }
+        enforces_policies: { type: boolean, description: false = reads policy-protected tables only through marts. }
+        version: { type: [string, "null"], description: Engine version a managed compute runs. }
+    ComputeSize:
+      type: string
+      enum: [2X-Small, X-Small, Small, Medium, Large]
+    CreateCompute:
+      type: object
+      required: [name, engine, kind]
+      properties:
+        name: { type: string }
+        engine: { type: string, enum: [duckdb, spark, trino] }
+        kind: { type: string, enum: [job_pool, sql_warehouse] }
+        run_mode: { type: string, enum: [managed, attached], default: managed }
+        placement: { type: string, enum: [classic, serverless], default: classic, description: serverless is DuckDB only and not in hybrid. }
+        size: { $ref: "#/components/schemas/ComputeSize" }
+        max_workers: { type: integer, minimum: 1, default: 1 }
+        auto_stop_minutes: { type: integer, minimum: 0, default: 30 }
+    Compute:
+      type: object
+      required: [id, name, engine, kind, run_mode, placement, state, owner, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        engine: { type: string, enum: [duckdb, spark, trino] }
+        kind: { type: string, enum: [job_pool, sql_warehouse] }
+        run_mode: { type: string, enum: [managed, attached] }
+        placement: { type: string, enum: [classic, serverless] }
+        size: { oneOf: [{ $ref: "#/components/schemas/ComputeSize" }, { type: "null" }], description: null for attached computes. }
+        max_workers: { type: integer }
+        auto_stop_minutes: { type: integer }
+        state: { type: string, enum: [stopped, starting, running, stopping, error] }
+        state_message: { type: [string, "null"] }
+        running_jobs: { type: integer }
+        queued_jobs: { type: integer }
+        principal: { type: [string, "null"], description: The compute principal of an attached compute. }
+        last_heartbeat_at: { type: [integer, "null"], description: epoch ms }
+        caller_level: { type: [string, "null"], enum: [CAN_USE, CAN_MONITOR, CAN_MANAGE, IS_OWNER, null], description: "The caller's highest ACL level on the compute, group grants included; workspace admins get CAN_MANAGE (IS_OWNER when they own it)." }
+        owner: { type: string }
+        created_at: { type: integer, description: epoch ms }
+        created_by: { type: string }
+    ComputeConnection:
+      type: object
+      required: [engine, principal, client_id, uc_url, iceberg_rest_url, catalogs, properties]
+      properties:
+        engine: { type: string, enum: [spark, trino] }
+        principal: { type: string }
+        client_id: { type: string }
+        uc_url: { type: string }
+        iceberg_rest_url: { type: string }
+        catalogs: { type: array, items: { type: string }, description: Catalogs the principal can currently use from this workspace. }
+        properties:
+          type: object
+          additionalProperties: { type: string }
+          description: Engine settings to paste - spark.sql.catalog.<name>.* for Spark, an iceberg connector catalog file for Trino - with the secret left as a placeholder.
+    MetastoreInfo:
+      type: object
+      required: [metastore_id, name, owner, storage_root, external_access_enabled, workspaces]
+      properties:
+        metastore_id: { type: string, format: uuid }
+        name: { type: string }
+        region: { type: [string, "null"] }
+        owner: { type: string, description: Metastore admin (user or group). }
+        storage_root: { type: string, description: Default storage root of managed catalogs. }
+        external_access_enabled: { type: boolean }
+        catalog_count: { type: integer }
+        workspaces:
+          type: array
+          items:
+            type: object
+            required: [id, name]
+            properties:
+              id: { type: string, format: uuid }
+              name: { type: string }
+        created_at: { type: integer, description: epoch ms }
+        created_by: { type: string }
+        updated_at: { type: [integer, "null"] }
+    CreatedAccount:
+      allOf:
+        - $ref: "#/components/schemas/Account"
+        - type: object
+          properties:
+            deployment_token: { type: string, description: byoc only - shown once; the deployment presents it as `deployment:<token>`. }
+    DataPlane:
+      type: object
+      required: [id, name, kind, agents]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        kind: { type: string, enum: [managed, customer] }
+        gateway_url: { type: [string, "null"], description: "Base URL of this data plane's query gateway, set at registration; null = the platform default (LAKE_GATEWAY_URL)." }
+        ai_gateway_url: { type: [string, "null"], description: "Phase 10 - base URL of this data plane's AI gateway; null = the platform default (LAKE_AI_GATEWAY_URL)." }
+        agents:
+          type: array
+          items:
+            type: object
+            required: [identity, revoked]
+            properties:
+              identity: { type: string, description: Certificate CN. }
+              revoked: { type: boolean }
+              connected: { type: boolean }
+              last_heartbeat_at: { type: [integer, "null"], description: epoch ms }
+    DeploymentReport:
+      type: object
+      required: [version, healthy]
+      properties:
+        version: { type: string }
+        healthy: { type: boolean }
+        workspace_count: { type: integer }
+        connected_agents: { type: integer }
+        usage: { type: object, additionalProperties: { type: number }, description: Billing meters by name; no customer names. }
+    Account:
+      type: object
+      required: [id, name, status, deployment_mode, created_at, workspace_count]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        display_name: { type: [string, "null"] }
+        status: { type: string, enum: [active, suspended] }
+        deployment_mode: { type: string, enum: [saas, hybrid, byoc] }
+        region: { type: [string, "null"] }
+        workspace_count: { type: integer, description: "For byoc, as last reported by its deployment." }
+        deployment:
+          type: [object, "null"]
+          description: byoc only - the account's dedicated deployment as the platform sees it (health and usage only).
+          properties:
+            release_channel: { type: string }
+            version: { type: [string, "null"] }
+            last_seen_at: { type: [integer, "null"], description: epoch ms of its last pull or health report. }
+        created_at: { type: integer, description: epoch ms }
+        suspended_at: { type: [integer, "null"], description: epoch ms }
+        first_admin: { type: string, description: The first account admin named at creation; a byoc deployment seeds it from getDeploymentRecord. }
+        quotas: { $ref: "#/components/schemas/AccountQuotas" }
+        products: { type: array, items: { type: string, enum: [lakehouse, ai] } }
+        engines: { type: array, items: { type: string, enum: [spark, trino] }, description: Enabled add-on engines. }
+        usage:
+          type: object
+          properties:
+            workspaces: { type: integer }
+            workspaces_created_last_24h: { type: integer }
+            running_workers: { type: integer, description: "Phase 6 - workers of running managed computes counted against max_running_workers." }
+    AccountQuotas:
+      type: object
+      description: business-spec tenancy.quotas; absent fields keep their default (create) or current value (update).
+      properties:
+        max_workspaces: { type: integer, minimum: 0 }
+        workspace_creations_per_day: { type: integer, minimum: 0 }
+        max_running_workers: { type: integer, minimum: 0, description: "Phase 6 - workers of the account's running managed computes, workspace default computes excluded (default 64)." }
+    AuditEvent:
+      type: object
+      description: One API call (business-spec audit). Never carries table data, query text, job SQL, tokens or credentials.
+      required: [event_id, event_time, service, action, method, path, status_code, internal]
+      properties:
+        event_id: { type: string, format: uuid }
+        event_time: { type: integer, format: int64, description: epoch ms }
+        workspace_id: { type: [string, "null"], format: uuid, description: The calling workspace; null when the call failed authentication. }
+        principal: { type: [string, "null"], description: null when the call failed authentication. }
+        internal: { type: boolean, description: A platform job worker acting for the principal (identity.rules). }
+        job_id: { type: [string, "null"], format: uuid, description: The job a job token belongs to. }
+        source_address: { type: [string, "null"], description: Peer address of the connection; forwarded headers are not trusted. }
+        user_agent: { type: [string, "null"], description: Cut off past 256 characters. }
+        service: { type: string, description: "The operation's first API tag (catalog, permissions, jobs, ...); unknown for a path no operation serves." }
+        action: { type: string, description: "The operationId, or unknown for a path no operation serves." }
+        method: { type: string }
+        path: { type: string, description: Request path without the query string. }
+        status_code: { type: integer }
+        error_code: { type: [string, "null"], description: "The error code of an error response (ErrorResponse error_code, Iceberg error type, or SCIM scimType)." }
+        request_params: { type: [object, "null"], description: "JSON body of an operation marked x-audit-request-body; {truncated: true} past 16 KiB or when the body is not JSON." }
+    AuditEventList:
+      type: object
+      required: [events]
+      properties:
+        events: { type: array, items: { $ref: "#/components/schemas/AuditEvent" } }
+        next_page_token: { type: string, description: Absent on the last page. }
+    SystemTables:
+      type: object
+      required: [catalog, tables]
+      properties:
+        catalog: { type: string, description: Name of the system catalog (system). }
+        tables:
+          type: array
+          items:
+            type: object
+            required: [full_name, key_columns, columns, pending_rows]
+            properties:
+              full_name: { type: string, description: "system.<schema>.<table>" }
+              key_columns: { type: array, items: { type: string } }
+              columns:
+                type: array
+                items:
+                  type: object
+                  required: [name, type]
+                  properties:
+                    name: { type: string }
+                    type: { type: string, enum: [string, long, int, boolean, timestamp] }
+              pending_rows: { type: integer, description: Source rows recorded but not yet exported. }
+              last_exported_at: { type: [integer, "null"], description: epoch ms of the last export that committed. }
+              last_job:
+                type: [object, "null"]
+                description: The newest system_export job of this table.
+                properties:
+                  id: { type: string, format: uuid }
+                  status: { type: string, enum: [pending, running, succeeded, failed, cancelled] }
     DataPlanes:
       type: object
       required: [deployment_mode, agents]
       properties:
-        deployment_mode: { type: string, enum: [saas, hybrid] }
+        deployment_mode: { type: string, enum: [saas, hybrid, byoc] }
         agents:
           type: array
           description: One entry per open agent stream, by agent id.
@@ -2065,6 +5513,7 @@ components:
         id: { type: string, format: uuid }
         displayName: { type: string }
         members: { type: array, items: { $ref: "#/components/schemas/ScimMember" } }
+        roles: { type: array, description: "Account-level roles (business-spec actors.account_admin). Set with a SCIM PATCH on path roles; only account_admin exists.", items: { type: object, properties: { value: { type: string, enum: [account_admin] } } } }
         meta:
           type: object
           properties:
@@ -2092,7 +5541,7 @@ components:
             required: [op]
             properties:
               op: { type: string, enum: [add, remove, replace, Add, Remove, Replace] }
-              path: { type: string, description: 'members, members[value eq "<name>"] or displayName; absent = value is a partial resource.' }
+              path: { type: string, description: 'members, members[value eq "<name>"], displayName or roles (value [{value: account_admin}]; only an ACCOUNT_ADMIN may change roles, and removing the last account admin is FAILED_PRECONDITION); absent = value is a partial resource.' }
               value: {}
     ScimErrorResponse:
       type: object
@@ -2276,19 +5725,26 @@ components:
       description: >-
         token = base64url(claims JSON) "." base64url(HMAC-SHA256(key, first
         segment)), base64url without padding; key = UTF-8 bytes of
-        LAKE_DATA_TOKEN_KEY; claims exactly {sub: principal uuid, ws:
-        workspace uuid, exp: epoch seconds}, exp at most 15 minutes ahead.
-        The principal uuid is UUIDv5(NAMESPACE_URL, "noddle-lake:user:<name>"),
-        the id authz tuples use.
+        LAKE_DATA_TOKEN_KEY; claims {sub: principal uuid, ws: workspace
+        uuid, exp: epoch seconds}, exp at most 15 minutes ahead, plus from
+        phase 5 (ADR-024) {acc: account uuid, fga_store: the account's
+        OpenFGA store id}, so the gateway checks in the caller's own store
+        and never falls back to a built-in account. Until the phase-5
+        metastore issues them, a gateway configured with LAKE_OPENFGA_STORE
+        accepts a token without them as the bootstrap account's. The
+        principal uuid is UUIDv5(NAMESPACE_URL, "noddle-lake:user:<name>"),
+        the id authz tuples use; it is unique within an account, which is
+        enough because every account has its own OpenFGA store.
       properties:
         token: { type: string }
         expires_at: { type: integer, description: epoch ms }
         gateway_url: { type: string, description: Base URL of the query gateway (LAKE_GATEWAY_URL). }
+        ai_gateway_url: { type: [string, "null"], description: "Phase 10 - base URL of the AI gateway of the workspace's data plane; null when the workspace has no ai product." }
     CreateMart:
       type: object
       required: [name, source_table]
       properties:
-        name: { type: string, description: Serving-engine table name, unique in the workspace. }
+        name: { type: string, description: "Serving-engine table name, unique in the workspace." }
         source_table: { type: string, description: catalog.schema.table of an Iceberg table with a snapshot. }
     Mart:
       type: object
@@ -2320,7 +5776,10 @@ components:
         name: { type: string }
         workspace_id: { type: string, format: uuid }
         owner: { type: string }
-        state: { type: string, enum: [PROVISIONING, AVAILABLE] }
+        state: { type: string, enum: [PROVISIONING, AVAILABLE, STOPPING, STOPPED, STARTING], description: "STOPPING, STOPPED and STARTING from phase 8 (setDatabaseInstanceState)." }
+        capacity: { type: string, enum: [CU_1, CU_2, CU_4, CU_8], description: "Phase 8 - CU_1 when absent." }
+        backup_retention_days: { type: integer, minimum: 1, maximum: 35, description: "Phase 8 - scheduled backups run daily and are kept this long (7 when absent)." }
+        caller_level: { type: [string, "null"], enum: [CAN_USE, CAN_MANAGE, IS_OWNER, null], description: "Phase 8 - the caller's highest ACL level on the instance, group grants included." }
         database: { type: string, description: "Postgres database name, db_<id without dashes>. Connection details stay in the data plane." }
         last_job_id: { type: string, format: uuid }
         created_at: { type: integer }

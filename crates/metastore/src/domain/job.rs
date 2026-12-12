@@ -5,7 +5,7 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::DomainError;
+use lake_kernel::domain::DomainError;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JobStatus {
@@ -67,10 +67,17 @@ pub enum JobKind {
     ChangeFeed,
     /// Create or drop the Postgres database behind a database instance.
     OltpProvision,
+    /// Merge a batch of the platform's own records into a system table
+    /// (business-spec system_catalog); queued by the scheduler only.
+    SystemExport,
+    /// Build a vector index from its source table's snapshot (business-spec
+    /// ai.vector_search); queued by the vector index operations only.
+    VectorSync,
 }
 
 impl JobKind {
-    pub const ALL: [JobKind; 10] = [
+    /// The kinds openapi Job.kind lists.
+    pub const ALL: [JobKind; 12] = [
         JobKind::Ingest,
         JobKind::Transform,
         JobKind::QualityScan,
@@ -81,25 +88,34 @@ impl JobKind {
         JobKind::SyncTable,
         JobKind::ChangeFeed,
         JobKind::OltpProvision,
+        JobKind::SystemExport,
+        JobKind::VectorSync,
     ];
 
     /// Kinds a data-plane agent can run today; other kinds wait for their runner.
-    pub const AGENT_KINDS: [JobKind; 5] = [
+    pub const AGENT_KINDS: [JobKind; 7] = [
         JobKind::Sql,
         JobKind::ServeCopy,
         JobKind::SyncTable,
         JobKind::ChangeFeed,
         JobKind::OltpProvision,
+        JobKind::SystemExport,
+        JobKind::VectorSync,
     ];
 
     /// Kinds only the service owning their record queues (createMart and
-    /// refreshMart, the oltp operations), after its own checks; submitJob
-    /// refuses them (contracts/openapi.yaml submitJob, security review
-    /// 2026-12-11 finding 1).
+    /// refreshMart, the oltp operations, the system-table scheduler), after
+    /// its own checks; submitJob refuses them (contracts/openapi.yaml
+    /// submitJob, security review 2026-12-11 finding 1).
     pub fn is_internal(self) -> bool {
         matches!(
             self,
-            JobKind::ServeCopy | JobKind::SyncTable | JobKind::ChangeFeed | JobKind::OltpProvision
+            JobKind::ServeCopy
+                | JobKind::SyncTable
+                | JobKind::ChangeFeed
+                | JobKind::OltpProvision
+                | JobKind::SystemExport
+                | JobKind::VectorSync
         )
     }
 
@@ -115,6 +131,8 @@ impl JobKind {
             JobKind::SyncTable => "sync_table",
             JobKind::ChangeFeed => "change_feed",
             JobKind::OltpProvision => "oltp_provision",
+            JobKind::SystemExport => "system_export",
+            JobKind::VectorSync => "vector_sync",
         }
     }
 
@@ -305,6 +323,8 @@ fn required_fields(kind: JobKind) -> (&'static [&'static str], &'static [&'stati
             &[],
         ),
         JobKind::OltpProvision => (&["instance_id", "database"], &[]),
+        JobKind::SystemExport => (&["system_table"], &["from_cursor", "to_cursor"]),
+        JobKind::VectorSync => (&["index_id", "catalog", "source_table"], &["snapshot_id"]),
         _ => (&[], &[]),
     }
 }
@@ -410,7 +430,14 @@ mod tests {
             .collect();
         assert_eq!(
             internal,
-            ["serve_copy", "sync_table", "change_feed", "oltp_provision"]
+            [
+                "serve_copy",
+                "sync_table",
+                "change_feed",
+                "oltp_provision",
+                "system_export",
+                "vector_sync"
+            ]
         );
     }
 

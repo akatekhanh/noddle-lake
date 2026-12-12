@@ -87,3 +87,32 @@ fn absolute(path: PathBuf) -> PathBuf {
         repo_root().join(path)
     }
 }
+
+/// A short id of this test process, shared by every name it makes for
+/// things that outlive it (agent identities, accounts).
+pub fn run_id() -> &'static str {
+    static RUN: OnceLock<String> = OnceLock::new();
+    RUN.get_or_init(|| uuid::Uuid::new_v4().simple().to_string()[..8].to_string())
+}
+
+/// An agent identity of this run for `role`: `agent-e2e-<run>-<role>`.
+/// Identities are platform-unique and a revoked one is never accepted
+/// again (business-spec tenancy.data_planes), so each run makes new ones.
+pub fn run_agent(role: &str) -> String {
+    format!("agent-e2e-{}-{role}", run_id())
+}
+
+/// Directory with a client certificate for `name` (CN = `name`), signed by
+/// the dev CA: dev/pki for the set's own agents (agent-1, agent-2), else a
+/// per-run directory under the target dir, so no run adds files to dev/pki.
+pub fn agent_cert_dir(name: &str) -> Result<PathBuf> {
+    let dev = pki()?.dir;
+    if dev.join(format!("{name}.pem")).exists() && !name.starts_with("agent-e2e-") {
+        return Ok(dev);
+    }
+    let dir = target_dir()?.join("e2e-pki");
+    if !dir.join(format!("{name}.pem")).exists() {
+        crate::pki::issue_agent(&dev, &dir, name)?;
+    }
+    Ok(dir)
+}

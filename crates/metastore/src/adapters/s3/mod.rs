@@ -8,9 +8,10 @@ use async_trait::async_trait;
 use chrono::Utc;
 
 use super::sigv4::{SignedRequest, SigningKey, sign, uri_encode};
-use crate::application::{AppError, AppResult};
-use crate::domain::securable::split_s3_url;
-use crate::ports::MetadataStore;
+use lake_catalog::domain::securable::split_s3_url;
+use lake_catalog::ports::MetadataStore;
+use lake_kernel::application::{AppError, AppResult};
+use lake_kernel::domain::Tenant;
 
 /// Credentials for one S3 identity (service keys, or vended session keys).
 #[derive(Clone, Debug)]
@@ -142,7 +143,7 @@ fn object_of(location: &str) -> AppResult<(String, String)> {
 
 #[async_trait]
 impl MetadataStore for S3MetadataStore {
-    async fn write(&self, location: &str, body: Vec<u8>) -> AppResult<()> {
+    async fn write(&self, _tenant: Tenant, location: &str, body: Vec<u8>) -> AppResult<()> {
         let (bucket, key) = object_of(location)?;
         let status = self.client.put(&bucket, &key, body).await?;
         if !status.is_success() {
@@ -153,7 +154,7 @@ impl MetadataStore for S3MetadataStore {
         Ok(())
     }
 
-    async fn read(&self, location: &str) -> AppResult<Vec<u8>> {
+    async fn read(&self, _tenant: Tenant, location: &str) -> AppResult<Vec<u8>> {
         let (bucket, key) = object_of(location)?;
         match self.client.get(&bucket, &key).await? {
             Ok(bytes) => Ok(bytes),

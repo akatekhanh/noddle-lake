@@ -8,6 +8,7 @@ import { workspaceRoot } from "@/consoles/workspace/areas";
 import { formatCount, formatTimestamp, includesText } from "@/lib/format";
 import type { AccountWorkspace } from "@/lib/api/types";
 import { useUrlState } from "@/lib/url-state";
+import { AccountOverviewCard } from "../overview/account-overview-card";
 import { useAccountWorkspaces } from "../queries";
 import { CreateWorkspaceDialog } from "./create-workspace-dialog";
 import { MembersSlideOver } from "./members-slide-over";
@@ -25,7 +26,7 @@ const columns: Column<AccountWorkspace>[] = [
       <Link
         href={`${workspaceRoot(row.name)}/catalog`}
         onClick={(event) => event.stopPropagation()}
-        className="text-xs font-medium text-ink underline decoration-ochre underline-offset-4"
+        className="text-xs font-medium text-accent underline decoration-accent/40 underline-offset-4 hover:decoration-accent"
       >
         Open
       </Link>
@@ -54,6 +55,9 @@ export function WorkspacesPage() {
           </Button>
         }
       />
+      <div className="pb-4">
+        <AccountOverviewCard />
+      </div>
       <Toolbar search={{ value: filter, onChange: (value) => patch({ q: value, page: null }), placeholder: "Filter workspaces" }} />
       <Card flush>
         <DataTable

@@ -1,53 +1,68 @@
-//! The query gateway under test: one per test binary, on LAKE_E2E_GATEWAY_PORT
-//! (default 8486), sharing the data-token key with the metastore.
+//! The main data plane's gateways under test, one pair per test binary,
+//! sharing the data-token key with the metastore: the query gateway on
+//! LAKE_E2E_GATEWAY_PORT (default 8486) and the AI gateway on
+//! LAKE_E2E_AI_GATEWAY_PORT (default 8488), with the plane's secret store,
+//! statement log and payload log under `<target>/e2e-plane-main`. They
+//! serve every account of the e2e metastore whose workspaces run on the
+//! managed plane (saas accounts); a hybrid account's plane and the byoc
+//! deployment start their own (`plane`, `byoc`).
 
-use super::build::{Profile, binary, target_dir};
 use super::env::Env;
-use super::keys::{keys, serving_secret_dir};
 use super::metastore::{self, gateway_listen};
-use super::process::{Watched, wait_for_port};
+use super::plane::{GatewaySpec, PlaneDirs, start_gateways};
 use anyhow::Result;
 use std::sync::OnceLock;
-use std::time::Duration;
 
-/// Base URL of the gateway (started once per test binary).
-pub fn url() -> Result<String> {
-    static STARTED: OnceLock<Result<(String, u32), String>> = OnceLock::new();
+/// Where the main plane's AI gateway listens (the metastore hands it out
+/// and the managed agents embed through it).
+pub fn ai_listen(env: &Env) -> String {
+    format!("127.0.0.1:{}", env.or("LAKE_E2E_AI_GATEWAY_PORT", "8488"))
+}
+
+/// The main plane's directories.
+pub fn main_dirs() -> Result<PlaneDirs> {
+    PlaneDirs::new("main")
+}
+
+fn port_of(addr: &str) -> u16 {
+    addr.rsplit(':')
+        .next()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(0)
+}
+
+/// Base URLs of both gateways (started once per test binary).
+fn both() -> Result<(String, String)> {
+    static STARTED: OnceLock<Result<(String, String), String>> = OnceLock::new();
     STARTED
         .get_or_init(|| start().map_err(|e| format!("{e:#}")))
         .clone()
-        .map(|(url, _)| url)
         .map_err(anyhow::Error::msg)
 }
 
-fn start() -> Result<(String, u32)> {
+/// Base URL of the query gateway.
+pub fn url() -> Result<String> {
+    Ok(both()?.0)
+}
+
+/// Base URL of the AI gateway.
+pub fn ai_url() -> Result<String> {
+    Ok(both()?.1)
+}
+
+fn start() -> Result<(String, String)> {
     let env = Env::load();
-    let addr = gateway_listen(&env);
-    let bin = binary(
-        "lake-query-gateway",
-        "lake-query-gateway",
-        "LAKE_GATEWAY_BIN",
-        Profile::Test,
-    )?;
-    let log = target_dir()?.join("lake-query-gateway-e2e.log");
-    let vars = vec![
-        ("LAKE_GATEWAY_LISTEN".to_string(), addr.clone()),
-        (
-            "LAKE_DATA_TOKEN_KEY".to_string(),
-            keys().data_token_key.clone(),
-        ),
-        ("LAKE_OPENFGA_URL".to_string(), env.get("LAKE_OPENFGA_URL")?),
-        ("LAKE_METASTORE_URL".to_string(), metastore::url()?),
-        ("LAKE_CLICKHOUSE_URL".to_string(), env.clickhouse_url()),
-        (
-            "LAKE_SERVING_SECRET_DIR".to_string(),
-            serving_secret_dir()?.display().to_string(),
-        ),
-    ];
-    let watched = Watched::spawn(&bin, &log, &vars)?;
-    wait_for_port(&addr, Duration::from_secs(30), &log)?;
-    let pid = watched.pid()?;
-    // Lives as long as the test process; the watchdog stops it on exit.
-    std::mem::forget(watched);
-    Ok((format!("http://{addr}"), pid))
+    let spec = GatewaySpec {
+        label: "main".into(),
+        dirs: main_dirs()?,
+        metastore_url: metastore::url()?,
+        account_id: None,
+        // The bootstrap account's store, for data tokens that carry no
+        // `fga_store` (as dev/lib/procs.sh). A byoc gateway never gets it.
+        bootstrap_store: Some(env.or("LAKE_OPENFGA_STORE", "noddle-lake")),
+        catalog_url: None,
+        query_port: port_of(&gateway_listen(&env)),
+        ai_port: port_of(&ai_listen(&env)),
+    };
+    Ok(start_gateways(&spec)?.forever())
 }

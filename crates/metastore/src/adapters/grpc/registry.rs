@@ -2,7 +2,7 @@
 //! stream (an agent may hold several). Read by getDataPlanes through the
 //! AgentDirectory port; health only - never job specs or data.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
@@ -15,6 +15,9 @@ use crate::ports::AgentDirectory;
 pub struct AgentRegistry {
     next: AtomicU64,
     streams: Mutex<BTreeMap<u64, ConnectedAgent>>,
+    /// Slots whose identity was revoked: their sessions end at the next
+    /// tick (R-11, "revoking closes its stream at once").
+    closing: Mutex<BTreeSet<u64>>,
 }
 
 /// What an agent says about itself in Hello.
@@ -76,6 +79,23 @@ impl AgentRegistry {
 
     pub(super) fn leave(&self, slot: u64) {
         self.with(|m| m.remove(&slot));
+        self.closing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&slot);
+    }
+
+    /// Whether a stream of `identity` is open (a second one is refused).
+    pub(super) fn is_open(&self, identity: &str) -> bool {
+        self.with(|m| m.values().any(|a| a.agent_id == identity))
+    }
+
+    /// Whether the stream in `slot` must end (its identity was revoked).
+    pub(super) fn must_close(&self, slot: u64) -> bool {
+        self.closing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&slot)
     }
 }
 
@@ -84,6 +104,19 @@ impl AgentDirectory for AgentRegistry {
         let mut agents: Vec<ConnectedAgent> = self.with(|m| m.values().cloned().collect());
         agents.sort_by(|a, b| (&a.agent_id, a.connected_at).cmp(&(&b.agent_id, b.connected_at)));
         agents
+    }
+
+    fn disconnect(&self, identity: &str) {
+        let slots: Vec<u64> = self.with(|m| {
+            m.iter()
+                .filter(|(_, a)| a.agent_id == identity)
+                .map(|(slot, _)| *slot)
+                .collect()
+        });
+        self.closing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend(slots);
     }
 }
 
@@ -109,7 +142,11 @@ mod tests {
         let first = &r.connected()[0];
         assert_eq!((first.free_slots, first.running_jobs), (1, 1));
         assert!(first.last_heartbeat_at.is_some());
+        assert!(r.is_open("b"));
+        r.disconnect("b");
+        assert!(r.must_close(b) && !r.must_close(a));
         r.leave(b);
         assert_eq!(r.connected().len(), 1);
+        assert!(!r.is_open("b") && !r.must_close(b));
     }
 }

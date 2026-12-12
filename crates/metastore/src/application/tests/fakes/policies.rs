@@ -6,9 +6,10 @@ use async_trait::async_trait;
 use uuid::Uuid;
 
 use super::MemUow;
-use crate::application::AppResult;
-use crate::domain::{Policy, TablePolicies};
-use crate::ports::*;
+use lake_catalog::domain::{Policy, TablePolicies};
+use lake_catalog::ports::PolicyRepository;
+use lake_kernel::application::AppResult;
+use lake_kernel::ports::PrincipalRepository;
 
 #[async_trait]
 impl PolicyRepository for MemUow {

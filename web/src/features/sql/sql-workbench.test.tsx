@@ -48,7 +48,8 @@ describe("SqlWorkbench", () => {
     await screen.findByRole("table", { name: "Query results" });
     expect(gateway.calls).toHaveLength(2);
     expect(db.current.dataTokens).toHaveLength(1);
-    await user.click(screen.getByRole("button", { name: "Copy as TSV" }));
+    await user.click(screen.getByRole("button", { name: "Copy" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Copy as TSV" }));
     expect(await screen.findByText("Copied 2 rows as TSV.")).toBeInTheDocument();
     expect(await navigator.clipboard.readText()).toBe("id\tregion\n1\teu\n2\t");
   });

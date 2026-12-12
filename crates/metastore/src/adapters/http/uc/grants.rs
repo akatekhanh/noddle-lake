@@ -10,9 +10,9 @@ use super::super::error::UcError;
 use super::dto::{
     GenerateTemporaryTableCredential, PermissionsList, PermissionsQuery, UpdatePermissions,
 };
-use crate::application::credentials::TableOperation;
-use crate::application::permissions::SecurableRef;
-use crate::ports::VendedCredential;
+use lake_catalog::application::credentials::TableOperation;
+use lake_catalog::application::permissions::SecurableRef;
+use lake_catalog::ports::VendedCredential;
 
 use super::super::iceberg::dto::STORAGE_GRANT_KEY;
 

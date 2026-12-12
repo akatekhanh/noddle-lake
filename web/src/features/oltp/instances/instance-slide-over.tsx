@@ -6,18 +6,20 @@ import { Button, SlideOver, TabPanel, Tabs } from "@/components/kit";
 import type { DatabaseInstance } from "@/lib/api/types";
 import { useSession } from "@/lib/session/session-context";
 import { useUrlState } from "@/lib/url-state";
+import { BackupsTab } from "../backups/backups-tab";
 import { ChangeFeedsTab } from "../feeds/change-feeds-tab";
 import { SyncedTablesTab } from "../synced/synced-tables-tab";
 import { DeleteInstanceDialog } from "./delete-instance-dialog";
+import { InstanceControls } from "./instance-controls";
 import { InstanceFacts } from "./instance-facts";
 import { InstancePermissions } from "./instance-permissions";
 
-const TABS = ["synced", "feeds", "permissions"] as const;
+const TABS = ["synced", "feeds", "backups", "permissions"] as const;
 type Tab = (typeof TABS)[number];
 
 type Props = { instance: DatabaseInstance | null; onClose: () => void };
 
-/** One instance: synced tables, change feeds and permissions in tabs (?itab=). */
+/** One instance: connect, stop / start, then synced tables, change feeds, backups and permissions in tabs (?itab=). */
 export function InstanceSlideOver({ instance, onClose }: Props) {
   const { principal: me } = useSession();
   const { get, patch } = useUrlState();
@@ -43,6 +45,7 @@ export function InstanceSlideOver({ instance, onClose }: Props) {
       {instance ? (
         <>
           <InstanceFacts instance={instance} />
+          <InstanceControls instance={instance} />
           <Tabs
             aria-label="Instance sections"
             value={tab}
@@ -50,6 +53,7 @@ export function InstanceSlideOver({ instance, onClose }: Props) {
             items={[
               { value: "synced", label: "Synced tables" },
               { value: "feeds", label: "Change feeds" },
+              { value: "backups", label: "Backups" },
               { value: "permissions", label: "Permissions" },
             ]}
           >
@@ -58,6 +62,9 @@ export function InstanceSlideOver({ instance, onClose }: Props) {
             </TabPanel>
             <TabPanel value="feeds">
               <ChangeFeedsTab instance={instance} />
+            </TabPanel>
+            <TabPanel value="backups">
+              <BackupsTab instance={instance} />
             </TabPanel>
             <TabPanel value="permissions">
               <InstancePermissions instance={instance} />

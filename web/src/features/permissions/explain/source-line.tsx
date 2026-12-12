@@ -21,7 +21,7 @@ function Where({ source }: { source: PrivilegeSource }) {
     <>
       {source.securable_type}{" "}
       {href ? (
-        <Link href={href} className="underline decoration-parchment underline-offset-2 hover:decoration-ochre">
+        <Link href={href} className="underline decoration-border underline-offset-2 hover:decoration-accent">
           {name}
         </Link>
       ) : (

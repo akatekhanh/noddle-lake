@@ -3,7 +3,7 @@ title: Web console
 description: The account console and the workspace console - what shipped in each area, and the known gaps.
 ---
 
-The web console ships as two consoles in one Next.js app (ADR-012) on port 3470 of the local stack: an account console for `ACCOUNT_ADMIN`s and a workspace console for the members of each workspace. Both are built from one compact UI kit on Tailwind CSS and Radix primitives (ADR-023), in the monochrome palette of `architecture.yaml#ui`. See the [Tour of the web console](/get-started/tour-of-the-web-console/) for a walkthrough with screenshots.
+The web console ships as two consoles in one Next.js app (ADR-012) on port 3470 of the local stack: an account console for `ACCOUNT_ADMIN`s and a workspace console for the members of each workspace. Both are built from one compact UI kit on Tailwind CSS and Radix primitives (ADR-023), in the palette of `architecture.yaml#ui` (neutral, with the Noddle violet accent). See the [Tour of the web console](/get-started/tour-of-the-web-console/) for a walkthrough with screenshots.
 
 ## Shipped
 

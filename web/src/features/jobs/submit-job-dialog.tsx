@@ -90,7 +90,7 @@ export function SubmitJobDialog({ open, onOpenChange }: Props) {
             aria-invalid={sqlError ? true : undefined}
           />
         </Field>
-        <p className="rounded-md bg-parchment/50 px-3 py-2 text-xs text-foreground">
+        <p className="rounded-md bg-subtle px-3 py-2 text-xs text-foreground">
           Runs as you (<span className="font-medium text-ink">{principal}</span>). Every table it reads or writes is checked against your privileges,
           not the agent&apos;s; you become the job&apos;s owner.
         </p>

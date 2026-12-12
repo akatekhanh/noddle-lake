@@ -5,7 +5,9 @@ use chrono::{DateTime, Utc};
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
-use super::{AclLevel, DomainError, Job, JobKind, JobStatus};
+use lake_kernel::domain::DomainError;
+
+use super::{AclLevel, Job, JobKind, JobStatus};
 
 /// A job and the caller's highest level on it (None: seen only as WORKSPACE_ADMIN).
 #[derive(Clone, Debug, PartialEq)]
@@ -120,6 +122,8 @@ fn visible_fields(kind: JobKind) -> Option<&'static [&'static str]> {
             "backfill",
         ]),
         JobKind::OltpProvision => Some(&["instance_id", "database", "drop"]),
+        JobKind::SystemExport => Some(&["catalog", "system_table", "from_cursor", "to_cursor"]),
+        JobKind::VectorSync => Some(&["index_id", "catalog", "source_table", "snapshot_id"]),
         _ => None,
     }
 }

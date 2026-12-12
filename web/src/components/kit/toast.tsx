@@ -38,12 +38,12 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             onOpenChange={(open) => {
               if (!open) remove(item.id);
             }}
-            className="pointer-events-auto flex items-start gap-2 rounded-lg border border-parchment bg-background px-2.5 py-1.5 shadow-panel sm:px-3 sm:py-2.5"
+            className="pointer-events-auto flex items-start gap-2 rounded-lg border border-border bg-surface px-2.5 py-1.5 shadow-panel sm:px-3 sm:py-2.5"
           >
             {item.tone === "error" ? (
               <AlertTriangle aria-hidden className="mt-0.5 size-4 shrink-0 text-destructive" />
             ) : (
-              <CheckCircle2 aria-hidden className="mt-0.5 size-4 shrink-0 text-ochre" />
+              <CheckCircle2 aria-hidden className="mt-0.5 size-4 shrink-0 text-ink" />
             )}
             <div className="min-w-0 flex-1">
               <RadixToast.Title className="text-[13px] font-medium text-ink">{item.title}</RadixToast.Title>
@@ -51,7 +51,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
                 <RadixToast.Description className="hidden text-xs text-muted sm:block">{item.description}</RadixToast.Description>
               ) : null}
             </div>
-            <RadixToast.Close aria-label="Dismiss" className="rounded p-0.5 hover:bg-parchment">
+            <RadixToast.Close aria-label="Dismiss" className="rounded p-0.5 hover:bg-subtle">
               <X aria-hidden className="size-3.5 text-ink" />
             </RadixToast.Close>
           </RadixToast.Root>

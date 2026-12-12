@@ -3,13 +3,14 @@
 import { Folder, Library, Table2 } from "lucide-react";
 import { isApiError } from "@/lib/api/errors";
 import { useCatalogHref } from "../use-catalog-href";
-import { useSchemas, useTables } from "../queries";
+import { useSchemaPages, useTablePages } from "../paging";
 import { nodeId, useTree, visibleUnderFilter } from "./tree-context";
 import { TreeItem } from "./tree-item";
-import { TreeNote } from "./tree-note";
+import { TreeMore, TreeNote } from "./tree-note";
 
 // Lazy levels: a catalog's schemas load when it is expanded, a schema's
-// tables when it is expanded (children mount only when open).
+// tables when it is expanded (children mount only when open). Each level is
+// server-paged (paging.ts) with a "Load more" line at its end.
 
 function failureText(error: unknown): string {
   return isApiError(error) && error.code === "PERMISSION_DENIED" ? "No access" : "Could not load";
@@ -26,12 +27,14 @@ export function CatalogNode({ catalog, tabStop }: { catalog: string; tabStop: bo
 
 function SchemaGroup({ catalog }: { catalog: string }) {
   const tree = useTree();
-  const schemas = useSchemas(catalog);
+  const schemas = useSchemaPages(catalog);
   const catalogHref = useCatalogHref();
   if (schemas.isPending) return <TreeNote level={2} loading />;
-  if (schemas.isError) return <TreeNote level={2} text={failureText(schemas.error)} />;
-  const visible = schemas.data.filter((s) => visibleUnderFilter(s.name, tree.filter, tree.isExpanded(nodeId.schema(catalog, s.name))));
-  if (visible.length === 0) return <TreeNote level={2} text={schemas.data.length === 0 ? "No schemas" : "No matches"} />;
+  if (!schemas.rows) return <TreeNote level={2} text={failureText(schemas.error)} />;
+  const rows = schemas.rows;
+  const visible = rows.filter((s) => visibleUnderFilter(s.name, tree.filter, tree.isExpanded(nodeId.schema(catalog, s.name))));
+  const more = schemas.hasMore ? <TreeMore level={2} noun="schemas" loading={schemas.isFetchingNextPage} onLoadMore={schemas.loadMore} /> : null;
+  if (visible.length === 0 && !more) return <TreeNote level={2} text={rows.length === 0 ? "No schemas" : "No matches"} />;
   return (
     <>
       {visible.map((schema) => (
@@ -47,18 +50,21 @@ function SchemaGroup({ catalog }: { catalog: string }) {
           <TableGroup catalog={catalog} schema={schema.name} />
         </TreeItem>
       ))}
+      {more}
     </>
   );
 }
 
 function TableGroup({ catalog, schema }: { catalog: string; schema: string }) {
   const tree = useTree();
-  const tables = useTables(catalog, schema);
+  const tables = useTablePages(catalog, schema);
   const catalogHref = useCatalogHref();
   if (tables.isPending) return <TreeNote level={3} loading />;
-  if (tables.isError) return <TreeNote level={3} text={failureText(tables.error)} />;
-  const visible = tables.data.filter((t) => visibleUnderFilter(t.name, tree.filter, false));
-  if (visible.length === 0) return <TreeNote level={3} text={tables.data.length === 0 ? "No tables" : "No matches"} />;
+  if (!tables.rows) return <TreeNote level={3} text={failureText(tables.error)} />;
+  const rows = tables.rows;
+  const visible = rows.filter((t) => visibleUnderFilter(t.name, tree.filter, false));
+  const more = tables.hasMore ? <TreeMore level={3} noun="tables" loading={tables.isFetchingNextPage} onLoadMore={tables.loadMore} /> : null;
+  if (visible.length === 0 && !more) return <TreeNote level={3} text={rows.length === 0 ? "No tables" : "No matches"} />;
   return (
     <>
       {visible.map((table) => (
@@ -72,6 +78,7 @@ function TableGroup({ catalog, schema }: { catalog: string; schema: string }) {
           expandable={false}
         />
       ))}
+      {more}
     </>
   );
 }

@@ -37,7 +37,7 @@ export function RowFilterCard({ table, rowFilter, onEdit }: Props) {
     >
       {rowFilter ? (
         <div className="flex flex-col gap-2">
-          <pre data-testid="row-filter-expression" className="overflow-x-auto rounded-md bg-parchment/50 px-3 py-2 text-xs whitespace-pre-wrap text-ink">
+          <pre data-testid="row-filter-expression" className="overflow-x-auto rounded-md bg-subtle px-3 py-2 text-xs whitespace-pre-wrap text-ink">
             {rowFilter.expression}
           </pre>
           <p className="text-xs text-muted">

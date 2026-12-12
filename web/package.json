@@ -8,7 +8,7 @@
     "node": ">=20.9"
   },
   "scripts": {
-    "generate": "node scripts/generate-contract-data.mjs && openapi-typescript ../contracts/openapi.yaml -o src/lib/api/schema.d.ts",
+    "generate": "node scripts/generate-contract-data.mjs && openapi-typescript src/generated/openapi.json -o src/lib/api/schema.d.ts",
     "predev": "npm run generate",
     "dev": "next dev --port 3470",
     "prebuild": "npm run generate",

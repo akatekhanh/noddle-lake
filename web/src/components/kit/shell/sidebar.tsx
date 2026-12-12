@@ -13,15 +13,17 @@ type Props = {
   items: NavItem[];
   /** Switcher and user menu at the bottom; receives the collapsed state. */
   footer: (collapsed: boolean) => ReactNode;
+  /** Optional control under the brand row (e.g. the workspace console's product switcher). */
+  header?: (collapsed: boolean) => ReactNode;
   collapsed: boolean;
   onToggle?: () => void;
   /** Called after a nav link is followed (closes the mobile drawer). */
   onNavigate?: () => void;
 };
 
-export function Sidebar({ consoleName, items, footer, collapsed, onToggle, onNavigate }: Props) {
+export function Sidebar({ consoleName, items, footer, header, collapsed, onToggle, onNavigate }: Props) {
   return (
-    <div className="group/sidebar flex h-full flex-col gap-4 bg-parchment/40 py-3">
+    <div className="group/sidebar flex h-full flex-col gap-4 bg-surface py-3">
       <div className={cn("flex min-h-7 items-center justify-between gap-1 px-3", collapsed && "justify-center px-0")}>
         <BrandMark collapsed={collapsed} console={consoleName} />
         {onToggle && !collapsed ? (
@@ -36,6 +38,7 @@ export function Sidebar({ consoleName, items, footer, collapsed, onToggle, onNav
           />
         ) : null}
       </div>
+      {header ? <div className={cn("px-2", collapsed && "px-1.5")}>{header(collapsed)}</div> : null}
       <div className="min-h-0 flex-1 overflow-y-auto">
         <NavList items={items} collapsed={collapsed} onNavigate={onNavigate} />
       </div>

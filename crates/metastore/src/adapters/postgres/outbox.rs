@@ -4,20 +4,26 @@
 //! A batch the authorization store refuses as invalid (TuplesRejected) is
 //! dead-lettered (migration 0007: dead_at, dead_reason, and applied_at so it
 //! leaves the queue) with an error log line, and the batches after it still
-//! apply. Any other failure stops the flush and is retried later, in order.
+//! apply. Any other failure stops the flush and is retried later, in order,
+//! by the background relay with a per-account backoff (outbox_retry); an
+//! account that has no authorization store has its pending entries
+//! dead-lettered after outbox_retry::DEAD_AFTER attempts. Rows are never
+//! deleted.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use super::outbox_retry::{DEAD_AFTER, Retries, worth_a_warning};
 use super::{PgUnitOfWork, db_err, tenant_tx};
-use crate::application::AppResult;
-use crate::domain::tuple::net_effect;
-use crate::domain::{RelationTuple, Tenant, TupleOp};
-use crate::ports::{OutboxRelay, TupleOutbox, TupleWriter, TuplesRejected};
+use lake_kernel::application::AppResult;
+use lake_kernel::domain::tuple::net_effect;
+use lake_kernel::domain::{RelationTuple, Tenant, TupleOp};
+use lake_kernel::ports::{NoAuthzStore, OutboxRelay, TupleOutbox, TupleWriter, TuplesRejected};
 
 #[async_trait]
 impl TupleOutbox for PgUnitOfWork {
@@ -51,6 +57,9 @@ impl TupleOutbox for PgUnitOfWork {
 pub struct PgOutboxRelay {
     pool: PgPool,
     writer: Arc<dyn TupleWriter>,
+    retries: Retries,
+    /// Entries dead-lettered because their account has no store, since start.
+    dead_lettered: AtomicU64,
 }
 
 #[derive(sqlx::FromRow)]
@@ -65,10 +74,23 @@ struct Entry {
 
 impl PgOutboxRelay {
     pub fn new(pool: PgPool, writer: Arc<dyn TupleWriter>) -> Self {
-        PgOutboxRelay { pool, writer }
+        PgOutboxRelay {
+            pool,
+            writer,
+            retries: Retries::default(),
+            dead_lettered: AtomicU64::new(0),
+        }
     }
 
-    /// Retry anything a synchronous flush left behind (crash, store outage).
+    /// Entries dead-lettered since start because their account had no
+    /// authorization store (the crate has no metrics endpoint; the error
+    /// log line carries it too).
+    pub fn dead_lettered(&self) -> u64 {
+        self.dead_lettered.load(Ordering::Relaxed)
+    }
+
+    /// Retry anything a synchronous flush left behind (crash, store outage),
+    /// each account at its own backoff.
     pub fn spawn_background(self: Arc<Self>, every: Duration) -> tokio::task::JoinHandle<()> {
         tokio::spawn(async move {
             loop {
@@ -79,8 +101,8 @@ impl PgOutboxRelay {
                 match accounts {
                     Ok(ids) => {
                         for (id,) in ids {
-                            if let Err(e) = self.flush(id).await {
-                                tracing::warn!(account = %id, error = %e, "outbox relay retry failed");
+                            if self.retries.due(id, Instant::now()) {
+                                self.retry(id).await;
                             }
                         }
                     }
@@ -89,6 +111,107 @@ impl PgOutboxRelay {
             }
         })
     }
+
+    /// One background attempt for `account`, with its backoff.
+    async fn retry(&self, account: Uuid) {
+        let failure = match self.drain_account(account).await {
+            Ok(None) => return self.retries.succeeded(account),
+            Ok(Some(e)) => e,
+            Err(e) => anyhow::anyhow!("{e}"),
+        };
+        let (failures, wait) = self.retries.failed(account, Instant::now());
+        let no_store = failure.downcast_ref::<NoAuthzStore>().is_some();
+        if no_store && failures >= DEAD_AFTER {
+            return self.dead_letter_all(account, failures).await;
+        }
+        log_failure(account, failures, wait, &failure);
+    }
+
+    /// Dead-letter every pending entry of an account that has no store.
+    async fn dead_letter_all(&self, account: Uuid, attempts: u32) {
+        let reason = NoAuthzStore(account).to_string();
+        let entries = match self.mark_all_dead(account, &reason).await {
+            Ok(entries) => entries,
+            Err(e) => {
+                return log_failure(account, attempts, Duration::ZERO, &anyhow::anyhow!("{e}"));
+            }
+        };
+        let total = self.dead_lettered.fetch_add(entries, Ordering::Relaxed) + entries;
+        tracing::error!(
+            account = %account,
+            entries,
+            attempts,
+            total_dead_lettered = total,
+            "outbox entries dead-lettered: the account has no authorization store"
+        );
+        self.retries.succeeded(account);
+    }
+
+    async fn mark_all_dead(&self, account_id: Uuid, reason: &str) -> AppResult<u64> {
+        let mut tx = self.locked_tx(account_id).await?;
+        let done = sqlx::query(
+            "UPDATE fga_outbox SET applied_at = now(), dead_at = now(), dead_reason = $1 WHERE applied_at IS NULL",
+        )
+        .bind(reason)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        tx.commit().await.map_err(db_err)?;
+        Ok(done.rows_affected())
+    }
+
+    /// The account's transaction, holding its relay lock: one relay per
+    /// account at a time keeps tuple operations in commit order.
+    async fn locked_tx(
+        &self,
+        account_id: Uuid,
+    ) -> AppResult<sqlx::Transaction<'static, sqlx::Postgres>> {
+        let tenant = Tenant {
+            account_id,
+            workspace_id: Uuid::nil(),
+        };
+        let mut tx = tenant_tx(&self.pool, tenant).await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext('noddle-lake:outbox:' || $1::text))")
+            .bind(account_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        Ok(tx)
+    }
+
+    /// Apply what is pending; the error that stopped the flush, if any.
+    async fn drain_account(&self, account_id: Uuid) -> AppResult<Option<anyhow::Error>> {
+        let mut tx = self.locked_tx(account_id).await?;
+        let entries: Vec<Entry> = sqlx::query_as(
+            "SELECT id, batch_id, op, fga_user, relation, object FROM fga_outbox WHERE applied_at IS NULL ORDER BY id",
+        )
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        let drained = self.drain(account_id, &entries).await;
+        mark(&mut tx, &drained).await?;
+        tx.commit().await.map_err(db_err)?;
+        Ok(drained.failure)
+    }
+}
+
+/// A warning on the attempts that double the count, else a debug line.
+fn log_failure(account: Uuid, failures: u32, wait: Duration, failure: &anyhow::Error) {
+    if worth_a_warning(failures) {
+        warn_failure(account, failures, wait, failure);
+    } else {
+        tracing::debug!(account = %account, attempts = failures, error = %failure, "outbox relay retry failed");
+    }
+}
+
+fn warn_failure(account: Uuid, failures: u32, wait: Duration, failure: &anyhow::Error) {
+    tracing::warn!(
+        account = %account,
+        attempts = failures,
+        retry_in_secs = wait.as_secs(),
+        error = %failure,
+        "outbox relay retry failed; backing off"
+    );
 }
 
 fn ops_of(batch: &[Entry]) -> Vec<TupleOp> {
@@ -121,7 +244,7 @@ impl PgOutboxRelay {
         for batch in entries.chunk_by(|a, b| a.batch_id == b.batch_id) {
             let ids: Vec<i64> = batch.iter().map(|e| e.id).collect();
             let (writes, deletes) = net_effect(&ops_of(batch));
-            let Err(e) = self.writer.apply(&writes, &deletes).await else {
+            let Err(e) = self.writer.apply(account_id, &writes, &deletes).await else {
                 out.applied.extend(ids);
                 continue;
             };
@@ -169,29 +292,12 @@ async fn mark(
 #[async_trait]
 impl OutboxRelay for PgOutboxRelay {
     async fn flush(&self, account_id: Uuid) -> AppResult<()> {
-        let tenant = Tenant {
-            account_id,
-            workspace_id: Uuid::nil(),
-        };
-        let mut tx = tenant_tx(&self.pool, tenant).await?;
-        // One relay per account at a time keeps tuple operations in commit order.
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtext('noddle-lake:outbox:' || $1::text))")
-            .bind(account_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(db_err)?;
-        let entries: Vec<Entry> = sqlx::query_as(
-            "SELECT id, batch_id, op, fga_user, relation, object FROM fga_outbox WHERE applied_at IS NULL ORDER BY id",
-        )
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(db_err)?;
-        let drained = self.drain(account_id, &entries).await;
-        mark(&mut tx, &drained).await?;
-        tx.commit().await.map_err(db_err)?;
-        match drained.failure {
+        match self.drain_account(account_id).await? {
             Some(e) => Err(e.context("applying outbox tuples").into()),
-            None => Ok(()),
+            None => {
+                self.retries.succeeded(account_id);
+                Ok(())
+            }
         }
     }
 }

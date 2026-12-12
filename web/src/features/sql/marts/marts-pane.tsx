@@ -14,7 +14,7 @@ export function MartsPane({ onQuery }: { onQuery: (mart: Mart) => void }) {
   const [creating, setCreating] = useState(false);
   return (
     <section aria-label="Marts" className="flex flex-col">
-      <div className="flex items-center justify-between gap-2 border-b border-parchment px-3 py-2">
+      <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2">
         <h2 className="text-[13px] font-semibold text-ink">Marts</h2>
         <Button size="sm" icon={Plus} onClick={() => setCreating(true)}>
           Create mart

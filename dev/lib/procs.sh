@@ -24,47 +24,124 @@ abs_path() {
 }
 
 serving_secret_dir() { abs_path "$(setting LAKE_SERVING_SECRET_DIR .local/serving-secrets)"; }
+# The byoc deployment's data plane keeps its own reader passwords.
+byoc_secret_dir() { printf '%s-byoc' "$(serving_secret_dir)"; }
 
-metastore_env() {
-  local mode=$1 key
+# A URL the browser reaches a dev gateway at: $1 (the web console's
+# setting) when set, else http://localhost:$2. Not LAKE_GATEWAY_URL /
+# LAKE_AI_GATEWAY_URL: those are loopback addresses for server-side callers.
+browser_url() {
+  setting "$1" "http://localhost:$2"
+}
+
+# Settings every metastore process gets, whichever plane it serves.
+# $1 HTTP listen address, $2 agent stream listen address.
+metastore_base_env() {
+  local key
   env_reset
-  put LAKE_LISTEN "127.0.0.1:$META_PORT"
+  put LAKE_LISTEN "$1"
   put LAKE_DEV_AUTH 1
-  for key in LAKE_DATABASE_URL LAKE_OPENFGA_URL LAKE_METASTORE_ADMINS LAKE_ACCOUNT_ADMINS \
-    LAKE_TOKEN_KEY LAKE_DATA_TOKEN_KEY LAKE_S3_BUCKET LAKE_AGENT_LEASE_SECS \
-    LAKE_CRED_TTL_SECS LAKE_JOB_TOKEN_TTL_SECS LAKE_LIST_SCAN_BUDGET; do
+  for key in LAKE_OPENFGA_URL LAKE_METASTORE_ADMINS LAKE_S3_BUCKET LAKE_AGENT_LEASE_SECS \
+    LAKE_CRED_TTL_SECS LAKE_JOB_TOKEN_TTL_SECS LAKE_LIST_SCAN_BUDGET \
+    LAKE_SYSTEM_EXPORT_INTERVAL_SECS LAKE_AUDIT_RETENTION_DAYS; do
     pass "$key"
   done
-  put LAKE_GATEWAY_URL "$(setting LAKE_GATEWAY_URL "$GATEWAY_URL_")"
   # Agent stream server (gRPC + mTLS), certificates from dev/pki.sh.
-  put LAKE_AGENT_LISTEN "127.0.0.1:$AGENT_PORT"
+  put LAKE_AGENT_LISTEN "$2"
   put LAKE_AGENT_SERVER_TLS_CA "$ROOT/dev/pki/ca.pem"
   put LAKE_AGENT_SERVER_TLS_CERT "$ROOT/dev/pki/server.pem"
   put LAKE_AGENT_SERVER_TLS_KEY "$ROOT/dev/pki/server-key.pem"
-  put LAKE_DEPLOYMENT_MODE "$mode"
-  if [ "$mode" = hybrid ]; then
-    # No storage setting at all: the control plane signs grants instead.
-    put LAKE_GRANT_SIGNING_KEY "$(abs_path "$(setting LAKE_GRANT_SIGNING_KEY dev/pki/grant-signing-key.pem)")"
-  else
-    put LAKE_S3_ENDPOINT "$(setting LAKE_S3_ENDPOINT "http://127.0.0.1:$RUSTFS_PORT_")"
-    for key in $STORAGE_VARS; do pass "$key"; done
-  fi
 }
 
-agent_env() {
+# Storage identities for a metastore that vends credentials (saas, byoc).
+storage_env() {
+  local key
+  put LAKE_S3_ENDPOINT "$(setting LAKE_S3_ENDPOINT "http://127.0.0.1:$RUSTFS_PORT_")"
+  for key in $STORAGE_VARS; do pass "$key"; done
+}
+
+# The main metastore: control and governance planes for saas and hybrid
+# accounts, and the platform plane (platform admins, byoc records).
+metastore_env() {
+  local mode=$1 key
+  metastore_base_env "127.0.0.1:$META_PORT" "127.0.0.1:$AGENT_PORT"
+  for key in LAKE_DATABASE_URL LAKE_ACCOUNT_ADMINS LAKE_TOKEN_KEY LAKE_DATA_TOKEN_KEY \
+    LAKE_ACCOUNT_NAME; do
+    pass "$key"
+  done
+  # Data tokens hand the browser its gateways (DataToken.gateway_url,
+  # ai_gateway_url): browser-side URLs, as the web console's own.
+  put LAKE_GATEWAY_URL "$(browser_url NEXT_PUBLIC_LAKE_GATEWAY_URL "$GATEWAY_PORT")"
+  put LAKE_AI_GATEWAY_URL "$(browser_url NEXT_PUBLIC_LAKE_AI_GATEWAY_URL "$AI_GATEWAY_PORT")"
+  put LAKE_PLATFORM_ADMINS "$(platform_admins)"
+  # Agent identities of the managed data plane (in hybrid: the bootstrap
+  # account's data plane); agent-1 is the one dev/up.sh runs.
+  put LAKE_MANAGED_AGENTS "$(setting LAKE_MANAGED_AGENTS agent-1)"
+  put LAKE_DEPLOYMENT_MODE "$mode"
+  # hybrid: no storage setting at all, the control plane signs grants
+  # instead; saas: the key lets this process host hybrid accounts too.
+  put LAKE_GRANT_SIGNING_KEY "$(abs_path "$(setting LAKE_GRANT_SIGNING_KEY dev/pki/grant-signing-key.pem)")"
+  [ "$mode" = hybrid ] || storage_env
+}
+
+# LAKE_DATABASE_URL with the database name replaced by $1.
+database_url_for() {
+  local url query=""
+  url=$(setting LAKE_DATABASE_URL)
+  case "$url" in *'?'*) query="?${url#*\?}"; url=${url%%\?*} ;; esac
+  printf '%s/%s%s' "${url%/*}" "$1" "$query"
+}
+
+# One byoc token key (64 hex characters), created once under BYOC_KEYS_DIR.
+# A dedicated deployment shares no key with the platform plane.
+byoc_key() {
+  local file="$BYOC_KEYS_DIR/$1"
+  if [ ! -s "$file" ]; then
+    (umask 077 && mkdir -p "$BYOC_KEYS_DIR" &&
+      od -An -tx1 -N32 /dev/urandom | tr -d ' \n' > "$file")
+  fi
+  cat "$file"
+}
+
+# The byoc deployment's metastore: one account, pulled from the platform
+# plane (the main metastore) with the deployment token, which it reads from
+# a file - the token is never in its environment or argv.
+byoc_metastore_env() {
+  metastore_base_env "127.0.0.1:$BYOC_META_PORT" "127.0.0.1:$BYOC_AGENT_PORT"
+  put LAKE_DATABASE_URL "$(database_url_for "$BYOC_DATABASE")"
+  put LAKE_TOKEN_KEY "$(byoc_key token-key)"
+  put LAKE_DATA_TOKEN_KEY "$(byoc_key data-token-key)"
+  put LAKE_GATEWAY_URL "http://localhost:$BYOC_GATEWAY_PORT"
+  put LAKE_DEPLOYMENT_MODE byoc
+  put LAKE_PLATFORM_URL "$META_URL"
+  put LAKE_DEPLOYMENT_ACCOUNT_ID "$(cat "$BYOC_ACCOUNT_FILE")"
+  put LAKE_DEPLOYMENT_TOKEN_FILE "$BYOC_TOKEN_FILE"
+  pass LAKE_PLATFORM_PULL_SECS
+  # The deployment's own managed data plane.
+  put LAKE_MANAGED_AGENTS "$BYOC_AGENT_ID"
+  storage_env
+}
+
+# $1 agent id (certificate agent-<n>.pem), $2 mode, $3 agent stream port,
+# $4 metastore URL, $5 serving secret dir.
+agent_env_for() {
   local id=$1 mode=$2 key
   env_reset
-  put LAKE_CONTROL_URL "https://localhost:$AGENT_PORT"
+  put LAKE_CONTROL_URL "https://localhost:$3"
   put LAKE_AGENT_TLS_CA "$ROOT/dev/pki/ca.pem"
   put LAKE_AGENT_TLS_CERT "$ROOT/dev/pki/$id.pem"
   put LAKE_AGENT_TLS_KEY "$ROOT/dev/pki/$id-key.pem"
-  put LAKE_METASTORE_URL "$META_URL"
+  put LAKE_METASTORE_URL "$4"
   put LAKE_WORKER_BIN "$WORKER_BIN"
   put LAKE_AGENT_WORK_DIR "$RUN_DIR/$id-work"
   put LAKE_CLICKHOUSE_URL "$(setting LAKE_CLICKHOUSE_URL "http://127.0.0.1:$CH_PORT")"
   put LAKE_CLICKHOUSE_USER "$(setting LAKE_CLICKHOUSE_USER lake_admin)"
   put LAKE_CLICKHOUSE_PASSWORD "$(setting LAKE_CLICKHOUSE_PASSWORD "$(setting CLICKHOUSE_PASSWORD)")"
-  put LAKE_SERVING_SECRET_DIR "$(serving_secret_dir)"
+  put LAKE_SERVING_SECRET_DIR "$5"
+  # vector_sync embeddings (phase 10): the data plane's AI gateway.
+  put LAKE_AI_GATEWAY_URL "$(setting LAKE_AI_GATEWAY_URL "$AI_GATEWAY_URL_")"
+  # ai.gateway_requests exports read the AI gateway's payload log.
+  put LAKE_AI_GATEWAY_PAYLOAD_DIR "$(abs_path "$(setting LAKE_AI_GATEWAY_PAYLOAD_DIR .local/run/ai-payloads)")"
   put LAKE_OLTP_PORT "$OLTP_PORT"
   pass LAKE_OLTP_PASSWORD
   pass LAKE_AGENT_SLOTS
@@ -73,21 +150,83 @@ agent_env() {
     # The data plane holds the storage identities and verifies grants.
     put LAKE_GRANT_PUBLIC_KEY "$(abs_path "$(setting LAKE_GRANT_PUBLIC_KEY dev/pki/grant-public-key.pem)")"
     put LAKE_AGENT_CATALOG_PROXY "$PROXY_PORT"
-    put LAKE_S3_ENDPOINT "$(setting LAKE_S3_ENDPOINT "http://127.0.0.1:$RUSTFS_PORT_")"
-    for key in $STORAGE_VARS; do pass "$key"; done
+    storage_env
   fi
 }
 
-gateway_env() {
+agent_env() {
+  agent_env_for "$1" "$2" "$AGENT_PORT" "$META_URL" "$(serving_secret_dir)"
+}
+
+byoc_agent_env() {
+  agent_env_for "$BYOC_AGENT_ID" byoc "$BYOC_AGENT_PORT" "$BYOC_META_URL" "$(byoc_secret_dir)"
+}
+
+# $1 listen port, $2 metastore URL, $3 serving secret dir, $4 data-token key.
+gateway_env_for() {
   env_reset
-  put LAKE_GATEWAY_LISTEN "127.0.0.1:$GATEWAY_PORT"
-  pass LAKE_DATA_TOKEN_KEY
+  put LAKE_GATEWAY_LISTEN "$DEV_BIND:$1"
+  put LAKE_DATA_TOKEN_KEY "$4"
   pass LAKE_OPENFGA_URL
-  pass LAKE_OPENFGA_STORE
-  put LAKE_METASTORE_URL "$META_URL"
+  put LAKE_METASTORE_URL "$2"
   put LAKE_CLICKHOUSE_URL "$(setting LAKE_CLICKHOUSE_URL "http://127.0.0.1:$CH_PORT")"
-  put LAKE_SERVING_SECRET_DIR "$(serving_secret_dir)"
-  put LAKE_GATEWAY_ALLOWED_ORIGINS "$(setting LAKE_GATEWAY_ALLOWED_ORIGINS "http://localhost:$WEB_PORT")"
+  put LAKE_SERVING_SECRET_DIR "$3"
+  put LAKE_GATEWAY_ALLOWED_ORIGINS "$(with_workspace_hosts "$(setting LAKE_GATEWAY_ALLOWED_ORIGINS "http://localhost:$WEB_PORT")")"
+  put LAKE_SECRET_STORE_DIR "$(abs_path "$(setting LAKE_SECRET_STORE_DIR .local/run/secrets)")"
+  put LAKE_SECRET_STORE_KEY_FILE "$(secret_store_key)"
+  pass LAKE_SECRET_SWEEP_SECS
+  # generateDatabaseCredential mints logins with the OLTP admin login, as the
+  # agent does; without it the gateway issues no database credentials.
+  put LAKE_OLTP_PORT "$OLTP_PORT"
+  pass LAKE_OLTP_PASSWORD
+}
+
+# The data plane's secret-store key (putSecret values, encrypted at rest):
+# a dev-only random key, made once, never committed.
+secret_store_key() {
+  local file
+  file="$(abs_path "$(setting LAKE_SECRET_STORE_KEY_FILE .local/run/secret-store.key)")"
+  if [ ! -s "$file" ]; then
+    mkdir -p "$(dirname "$file")"
+    (umask 077 && openssl rand -hex 32 >"$file")
+  fi
+  printf '%s' "$file"
+}
+
+# The main gateway serves every account of the main metastore: the
+# account comes from each data token. LAKE_OPENFGA_STORE names the bootstrap
+# account's store, for tokens without account claims (until the phase-5
+# metastore issues them).
+gateway_env() {
+  gateway_env_for "$GATEWAY_PORT" "$META_URL" "$(serving_secret_dir)" "$(setting LAKE_DATA_TOKEN_KEY)"
+  put LAKE_OPENFGA_STORE "$(setting LAKE_OPENFGA_STORE noddle-lake)"
+}
+
+# The byoc gateway serves exactly the deployment's account, and only full
+# tokens (no LAKE_OPENFGA_STORE).
+byoc_gateway_env() {
+  gateway_env_for "$BYOC_GATEWAY_PORT" "$BYOC_META_URL" "$(byoc_secret_dir)" "$(byoc_key data-token-key)"
+  put LAKE_GATEWAY_ACCOUNT_ID "$(cat "$BYOC_ACCOUNT_FILE")"
+}
+
+# The AI gateway (phase 10, ADR-026) of the main data plane. Provider keys
+# of OPENAI_COMPATIBLE connections are their `api_key` secret option in the
+# data plane's secret store, which it shares with the query gateway (same
+# directory and key file; putConnectionSecrets writes them); payload logs
+# spool under PAYLOAD_DIR.
+ai_gateway_env() {
+  env_reset
+  put LAKE_AI_GATEWAY_LISTEN "$DEV_BIND:$AI_GATEWAY_PORT"
+  put LAKE_DATA_TOKEN_KEY "$(setting LAKE_DATA_TOKEN_KEY)"
+  pass LAKE_OPENFGA_URL
+  put LAKE_OPENFGA_STORE "$(setting LAKE_OPENFGA_STORE noddle-lake)"
+  put LAKE_METASTORE_URL "$META_URL"
+  put LAKE_SECRET_STORE_DIR "$(abs_path "$(setting LAKE_SECRET_STORE_DIR .local/run/secrets)")"
+  put LAKE_SECRET_STORE_KEY_FILE "$(secret_store_key)"
+  put LAKE_AI_GATEWAY_PAYLOAD_DIR "$(abs_path "$(setting LAKE_AI_GATEWAY_PAYLOAD_DIR .local/run/ai-payloads)")"
+  put LAKE_AI_GATEWAY_SCRATCH_DIR "$(abs_path "$(setting LAKE_AI_GATEWAY_SCRATCH_DIR .local/run/ai-scratch)")"
+  put LAKE_AI_GATEWAY_ALLOWED_ORIGINS "$(with_workspace_hosts "$(setting LAKE_AI_GATEWAY_ALLOWED_ORIGINS "http://localhost:$WEB_PORT")")"
+  pass LAKE_WORKER_EXTENSION_DIR
 }
 
 web_env() {
@@ -95,6 +234,16 @@ web_env() {
   # The browser calls the gateway itself, so this is a browser-side URL.
   put NEXT_PUBLIC_LAKE_GATEWAY_URL "$(setting NEXT_PUBLIC_LAKE_GATEWAY_URL "http://localhost:$GATEWAY_PORT")"
   put LAKE_METASTORE_URL "$META_URL"
+  # Host names besides localhost that may load the dev server (next.config.ts).
+  pass LAKE_WEB_DEV_ALLOWED_HOSTS
+  # One host per console (web_app.hosts); unset with --no-web-hosts. The
+  # bootstrap account names the dev account's host; the handoff key between
+  # hosts is random per start unless .env sets one (never printed).
+  local domain
+  domain=$(web_domain)
+  [ -z "$domain" ] || put LAKE_WEB_DOMAIN "$domain"
+  put LAKE_ACCOUNT_NAME "$(dev_account_name)"
+  pass LAKE_WEB_SESSION_SECRET
 }
 
 # Starts "$@" in $dir as component $name with ENV_ARGS, in the background and

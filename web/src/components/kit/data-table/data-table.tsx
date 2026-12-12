@@ -62,7 +62,7 @@ export function DataTable<T>({ columns, rows, rowKey, error, onRetry, empty, onR
                   scope="col"
                   aria-sort={active ? (active.desc ? "descending" : "ascending") : undefined}
                   className={cn(
-                    "sticky top-0 z-10 h-8 bg-background px-3 text-[10px] font-semibold tracking-wider whitespace-nowrap text-muted uppercase shadow-[inset_0_-1px_0_var(--color-parchment)]",
+                    "sticky top-0 z-10 h-8 bg-surface px-3 text-[10px] font-semibold tracking-wider whitespace-nowrap text-muted uppercase shadow-[inset_0_-1px_0_var(--color-border)]",
                     column.numeric ? "text-right" : "text-left",
                     column.flex ? "w-full" : "w-px",
                     column.hideBelow && HIDE[column.hideBelow],
@@ -72,7 +72,7 @@ export function DataTable<T>({ columns, rows, rowKey, error, onRetry, empty, onR
                     <button type="button" onClick={() => toggleSort(column.id)} className="inline-flex items-center gap-1 uppercase hover:text-ink">
                       {column.header}
                       {active ? (
-                        active.desc ? <ArrowDown aria-hidden className="size-3 text-ochre" /> : <ArrowUp aria-hidden className="size-3 text-ochre" />
+                        active.desc ? <ArrowDown aria-hidden className="size-3 text-ink" /> : <ArrowUp aria-hidden className="size-3 text-ink" />
                       ) : null}
                     </button>
                   ) : (
@@ -91,13 +91,13 @@ export function DataTable<T>({ columns, rows, rowKey, error, onRetry, empty, onR
                   onClick={onRowClick ? () => onRowClick(row) : undefined}
                   onKeyDown={onRowClick ? (event) => event.key === "Enter" && onRowClick(row) : undefined}
                   tabIndex={onRowClick ? 0 : undefined}
-                  className={cn(onRowClick && "cursor-pointer hover:bg-parchment/40 focus-visible:bg-parchment/40")}
+                  className={cn(onRowClick && "cursor-pointer hover:bg-subtle focus-visible:bg-subtle")}
                 >
                   {columns.map((column) => (
                     <td
                       key={column.id}
                       className={cn(
-                        "border-b border-parchment px-3 py-2 align-top",
+                        "border-b border-border px-3 py-2 align-top",
                         column.numeric && "text-right tabular-nums",
                         column.flex ? "break-words" : "whitespace-nowrap",
                         column.hideBelow && HIDE[column.hideBelow],
@@ -112,7 +112,7 @@ export function DataTable<T>({ columns, rows, rowKey, error, onRetry, empty, onR
             : Array.from({ length: 5 }, (_, index) => (
                 <tr key={index} data-skeleton>
                   {columns.map((column) => (
-                    <td key={column.id} className={cn("border-b border-parchment px-3 py-2.5", column.hideBelow && HIDE[column.hideBelow])}>
+                    <td key={column.id} className={cn("border-b border-border px-3 py-2.5", column.hideBelow && HIDE[column.hideBelow])}>
                       <Skeleton className={column.flex ? "h-3.5 w-3/4" : "h-3.5 w-16"} />
                     </td>
                   ))}
@@ -121,7 +121,7 @@ export function DataTable<T>({ columns, rows, rowKey, error, onRetry, empty, onR
         </tbody>
       </table>
       {sorted && sorted.length > PAGE_SIZES[0] ? (
-        <div className="border-t border-parchment px-3 py-2">
+        <div className="border-t border-border px-3 py-2">
           <TablePager page={page} size={state.size} total={sorted.length} onPage={state.setPage} onSize={state.setSize} />
         </div>
       ) : null}

@@ -2,7 +2,8 @@
 //!
 //! P-AUTHZ-02, route half: every route the server registers is an operation in
 //! contracts/openapi.yaml#paths with the same operationId, and its x-authz
-//! equals the check table the services enforce (application::authz). The
+//! equals the check table the services enforce (lake-catalog's
+//! application::access for the catalog, application::authz for the rest). The
 //! handler half (each service makes exactly those checks) is
 //! application::tests::recording::every_operation_makes_exactly_its_declared_checks.
 //! Operations another component serves (`x-served-by`) are not the
@@ -13,11 +14,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use lake_metastore::adapters::http::ROUTES;
-use lake_metastore::application::authz::OPERATION_CHECKS;
-use lake_metastore::domain::{
-    AclLevel, AdminLevel, BindingType, IsolationMode, JobKind, JobStatus, Privilege, SecurableKind,
-};
+use lake_catalog::domain::system::{GRANTABLE, SYSTEM_CATALOG};
+use lake_catalog::domain::{BindingType, IsolationMode};
+use lake_kernel::domain::AdminLevel;
+use lake_kernel::domain::principal::SYSTEM_PRINCIPAL;
+use lake_metastore::adapters::http::all_routes;
+use lake_metastore::adapters::http::audit::{audited_bodies, operation_services};
+use lake_metastore::adapters::http::gate::OPERATION_PRODUCTS;
+use lake_metastore::application::authz::all_operations;
+use lake_metastore::domain::system_tables::SYSTEM_TABLES;
+use lake_metastore::domain::{AclLevel, JobKind, JobStatus};
 use serde_yaml::Value;
 
 fn contract(name: &str) -> Value {
@@ -56,12 +62,16 @@ fn registered_routes_are_exactly_the_live_openapi_operations() {
             );
         }
     }
-    let checks: BTreeMap<&str, Vec<String>> = OPERATION_CHECKS
-        .iter()
-        .map(|(id, c)| (*id, c.iter().map(|s| s.to_string()).collect()))
-        .collect();
+    let mut checks: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    for (id, c) in all_operations() {
+        let declared = c.iter().map(|s| s.to_string()).collect();
+        assert!(
+            checks.insert(*id, declared).is_none(),
+            "{id} declared twice"
+        );
+    }
     let mut registered = BTreeSet::new();
-    for r in ROUTES {
+    for r in all_routes() {
         let key = (r.path.to_string(), r.method.to_string());
         let (id, authz) = live
             .get(&key)
@@ -82,54 +92,9 @@ fn registered_routes_are_exactly_the_live_openapi_operations() {
     );
     assert_eq!(
         checks.len(),
-        ROUTES.len(),
+        all_routes().count(),
         "every enforced operation has exactly one route"
     );
-}
-
-#[test]
-fn privilege_matrix_matches_the_business_spec() {
-    let spec = contract("business-spec.yaml");
-    let privileges = spec["privileges"].as_sequence().unwrap();
-    assert_eq!(privileges.len(), Privilege::ALL.len(), "privilege count");
-    for p in privileges {
-        let name = p["name"].as_str().unwrap();
-        let ours =
-            Privilege::parse(name).unwrap_or_else(|_| panic!("{name} missing from the domain"));
-        assert_eq!(ours.name(), name);
-        let applies: BTreeSet<String> = strings(&p["applies_to"]).into_iter().collect();
-        let ours_applies: BTreeSet<String> = ours
-            .applies_to()
-            .iter()
-            .map(|k| k.as_str().to_string())
-            .collect();
-        assert_eq!(applies, ours_applies, "{name}.applies_to");
-        let requires: BTreeSet<String> = strings(&p["requires"]).into_iter().collect();
-        let ours_requires: BTreeSet<String> = ours
-            .requires()
-            .iter()
-            .map(|r| r.name().to_string())
-            .collect();
-        assert_eq!(requires, ours_requires, "{name}.requires");
-        let excludes: BTreeSet<String> = strings(&p["excludes"]).into_iter().collect();
-        let ours_excludes: BTreeSet<String> = ours
-            .excludes()
-            .iter()
-            .map(|r| r.name().to_string())
-            .collect();
-        assert_eq!(excludes, ours_excludes, "{name}.excludes");
-    }
-    let types: BTreeSet<String> = spec["securables"]
-        .as_sequence()
-        .unwrap()
-        .iter()
-        .map(|s| s["type"].as_str().unwrap().to_string())
-        .collect();
-    let ours: BTreeSet<String> = SecurableKind::ALL
-        .iter()
-        .map(|k| k.as_str().to_string())
-        .collect();
-    assert_eq!(types, ours, "securable types");
 }
 
 #[test]
@@ -167,6 +132,10 @@ fn admin_scopes_and_bindings_match_the_business_spec() {
     let spec = contract("business-spec.yaml");
     let mut scopes: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for s in spec["admin_scopes"].as_sequence().unwrap() {
+        // A scope whose phase has not shipped yet carries `status: planned`.
+        if s["status"].as_str() == Some("planned") {
+            continue;
+        }
         scopes.insert(s["type"].as_str().unwrap().into(), strings(&s["levels"]));
     }
     let mut ours: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -256,9 +225,14 @@ fn no_code_path_dials_an_agent() {
                 continue;
             }
             let text = std::fs::read_to_string(&path).unwrap();
+            // tonic's client types, not the AI platform's serving and
+            // vector search endpoints (business-spec ai), which the
+            // metastore records.
             for needle in [
                 "Channel",
-                "Endpoint",
+                "transport::Endpoint",
+                "Endpoint::from_",
+                "Endpoint::new(",
                 "agent_control_client",
                 "AgentControlClient",
                 "/client/",
@@ -270,5 +244,163 @@ fn no_code_path_dials_an_agent() {
                 );
             }
         }
+    }
+}
+
+/// Every live operation of openapi paths the metastore serves, with its
+/// first tag and whether it keeps its request body.
+fn live_operations() -> BTreeMap<String, (String, bool)> {
+    let api = contract("openapi.yaml");
+    let mut out = BTreeMap::new();
+    for (_, ops) in api["paths"].as_mapping().expect("paths") {
+        for (method, op) in ops.as_mapping().unwrap() {
+            if method.as_str() == Some("parameters") || op["x-served-by"].as_str().is_some() {
+                continue;
+            }
+            let id = op["operationId"].as_str().unwrap().to_string();
+            let tag = strings(&op["tags"]).first().cloned().unwrap_or_default();
+            let marked = op["x-audit-request-body"].as_bool().unwrap_or(false);
+            out.insert(id, (tag, marked));
+        }
+    }
+    out
+}
+
+/// P-AUDIT-01: the operations whose request body the audit layer keeps are
+/// exactly the x-audit-request-body ones.
+#[test]
+fn audited_request_bodies_are_exactly_the_marked_operations() {
+    let marked: BTreeSet<String> = live_operations()
+        .into_iter()
+        .filter(|(_, (_, m))| *m)
+        .map(|(id, _)| id)
+        .collect();
+    let ours: BTreeSet<String> = audited_bodies().map(|s| s.to_string()).collect();
+    assert_eq!(
+        ours.len(),
+        audited_bodies().count(),
+        "duplicate in AUDITED_BODIES"
+    );
+    assert_eq!(ours, marked);
+}
+
+/// An audit event's service is its operation's first openapi tag.
+#[test]
+fn audit_services_are_the_first_openapi_tags() {
+    let live: BTreeMap<String, String> = live_operations()
+        .into_iter()
+        .map(|(id, (tag, _))| (id, tag))
+        .collect();
+    let ours: BTreeMap<String, String> = operation_services()
+        .map(|(op, tag)| (op.to_string(), tag.to_string()))
+        .collect();
+    assert_eq!(
+        ours.len(),
+        operation_services().count(),
+        "duplicate operation"
+    );
+    assert_eq!(ours, live);
+    for r in all_routes() {
+        assert!(
+            ours.contains_key(r.operation),
+            "{} has no service",
+            r.operation
+        );
+    }
+}
+
+/// The product gate's table is exactly `x-product` of the live operations
+/// (served here or by a gateway).
+#[test]
+fn operation_products_are_exactly_the_x_product_marks() {
+    let api = contract("openapi.yaml");
+    let mut marked = BTreeMap::new();
+    for (_, ops) in api["paths"].as_mapping().expect("paths") {
+        for (_, op) in ops.as_mapping().unwrap() {
+            if let (Some(id), Some(product)) =
+                (op["operationId"].as_str(), op["x-product"].as_str())
+            {
+                marked.insert(id.to_string(), product.to_string());
+            }
+        }
+    }
+    let ours: BTreeMap<String, String> = OPERATION_PRODUCTS
+        .iter()
+        .map(|(op, p)| (op.to_string(), p.as_str().to_string()))
+        .collect();
+    assert_eq!(ours.len(), OPERATION_PRODUCTS.len(), "duplicate operation");
+    assert_eq!(ours, marked);
+}
+
+/// The system tables, the catalog, its owner and the grantable privileges
+/// equal business-spec system_catalog.
+#[test]
+fn system_catalog_matches_the_business_spec() {
+    let spec = contract("business-spec.yaml");
+    let sc = &spec["system_catalog"];
+    assert_eq!(sc["catalog"].as_str(), Some(SYSTEM_CATALOG));
+    assert_eq!(sc["owner"].as_str(), Some(SYSTEM_PRINCIPAL));
+    let grantable: Vec<String> = GRANTABLE.iter().map(|p| p.name().to_string()).collect();
+    assert_eq!(strings(&sc["grantable"]), grantable);
+    let tables = sc["tables"].as_sequence().unwrap();
+    assert_eq!(tables.len(), SYSTEM_TABLES.len());
+    for (t, ours) in tables.iter().zip(SYSTEM_TABLES) {
+        assert_eq!(t["name"].as_str(), Some(ours.name));
+        let key: Vec<String> = ours.key.iter().map(|k| k.to_string()).collect();
+        assert_eq!(strings(&t["key"]), key, "{} key", ours.name);
+        let cols: Vec<String> = ours.columns.iter().map(|(c, _)| c.to_string()).collect();
+        assert_eq!(strings(&t["columns"]), cols, "{} columns", ours.name);
+    }
+    let proto = std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../contracts/agent.proto"),
+    )
+    .unwrap();
+    for t in SYSTEM_TABLES {
+        for (_, ty) in t.columns {
+            assert!(
+                proto.contains(&format!("\"{}\"", ty.as_str())),
+                "{}",
+                ty.as_str()
+            );
+        }
+    }
+}
+
+/// The UPPER_SNAKE string literals of a source file (error codes), HTTP
+/// method names aside.
+fn upper_literals(relative: &str) -> BTreeSet<String> {
+    const METHODS: [&str; 6] = ["POST", "DELETE", "PATCH", "HEAD", "OPTIONS", "TRACE"];
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(relative);
+    let text = std::fs::read_to_string(&path).unwrap();
+    text.split('"')
+        .skip(1)
+        .step_by(2)
+        .filter(|s| s.len() > 3 && s.chars().all(|c| c.is_ascii_uppercase() || c == '_'))
+        .filter(|s| !METHODS.contains(s))
+        .map(String::from)
+        .collect()
+}
+
+/// business-spec errors / openapi ErrorResponse.error_code: the metastore
+/// renders exactly those codes, and each gateway only codes from them
+/// (TEMPORARILY_UNAVAILABLE included).
+#[test]
+fn error_codes_match_the_api_on_every_service() {
+    let api = contract("openapi.yaml");
+    let codes: BTreeSet<String> =
+        strings(&api["components"]["schemas"]["ErrorResponse"]["properties"]["error_code"]["enum"])
+            .into_iter()
+            .collect();
+    assert!(codes.contains("TEMPORARILY_UNAVAILABLE"));
+    let metastore = upper_literals("src/adapters/http/error.rs");
+    assert_eq!(metastore, codes, "metastore error codes");
+    for gateway in [
+        "../query-gateway/src/adapters/http.rs",
+        "../ai-gateway/src/adapters/http.rs",
+    ] {
+        let used = upper_literals(gateway);
+        assert!(used.contains("TEMPORARILY_UNAVAILABLE"), "{gateway}");
+        let unknown: Vec<_> = used.difference(&codes).collect();
+        assert!(unknown.is_empty(), "{gateway} renders {unknown:?}");
     }
 }

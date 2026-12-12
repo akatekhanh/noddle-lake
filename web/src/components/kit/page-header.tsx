@@ -17,7 +17,7 @@ export function PageHeader({ title, icon: Icon, eyebrow, description, facts, act
     <header className="flex flex-wrap items-start justify-between gap-3 pb-4">
       <div className="flex min-w-0 items-start gap-2.5">
         {Icon ? (
-          <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-md bg-parchment">
+          <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-md bg-subtle">
             <Icon aria-hidden className="size-4 text-ink" />
           </span>
         ) : null}

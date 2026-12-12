@@ -5,18 +5,21 @@ use std::collections::HashSet;
 
 use serde_json::json;
 
-use super::super::AppError;
-use super::super::authz::{CheckSpec, Mode, OPERATION_CHECKS, WORKSPACE_GATE};
-use super::super::bindings::{UpdateBindings, UpdateCatalog};
-use super::super::catalogs::{CreateCatalog, CreateSchema, PageRequest};
-use super::super::credentials::TableOperation;
+use super::super::authz::{all_operations, is_platform_operation, relation_of};
 use super::super::jobs::SubmitJob;
-use super::super::permissions::{RawChange, SecurableRef};
 use super::super::serving::CreateMart;
 use super::fakes::{Call, Harness, harness};
 use super::{Seeded, change, create_table, ext, ns, path, seed};
-use crate::domain::principal::principal_id;
-use crate::domain::{GroupChange, Principal, Tenant};
+use crate::domain::GroupChange;
+use lake_catalog::application::bindings::{UpdateBindings, UpdateCatalog};
+use lake_catalog::application::catalogs::{CreateCatalog, CreateSchema};
+use lake_catalog::application::credentials::TableOperation;
+use lake_catalog::application::permissions::{RawChange, SecurableRef};
+use lake_kernel::application::AppError;
+use lake_kernel::application::PageRequest;
+use lake_kernel::application::authz::{CheckSpec, Mode, WORKSPACE_GATE};
+use lake_kernel::domain::principal::principal_id;
+use lake_kernel::domain::{Principal, Tenant};
 
 type Outcome = Option<Result<(), AppError>>;
 
@@ -170,7 +173,7 @@ async fn drive_governance(h: &Harness, op: &str, p: &Principal, ids: &Seeded) ->
         "listAccountWorkspaces" => s.account.workspaces(p).await.map(drop),
         "listAccountWorkspaceMembers" => s.account.members(p, ws).await.map(drop),
         "getDataPlanes" => s.account.data_planes(p).await.map(drop),
-        "createWorkspace" => s.workspaces.create(p, "w9").await.map(drop),
+        "createWorkspace" => s.workspaces.create(p, "w9", None).await.map(drop),
         "getWorkspace" => s.workspaces.get(p, ws).await.map(drop),
         "listWorkspaceMembers" => s.workspaces.members(p, ws).await.map(drop),
         "updateWorkspaceMembers" => s
@@ -300,13 +303,54 @@ async fn drive_feeds(h: &Harness, op: &str, p: &Principal, ids: &Seeded) -> Outc
     })
 }
 
+async fn drive_audit(h: &Harness, op: &str, p: &Principal, ids: &Seeded) -> Outcome {
+    let s = &h.services;
+    Some(match op {
+        "listAuditEvents" => s.audit.list(p, Default::default()).await.map(drop),
+        "listWorkspaceAuditEvents" => s
+            .audit
+            .list_workspace(p, &ids.workspace, Default::default())
+            .await
+            .map(drop),
+        "listSystemTables" => s.system.list_tables(p).await.map(drop),
+        _ => return None,
+    })
+}
+
 async fn drive_oltp(h: &Harness, op: &str, p: &Principal, ids: &Seeded) -> Outcome {
     let mut outcome = drive_instances(h, op, p).await;
+    if outcome.is_none() {
+        outcome = drive_audit(h, op, p, ids).await;
+    }
     if outcome.is_none() {
         outcome = drive_synced(h, op, p, ids).await;
     }
     if outcome.is_none() {
         outcome = drive_feeds(h, op, p, ids).await;
+    }
+    if outcome.is_none() {
+        outcome = super::daily::drive_daily(h, op, p).await;
+    }
+    outcome
+}
+
+/// Drivers of the operations of phase 3 and later.
+async fn drive_later_phases(h: &Harness, op: &str, p: &Principal, ids: &Seeded) -> Outcome {
+    let mut outcome = drive_policies(h, op, p).await;
+    if outcome.is_none() {
+        outcome = drive_oltp(h, op, p, ids).await;
+    }
+    if outcome.is_none() {
+        outcome = super::compute::drive_compute(h, op, p, &ids.compute).await;
+    }
+    if outcome.is_none() {
+        outcome = super::tenancy::drive_tenancy(h, op, p).await;
+    }
+    if outcome.is_none() {
+        outcome = super::workflows::drive_workflows(h, op, p, &ids.workflows).await;
+    }
+    if outcome.is_none() {
+        outcome = super::ai::drive_ai(h, op, p).await;
     }
     outcome
 }
@@ -329,10 +373,10 @@ async fn drive(h: &Harness, op: &str, ids: &Seeded) {
         outcome = drive_identity_serving(h, op, p, ids).await;
     }
     if outcome.is_none() {
-        outcome = drive_policies(h, op, p).await;
+        outcome = drive_later_phases(h, op, p, ids).await;
     }
     if outcome.is_none() {
-        outcome = drive_oltp(h, op, p, ids).await;
+        outcome = super::phase9::drive_phase9(h, op, p, ids).await;
     }
     let Some(r) = outcome else {
         panic!("no driver for {op}: add one when adding an operation");
@@ -349,7 +393,7 @@ fn matches(spec: &CheckSpec, call: &Call) -> bool {
 }
 
 /// Remove the one workspace gate the guard makes; it must come first.
-fn without_gate(op: &str, mut calls: Vec<Call>) -> HashSet<Call> {
+pub(super) fn without_gate(op: &str, mut calls: Vec<Call>) -> HashSet<Call> {
     let gate = format!("workspace:{}", Tenant::dev().workspace_id);
     let first = calls.first().cloned();
     assert!(
@@ -360,13 +404,16 @@ fn without_gate(op: &str, mut calls: Vec<Call>) -> HashSet<Call> {
     calls.into_iter().collect()
 }
 
-fn assert_declared(op: &str, declared: &[&str], calls: &HashSet<Call>) {
+pub(super) fn assert_declared(op: &str, declared: &[&str], calls: &HashSet<Call>) {
     let raws: Vec<&str> = declared
         .iter()
         .copied()
         .filter(|c| *c != "authenticated")
         .collect();
-    let specs: Vec<CheckSpec> = raws.iter().filter_map(|c| CheckSpec::parse(c)).collect();
+    let specs: Vec<CheckSpec> = raws
+        .iter()
+        .filter_map(|c| CheckSpec::parse(c, relation_of))
+        .collect();
     assert_eq!(raws.len(), specs.len(), "{op}: unparsable x-authz entry");
     for call in calls {
         assert!(
@@ -387,7 +434,17 @@ fn assert_declared(op: &str, declared: &[&str], calls: &HashSet<Call>) {
 async fn every_operation_makes_exactly_its_declared_checks() {
     let h = harness();
     let ids = seed(&h).await;
-    for (op, declared) in OPERATION_CHECKS {
+    for (op, declared) in all_operations() {
+        // The platform plane's operations have no workspace and no tuple
+        // checks (LAKE_PLATFORM_ADMINS; tests/tenancy.rs covers them).
+        if is_platform_operation(op) {
+            continue;
+        }
+        // The client-credentials grant has no caller principal (it is how
+        // one is obtained), so no guard runs; tests/phase9_ac.rs covers it.
+        if *op == "issueOAuthToken" {
+            continue;
+        }
         h.authz.take();
         drive(&h, op, &ids).await;
         let calls = without_gate(op, h.authz.take());

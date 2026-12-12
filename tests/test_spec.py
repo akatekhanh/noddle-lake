@@ -249,7 +249,10 @@ def test_crates_follow_the_layer_rule(architecture):
             for path in sorted((crate / layer).rglob("*.rs")):
                 text = path.read_text(encoding="utf-8")
                 code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("//"))
-                hits = [name for name in rule["forbidden_in_pure_layers"] if re.search(rf"\b{re.escape(name)}\b", code)]
+                # A crate is imported when its path is used (`use x`, `x::`); a mere
+                # word such as an engine name in a string is not an import.
+                hits = [name for name in rule["forbidden_in_pure_layers"]
+                        if re.search(rf"(\buse\s+{re.escape(name.replace('-', '_'))}\b|\b{re.escape(name.replace('-', '_'))}::)", code)]
                 assert not hits, f"{path.relative_to(REPO)} imports {hits} (P-LAYER-01)"
 
 
@@ -310,3 +313,59 @@ def test_rust_style_limits_match_the_contract(architecture):
     for manifest in sorted((REPO / "crates").glob("*/Cargo.toml")):
         assert re.search(r"^\[lints\]\nworkspace = true", manifest.read_text(encoding="utf-8"), re.M), \
             f"{manifest.relative_to(REPO)} does not opt into [workspace.lints]"
+
+
+# Bodies that must never be kept in an audit event: SQL, Iceberg metadata,
+# serving queries, policy resolution (business-spec audit.never_records).
+NEVER_AUDIT_BODY = {"submitJob", "icebergCreateTable", "icebergCommitTable", "icebergCommitTransaction",
+                    "runServingQuery", "resolvePolicies"}
+
+
+def test_audited_request_bodies_are_governance_changes(contract):
+    """P-AUDIT-01: only state-changing operations keep their request body in the audit log,
+    and none of them carries SQL, Iceberg metadata or a serving query."""
+    marked = []
+    for section in ("paths", "x-planned-operations"):
+        for path, ops in (contract.get(section) or {}).items():
+            for method, op in ops.items():
+                if not op.get("x-audit-request-body"):
+                    continue
+                marked.append(op["operationId"])
+                assert method in {"post", "put", "patch"}, f"{op['operationId']}: {method} has no body to audit"
+                assert op["operationId"] not in NEVER_AUDIT_BODY, f"{op['operationId']}: its body must not be audited"
+                assert "requestBody" in op, f"{op['operationId']}: marked but has no requestBody"
+    assert marked, "no operation keeps its request body - the audit log would miss every governance change"
+
+
+def test_shared_crates_stay_pure(architecture):
+    """code_structure.modules: kernel and catalog depend on no framework or adapter crate,
+    and nothing they depend on is a context crate that depends back on them."""
+    rule = architecture["code_structure"]
+    modules = {m["crate"]: m for m in rule.get("modules", [])}
+    for crate, module in modules.items():
+        manifest = REPO / crate / "Cargo.toml"
+        if not manifest.exists() or crate == "crates/metastore":
+            continue
+        deps = re.search(r"^\[dependencies\]\n(.*?)(?=^\[|\Z)", manifest.read_text(encoding="utf-8"), re.M | re.S)
+        names = set(re.findall(r"^([A-Za-z0-9_-]+)\s*=", deps.group(1), re.M)) if deps else set()
+        forbidden = {n.split("::")[-1].replace("_", "-") for n in rule["forbidden_in_pure_layers"]} | {"lake-metastore"}
+        hits = sorted(names & forbidden)
+        assert not hits, f"{crate} depends on {hits} (code_structure.modules)"
+        allowed = {f"lake-{Path(d).name}" for d in module["depends_on"]}
+        internal = {n for n in names if n.startswith("lake-")}
+        assert internal <= allowed, f"{crate} depends on {sorted(internal - allowed)} beyond {module['depends_on']}"
+
+
+def test_ui_zones_cover_every_console(architecture):
+    """web_app.zones: exactly three zones (platform control plane, control plane, data plane),
+    each on a declared plane, and every console sits in at least one zone."""
+    web = architecture["web_app"]
+    zones = web["zones"]
+    assert [z["id"] for z in zones] == ["platform_control_plane", "control_plane", "data_plane"]
+    planes = {p["id"] for p in architecture["planes"]}
+    for z in zones:
+        assert z["plane"] in planes, f"zone {z['id']}: unknown plane {z['plane']}"
+    consoles = {c["id"] for c in web["consoles"]}
+    zoned = {c for z in zones for c in z["consoles"]}
+    assert zoned <= consoles, f"zones name unknown consoles {sorted(zoned - consoles)}"
+    assert consoles <= zoned, f"consoles in no zone {sorted(consoles - zoned)}"

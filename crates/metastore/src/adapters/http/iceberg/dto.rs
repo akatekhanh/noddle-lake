@@ -6,8 +6,8 @@ use iceberg::spec::{Schema as IcebergSchema, SortOrder, TableMetadata, UnboundPa
 use iceberg::{TableRequirement, TableUpdate};
 use serde::{Deserialize, Serialize};
 
-use crate::application::iceberg::{CreateTable, LoadedTable};
-use crate::ports::VendedCredential;
+use lake_catalog::application::iceberg::{CreateTable, LoadedTable};
+use lake_catalog::ports::VendedCredential;
 
 #[derive(Deserialize, Default)]
 pub struct IcebergQuery {

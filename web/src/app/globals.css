@@ -24,11 +24,11 @@
     -webkit-font-smoothing: antialiased;
   }
   :focus-visible {
-    outline: 2px solid var(--color-ochre);
+    outline: 2px solid var(--color-accent);
     outline-offset: 1px;
   }
   ::selection {
-    background-color: color-mix(in srgb, var(--color-ochre) 35%, transparent);
+    background-color: color-mix(in srgb, var(--color-accent) 18%, transparent);
   }
   code,
   kbd,

@@ -1,0 +1,8 @@
+# ADR-025: serverless DuckDB workers, one sandboxed pod per job, shared
+# autoscaled pool per region. Nothing else runs in this namespace.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: lake-serverless
+  labels:
+    pod-security.kubernetes.io/enforce: restricted

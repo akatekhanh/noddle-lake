@@ -11,9 +11,9 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 
 use super::sigv4::{SignedRequest, SigningKey, sign, uri_encode};
-use crate::application::AppResult;
 use crate::config::{S3Config, StsConfig};
-use crate::ports::{CredentialRequest, CredentialVendor, StorageKeys, VendedCredential};
+use lake_catalog::ports::{CredentialRequest, CredentialVendor, StorageKeys, VendedCredential};
+use lake_kernel::application::AppResult;
 
 pub struct StsVendor {
     http: reqwest::Client,

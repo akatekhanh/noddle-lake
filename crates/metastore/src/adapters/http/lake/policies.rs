@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 use super::super::AppState;
 use super::super::auth::{Caller, DataCaller};
 use super::super::error::UcError;
-use crate::application::policies::{ResolvedTable, TablePolicyView};
-use crate::domain::{Policy, PolicyExpr};
+use lake_catalog::application::policies::{ResolvedTable, TablePolicyView};
+use lake_catalog::domain::{Policy, PolicyExpr};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

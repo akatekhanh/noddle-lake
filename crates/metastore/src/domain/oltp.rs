@@ -6,9 +6,7 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use super::DomainError;
-use super::names::PrincipalName;
-use super::privilege::PermissionsChange;
+use lake_kernel::domain::{DomainError, PermissionsChange};
 
 /// workspace_objects.database_instance ladder; each level includes the ones before it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -62,29 +60,17 @@ impl InstanceLevel {
     }
 }
 
-impl PermissionsChange<InstanceLevel> {
-    /// Parse one ACL change of a database instance; IS_OWNER is refused.
-    pub fn parse_instance(
-        principal: &str,
-        add: &[String],
-        remove: &[String],
-    ) -> Result<Self, DomainError> {
-        let principal = PrincipalName::parse(principal)?.into_string();
-        let parse = |v: &[String]| -> Result<Vec<InstanceLevel>, DomainError> {
-            v.iter()
-                .map(|s| {
-                    let l = InstanceLevel::parse(s)?;
-                    l.grant_relation()?;
-                    Ok(l)
-                })
-                .collect()
-        };
-        Ok(PermissionsChange {
-            principal,
-            add: parse(add)?,
-            remove: parse(remove)?,
-        })
-    }
+/// Parse one ACL change of a database instance; IS_OWNER is refused.
+pub fn instance_change(
+    principal: &str,
+    add: &[String],
+    remove: &[String],
+) -> Result<PermissionsChange<InstanceLevel>, DomainError> {
+    PermissionsChange::parse_with(principal, add, remove, |s| {
+        let l = InstanceLevel::parse(s)?;
+        l.grant_relation()?;
+        Ok(l)
+    })
 }
 
 /// A plain Postgres name: `[a-z_][a-z0-9_]*`, at most 63 bytes. The data
@@ -117,6 +103,11 @@ pub enum InstanceState {
     /// Its database is being created in the data plane.
     Provisioning,
     Available,
+    /// Phase 8 (setDatabaseInstanceState): connections are being refused
+    /// and ended; then STOPPED until started again (STARTING).
+    Stopping,
+    Stopped,
+    Starting,
 }
 
 impl InstanceState {
@@ -124,6 +115,9 @@ impl InstanceState {
         match self {
             InstanceState::Provisioning => "PROVISIONING",
             InstanceState::Available => "AVAILABLE",
+            InstanceState::Stopping => "STOPPING",
+            InstanceState::Stopped => "STOPPED",
+            InstanceState::Starting => "STARTING",
         }
     }
 
@@ -131,6 +125,9 @@ impl InstanceState {
         match raw {
             "PROVISIONING" => Ok(InstanceState::Provisioning),
             "AVAILABLE" => Ok(InstanceState::Available),
+            "STOPPING" => Ok(InstanceState::Stopping),
+            "STOPPED" => Ok(InstanceState::Stopped),
+            "STARTING" => Ok(InstanceState::Starting),
             _ => Err(DomainError::Invalid(format!(
                 "unknown instance state {raw:?}"
             ))),
@@ -148,6 +145,10 @@ pub struct DatabaseInstance {
     pub state: InstanceState,
     pub last_job_id: Uuid,
     pub created_at: DateTime<Utc>,
+    /// Phase 8: CU_1, CU_2, CU_4 or CU_8 (crate::domain::oltp_daily).
+    pub capacity: String,
+    /// Phase 8: how long scheduled backups are kept.
+    pub backup_retention_days: i32,
 }
 
 impl DatabaseInstance {
@@ -329,13 +330,13 @@ mod tests {
             "g_can_manage"
         );
         assert!(InstanceLevel::IsOwner.grant_relation().is_err());
-        let c = PermissionsChange::parse_instance("g", &["can use".into()], &[]).unwrap();
+        let c = instance_change("g", &["can use".into()], &[]).unwrap();
         assert_eq!(c.add, vec![InstanceLevel::CanUse]);
         for bad in ["IS_OWNER", "CAN_VIEW"] {
-            assert!(PermissionsChange::parse_instance("bob", &[bad.into()], &[]).is_err());
-            assert!(PermissionsChange::parse_instance("bob", &[], &[bad.into()]).is_err());
+            assert!(instance_change("bob", &[bad.into()], &[]).is_err());
+            assert!(instance_change("bob", &[], &[bad.into()]).is_err());
         }
-        assert!(PermissionsChange::parse_instance(" ", &[], &[]).is_err());
+        assert!(instance_change(" ", &[], &[]).is_err());
     }
 
     #[test]

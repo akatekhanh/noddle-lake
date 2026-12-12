@@ -14,6 +14,7 @@
 
 mod acl;
 pub mod claims;
+mod daily;
 mod feeds;
 mod synced;
 
@@ -22,17 +23,18 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::catalogs::PageRequest;
+use super::Core;
 use super::jobs::{DEFAULT_MAX_ATTEMPTS, enqueue_as};
-use super::paging::PageCursor;
-use super::{AppError, AppResult, Core, Missing};
-use crate::domain::tuple::object;
-use crate::domain::{
-    AuthzKind, CleanupTarget, DatabaseInstance, InstanceState, JobKind, OltpCleanup, Principal,
-    RelationTuple, Table, TupleOp,
-};
+use crate::domain::{CleanupTarget, DatabaseInstance, InstanceState, JobKind, OltpCleanup};
 use crate::ports::UnitOfWork;
+use lake_catalog::domain::Table;
+use lake_kernel::application::PageRequest;
+use lake_kernel::application::paging::PageCursor;
+use lake_kernel::application::{AppError, AppResult, Missing};
+use lake_kernel::domain::tuple::object;
+use lake_kernel::domain::{AuthzKind, Principal, RelationTuple, TupleOp};
 
+pub use daily::{MAX_BACKUPS, SetInstanceState};
 pub use feeds::CreateChangeFeed;
 pub use synced::CreateSyncedTable;
 
@@ -178,6 +180,8 @@ impl OltpService {
             state: InstanceState::Provisioning,
             last_job_id: Uuid::nil(),
             created_at: self.core.now(),
+            capacity: crate::domain::oltp_daily::DEFAULT_CAPACITY.into(),
+            backup_retention_days: crate::domain::oltp_daily::DEFAULT_RETENTION_DAYS,
         };
         let payload = provision_payload(&instance, false);
         instance.last_job_id = queue(

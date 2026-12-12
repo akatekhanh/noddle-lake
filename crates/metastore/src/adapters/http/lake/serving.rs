@@ -9,9 +9,9 @@ use super::super::AppState;
 use super::super::auth::Caller;
 use super::super::error::UcError;
 use super::super::uc::dto::PageQuery;
-use crate::application::catalogs::PageRequest;
 use crate::application::serving::CreateMart;
 use crate::domain::Mart;
+use lake_kernel::application::PageRequest;
 
 #[derive(Deserialize)]
 pub struct CreateMartRequest {
@@ -73,6 +73,7 @@ pub struct DataTokenDto {
     pub token: String,
     pub expires_at: i64,
     pub gateway_url: String,
+    pub ai_gateway_url: Option<String>,
 }
 
 /// 202: the mart is recorded and its first copy is queued (P-PLANE-01).
@@ -125,5 +126,6 @@ pub async fn create_data_token(
         token: t.token,
         expires_at: t.expires_at.timestamp_millis(),
         gateway_url: t.gateway_url,
+        ai_gateway_url: t.ai_gateway_url,
     }))
 }

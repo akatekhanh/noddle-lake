@@ -1,12 +1,13 @@
 //! SCIM PatchOp decoding (RFC 7644 section 3.5.2) for groups: add, remove and
-//! replace of `members` and `displayName`, with or without a path.
+//! replace of `members` and `displayName`, with or without a path (`roles`
+//! is decoded by scim::roles).
 
 use serde::Deserialize;
 use serde_json::Value;
 
 use super::super::error::ScimError;
-use crate::application::AppError;
 use crate::domain::GroupChange;
+use lake_kernel::application::AppError;
 
 #[derive(Deserialize)]
 pub struct PatchRequest {
@@ -109,13 +110,16 @@ fn without_path(op: Op, value: &Value) -> Result<Vec<GroupChange>, ScimError> {
     Ok(out)
 }
 
-/// Decode every operation, in order.
+/// Decode every operation, in order; roles operations are left to
+/// scim::roles.
 pub fn changes(req: &PatchRequest) -> Result<Vec<GroupChange>, ScimError> {
     let mut out = Vec::new();
     for o in &req.operations {
         let op = op(&o.op)?;
         match o.path.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+            Some(path) if super::roles::is_roles_path(path) => {}
             Some(path) => out.push(with_path(op, path, &o.value)?),
+            None if op == Op::Remove && o.value.get("roles").is_some() => {}
             None => out.extend(without_path(op, &o.value)?),
         }
     }

@@ -1,21 +1,34 @@
 //! Runs one claimed job to an outcome: SQL in a worker, a serve copy
-//! (export the pinned snapshot, then swap it into the serving engine), or an
-//! OLTP job (`application::oltp`). Everything that leaves through the outcome
-//! is a count or a name.
+//! (export the pinned snapshot, then swap it into the serving engine), a
+//! system-table export, an OLTP job (`application::oltp`) or a vector
+//! index sync (`application::vector_sync`). Everything
+//! that leaves through the outcome is a count or a name.
 
+use super::gateway_log::GatewayLog;
 use super::oltp::OltpJobs;
+use super::oltp_daily::DailyJobs;
+use super::query_log::QueryLog;
+use super::vector_sync::VectorJobs;
+use crate::domain::gateway_log::GATEWAY_TABLE;
 use crate::domain::job::{ClaimedJob, JobKind, JobOutcome, ServeCopy};
+use crate::domain::job_statement::{Attempt, statement_line};
+use crate::domain::query_history::HISTORY_TABLE;
 use crate::domain::serving::{
     MartComment, ServingColumn, WorkspaceDatabase, check_table_name, serving_column,
 };
+use crate::domain::system::{SYSTEM_PRINCIPAL, SystemBatch};
 use crate::ports::{
-    CancelSignal, ExportRun, FaultHook, MartLoad, NoFaults, ProgressSink, ServingStore, SqlRun,
+    BackupStore, CancelSignal, Embedder, ExportRun, FaultHook, MartLoad, NoFaults, PayloadSpool,
+    ProgressSink, ServingStore, SqlReport, SqlRun, StatementArchive, StatementJournal,
     TableDirectory, Worker, WorkerError, WorkerErrorKind,
 };
-use lake_oltp::ports::OltpProvider;
+use lake_oltp::ports::{DatabaseAdmin, OltpProvider};
 use serde_json::json;
 use std::path::PathBuf;
 use std::sync::Arc;
+
+/// The alias lake-worker attaches the job's catalog as.
+const ALIAS: &str = "lake";
 
 pub struct JobExecutor {
     worker: Arc<dyn Worker>,
@@ -24,6 +37,16 @@ pub struct JobExecutor {
     work_root: PathBuf,
     /// Set when the data plane has an OLTP server (OltpProvider, ADR-014).
     oltp: Option<Arc<dyn OltpProvider>>,
+    /// Daily use of database instances: stop, start, backups (phase 8).
+    daily: Option<(Arc<dyn DatabaseAdmin>, Arc<dyn BackupStore>)>,
+    /// The AI gateway's embeddings: set, the agent runs vector_sync jobs.
+    embedder: Option<Arc<dyn Embedder>>,
+    /// The AI gateway's payload log (ai.gateway_requests exports).
+    spool: Option<Arc<dyn PayloadSpool>>,
+    /// The query gateway's statement log (query.history exports).
+    archive: Option<Arc<dyn StatementArchive>>,
+    /// The same log, written: sql job statements (AC-INS-01).
+    journal: Option<Arc<dyn StatementJournal>>,
     faults: Arc<dyn FaultHook>,
 }
 
@@ -62,6 +85,11 @@ impl JobExecutor {
             tables,
             work_root,
             oltp: None,
+            daily: None,
+            embedder: None,
+            spool: None,
+            archive: None,
+            journal: None,
             faults: Arc::new(NoFaults),
         }
     }
@@ -69,6 +97,41 @@ impl JobExecutor {
     /// Lets this executor run sync_table, change_feed and oltp_provision jobs.
     pub fn with_oltp(mut self, provider: Arc<dyn OltpProvider>) -> Self {
         self.oltp = Some(provider);
+        self
+    }
+
+    /// Lets this executor stop, start and back up database instances.
+    pub fn with_daily(
+        mut self,
+        admin: Arc<dyn DatabaseAdmin>,
+        backups: Arc<dyn BackupStore>,
+    ) -> Self {
+        self.daily = Some((admin, backups));
+        self
+    }
+
+    /// Lets this executor run vector_sync jobs (phase 10).
+    pub fn with_embedder(mut self, embedder: Arc<dyn Embedder>) -> Self {
+        self.embedder = Some(embedder);
+        self
+    }
+
+    /// Lets ai.gateway_requests exports read the AI gateway's payload log.
+    pub fn with_spool(mut self, spool: Arc<dyn PayloadSpool>) -> Self {
+        self.spool = Some(spool);
+        self
+    }
+
+    /// Lets query.history exports read the query gateway's statement log.
+    pub fn with_archive(mut self, archive: Arc<dyn StatementArchive>) -> Self {
+        self.archive = Some(archive);
+        self
+    }
+
+    /// Logs every sql job attempt's statement, text included, in the data
+    /// plane's statement log, for system.query.history.
+    pub fn with_journal(mut self, journal: Arc<dyn StatementJournal>) -> Self {
+        self.journal = Some(journal);
         self
     }
 
@@ -82,7 +145,11 @@ impl JobExecutor {
     pub fn kinds(&self) -> Vec<JobKind> {
         JobKind::all()
             .into_iter()
-            .filter(|k| self.oltp.is_some() || !k.needs_oltp())
+            .filter(|k| match k {
+                JobKind::OltpState | JobKind::OltpBackup => self.daily.is_some(),
+                JobKind::VectorSync => self.embedder.is_some(),
+                _ => self.oltp.is_some() || !k.needs_oltp(),
+            })
             .collect()
     }
 
@@ -100,9 +167,12 @@ impl JobExecutor {
         let result = match job.spec.kind {
             JobKind::Sql => self.run_sql(job, &work_dir, cancel).await,
             JobKind::ServeCopy => self.serve_copy(job, &work_dir, cancel, progress).await,
+            JobKind::SystemExport => self.system_export(job, &work_dir, cancel).await,
             JobKind::SyncTable | JobKind::ChangeFeed | JobKind::OltpProvision => {
                 self.run_oltp(job, &work_dir, cancel, progress).await
             }
+            JobKind::OltpState | JobKind::OltpBackup => self.run_daily(job, &work_dir).await,
+            JobKind::VectorSync => self.vector_sync(job, &work_dir, cancel, progress).await,
         };
         self.worker.discard(&work_dir).await;
         match result {
@@ -111,6 +181,9 @@ impl JobExecutor {
         }
     }
 
+    /// The job's SQL in one worker run. The attempt is logged in the
+    /// statement log (text included, data plane only); the summary stays
+    /// M1: counts and times, which the control plane's history entry uses.
     async fn run_sql(
         &self,
         job: &ClaimedJob,
@@ -123,13 +196,81 @@ impl JobExecutor {
             transaction: false,
             token: job.spec.catalog_token.clone(),
             work_dir: work_dir.to_path_buf(),
+            limits: job.spec.limits(),
         };
-        let report = self.worker.run_sql(&run, cancel).await?;
+        let started_at = now_ms();
+        let result = self.worker.run_sql(&run, cancel).await;
+        let finished_at = now_ms();
+        self.log_statement(job, attempt_of(&result, started_at, finished_at))
+            .await;
+        let report = result?;
         Ok(json!({
             "kind": "sql",
             "attempts": report.attempts,
             "row_counts": report.row_counts,
+            "started_at": started_at,
+            "duration_ms": (finished_at - started_at).max(0),
         }))
+    }
+
+    /// Append the attempt's line; a log that cannot be written costs the
+    /// history row, never the job.
+    async fn log_statement(&self, job: &ClaimedJob, attempt: Attempt) {
+        let (Some(journal), Some(line)) = (&self.journal, statement_line(job, &attempt)) else {
+            return;
+        };
+        if let Err(e) = journal.append(&line, attempt.finished_at).await {
+            tracing::warn!(job = %job.job_id, "the job's statement was not logged: {e}");
+        }
+    }
+
+    /// One batch into a system table (business-spec system_catalog): the
+    /// schema and table are created when missing (idempotent DDL, each its
+    /// own commit, since DuckDB's Iceberg catalog does not reliably take DDL
+    /// and DML in one transaction), then one MERGE on the key is the batch's
+    /// one data commit. A lost commit race fails retryably (CommitConflict),
+    /// and a replay merges the same rows again, changing nothing.
+    async fn system_export(
+        &self,
+        job: &ClaimedJob,
+        work_dir: &std::path::Path,
+        cancel: CancelSignal,
+    ) -> Result<serde_json::Value, StepFailure> {
+        let spec = job
+            .spec
+            .system_export
+            .as_ref()
+            .ok_or_else(|| fatal("system_export job carries no SystemExport"))?;
+        if job.spec.run_as != SYSTEM_PRINCIPAL {
+            return Err(fatal("system_export jobs run as the principal system only"));
+        }
+        if spec.table == HISTORY_TABLE {
+            let log = QueryLog {
+                worker: self.worker.as_ref(),
+                archive: self.archive.as_deref(),
+                alias: ALIAS,
+            };
+            return log.run(job, spec, work_dir, cancel).await;
+        }
+        if spec.table == GATEWAY_TABLE {
+            let log = GatewayLog {
+                worker: self.worker.as_ref(),
+                spool: self.spool.as_deref(),
+                alias: ALIAS,
+            };
+            return log.run(job, spec, work_dir, cancel).await;
+        }
+        let batch = SystemBatch::parse(spec).map_err(fatal)?;
+        let run = SqlRun {
+            catalog: job.spec.catalog.clone(),
+            statements: batch.statements(ALIAS),
+            transaction: false,
+            token: job.spec.catalog_token.clone(),
+            work_dir: work_dir.to_path_buf(),
+            limits: job.spec.limits(),
+        };
+        self.worker.run_sql(&run, cancel).await?;
+        Ok(json!({ "rows": batch.row_count(), "table": batch.table_name() }))
     }
 
     async fn serve_copy(
@@ -188,6 +329,7 @@ impl JobExecutor {
             token: job.spec.catalog_token.clone(),
             work_dir: work_dir.to_path_buf(),
             path: work_dir.join("mart.parquet"),
+            limits: job.spec.limits(),
         }
     }
 
@@ -215,12 +357,80 @@ impl JobExecutor {
         }
     }
 
+    async fn run_daily(
+        &self,
+        job: &ClaimedJob,
+        work_dir: &std::path::Path,
+    ) -> Result<serde_json::Value, StepFailure> {
+        let (admin, backups) = self
+            .daily
+            .as_ref()
+            .ok_or_else(|| transient("this agent has no OLTP server configured"))?;
+        let jobs = DailyJobs {
+            admin: admin.as_ref(),
+            backups: backups.as_ref(),
+        };
+        jobs.run(job, work_dir).await
+    }
+
+    async fn vector_sync(
+        &self,
+        job: &ClaimedJob,
+        work_dir: &std::path::Path,
+        cancel: CancelSignal,
+        progress: &dyn ProgressSink,
+    ) -> Result<serde_json::Value, StepFailure> {
+        let embedder = self
+            .embedder
+            .as_deref()
+            .ok_or_else(|| transient("this agent has no AI gateway configured"))?;
+        let jobs = VectorJobs {
+            worker: self.worker.as_ref(),
+            embedder,
+        };
+        jobs.run(job, work_dir, cancel, progress).await
+    }
+
     async fn publish(&self, load: &MartLoad) -> Result<u64, StepFailure> {
         self.serving
             .ensure_workspace(&load.workspace)
             .await
             .map_err(transient)?;
         self.serving.replace_mart(load).await.map_err(transient)
+    }
+}
+
+fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+/// How a worker run ended, as a statement-log attempt.
+fn attempt_of(
+    result: &Result<SqlReport, WorkerError>,
+    started_at: i64,
+    finished_at: i64,
+) -> Attempt {
+    let (status, error, row_count) = match result {
+        Ok(report) => {
+            let rows = report
+                .row_counts
+                .iter()
+                .map(|n| i64::try_from(*n).unwrap_or(i64::MAX));
+            (
+                "succeeded",
+                None,
+                Some(rows.fold(0_i64, i64::saturating_add)),
+            )
+        }
+        Err(e) if e.kind == WorkerErrorKind::Cancelled => ("cancelled", None, None),
+        Err(e) => ("failed", Some(e.to_string()), None),
+    };
+    Attempt {
+        status,
+        error,
+        row_count,
+        started_at,
+        finished_at,
     }
 }
 

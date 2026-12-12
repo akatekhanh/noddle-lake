@@ -10,6 +10,8 @@ export const sharedKeys = {
   groups: ["groups"] as const,
   me: ["me"] as const,
   accountWorkspaces: ["account-workspaces"] as const,
+  /** getAccountSummary: mode, status, quotas and usage of the calling account. */
+  accountSummary: ["account-summary"] as const,
 };
 
 /** The workspaces the caller is a MEMBER of, by name. */
@@ -37,12 +39,14 @@ export function useIsAccountAdmin() {
 export function useCreateWorkspace() {
   const client = useQueryClient();
   return useMutation({
-    mutationFn: (name: string) => createWorkspace(name),
-    onSuccess: () =>
+    mutationFn: ({ name, dataPlaneId }: { name: string; dataPlaneId?: string }) => createWorkspace(name, dataPlaneId),
+    // Usage counts change on success and may be stale after a quota refusal.
+    onSettled: () =>
       Promise.all([
         refreshAfterWrite(client, sharedKeys.workspaces),
         refreshAfterWrite(client, sharedKeys.me),
         refreshAfterWrite(client, sharedKeys.accountWorkspaces),
+        refreshAfterWrite(client, sharedKeys.accountSummary),
       ]),
   });
 }

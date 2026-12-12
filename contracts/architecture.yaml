@@ -7,7 +7,9 @@ meta:
   version: "2.0"
   updated: "2026-12-11"
   style: >-
-    Three planes. Control plane (UI, API, scheduling); governance plane
+    Three planes (ADR-024). Platform control plane (ours, manages every
+    tenant account); control plane of a tenant account (UI, API, scheduling,
+    and its governance services); governance services
     (UC-compatible metastore + OpenFGA + policy layer); data plane (agent,
     single-node DuckDB jobs, ClickHouse serving, OLTP Postgres, S3 storage).
     Rust services; React UI.
@@ -66,7 +68,7 @@ principles:
   - id: P-AUTHZ-01
     rule: >-
       Every authorization decision on a securable is an OpenFGA check on a
-      `can_*` relation made by the governance plane. No handler-local
+      `can_*` relation made by the control plane's governance services (metastore). No handler-local
       permission logic. Exception: row filters, column masks and ABAC deny
       policies are query rewrites, stored as metastore policies and compiled
       by the policy layer.
@@ -125,8 +127,9 @@ principles:
     enforced_by: tests/test_spec.py::test_crates_follow_the_layer_rule
   - id: P-UI-01
     rule: >-
-      The web UI is monochrome: every color it uses is a token in ui.palette.
-      Icons use the Noddle icon colors; ochre is the only accent.
+      The web UI is monochrome: every color it uses is a token in ui.palette,
+      a neutral grey scale with ink as the only emphasis and red only for
+      errors and destructive actions; no accent hue.
     status: accepted
     enforced_by: tests/test_spec.py::test_web_uses_only_palette_colors
   - id: P-DOCS-01
@@ -139,13 +142,23 @@ principles:
     enforced_by: tests/test_spec.py::test_docs_reference_pages_are_generated
   - id: P-EGRESS-01
     rule: >-
-      The control and governance planes connect out only through one guarded
+      The platform and control planes connect out only through one guarded
       dialler: resolve once, connect to the checked address, deny loopback,
       link-local, cloud metadata and private ranges unless allow-listed, follow
       no redirects. They never connect to customer data sources; only the data
       plane does.
     status: proposed
     enforced_by: none
+  - id: P-AUDIT-01
+    rule: >-
+      Every API call is audited by one layer around all routes (business-spec
+      audit), not by each handler, so a new operation cannot ship unaudited.
+      Only governance changes keep their request body
+      (x-audit-request-body); an operation whose body carries SQL, Iceberg
+      metadata or credentials is never marked. The metastore's request path
+      can only insert audit events.
+    status: accepted
+    enforced_by: tests/test_spec.py::test_audited_request_bodies_are_governance_changes
   - id: P-AGENT-01
     rule: >-
       A data-plane agent proves who it is with mutual TLS: a short-lived
@@ -187,7 +200,7 @@ ownership:
     role: Rust workspace root; crates keep their own dependencies.
   - file: crates
     owner: ARCHITECT
-    role: Rust crates - metastore (governance plane, scheduler, policy layer), worker (DuckDB jobs), agent (data plane), query-gateway, oltp, e2e (exit tests).
+    role: Rust crates - kernel and catalog (governance services), metastore (control plane - metastore, scheduler, policy layer, tenancy), worker (DuckDB jobs), agent (data plane), query-gateway, oltp, e2e (exit tests).
   - file: authz
     owner: ARCHITECT
     role: OpenFGA model and its .fga.yaml tests (ADR-005).
@@ -214,11 +227,27 @@ ownership:
     role: Incident stories behind the rules.
 
 planes:
+  # Exactly three planes (ADR-024): the platform control plane manages many
+  # tenants; each tenant account has a control plane (shared in saas and
+  # hybrid, dedicated in byoc) holding everything about that account,
+  # including its metastore; and data planes run the account's work.
+  - id: platform
+    name: platform control plane
+    holds: [platform console, tenant registry (accounts, quotas, products), account provisioning, fleet controller, billing]
+    note: >-
+      Ours in every mode, deployed in Noddle's own cloud account. Global, not
+      per region: it manages many tenant accounts, knows each as a record and
+      nothing inside one. Only our staff use it.
   - id: control
-    holds: [UI, API gateway, accounts and workspaces, scheduler, billing, release controller]
-  - id: governance
-    holds: [UC-compatible metastore, metastore database, policy layer, OpenFGA]
-    note: Always deployed together; its placement is what differs between modes.
+    name: control plane (of a tenant account)
+    holds: [account console, workspace console, API gateway, accounts and workspaces, identities, scheduler, metastore (UC REST + Iceberg REST), metastore database, policy layer, OpenFGA, audit]
+    note: >-
+      Everything about one account's metadata and administration. The
+      governance services - metastore, policy layer, OpenFGA - live here, as
+      Unity Catalog does in the Databricks control plane, and are always
+      deployed together; one control-plane deployment serves many accounts in
+      saas and hybrid (isolated per account in every store), one account in
+      byoc.
   - id: data
     holds: [data-plane agent, DuckDB job workers, sync workers, query gateway, ClickHouse, OLTP Postgres, object storage]
 
@@ -226,7 +255,7 @@ metadata_tiers:
   # Is metastore content customer data? Databricks hosts the metastore in its
   # control plane, so names, schemas and grants count as control-plane data;
   # values do not.
-  M1: [securable names, column names and types, comments, owners, grants, lineage edges, OpenFGA tuples]
+  M1: [securable names, column names and types, comments, owners, grants, lineage edges, OpenFGA tuples, audit events]
   M2: [column statistics, partition values, sample rows, query text, error payloads]
 
 components:
@@ -246,25 +275,26 @@ components:
     does: Schedules and triggers to jobs (business-spec state_machine)
     placement: { saas: ours, hybrid: ours, byoc: customer }
   - id: fleet_controller
-    plane: control
+    plane: platform
     tech: Rust
-    does: Releases, health, billing usage; in byoc the only part we keep
+    does: Releases, health, billing usage, and tenant provisioning behind the platform console (ADR-024); in byoc the only part we keep
     placement: { saas: ours, hybrid: ours, byoc: ours }
   - id: metastore
-    plane: governance
+    plane: control
     tech: Rust (ADR-003)
     does: UC REST + Iceberg REST + extensions; M1 metadata; outbox to OpenFGA
     holds: [M1]
     placement: { saas: ours, hybrid: ours, byoc: customer }
     hybrid_option: customer (sovereign placement, ADR-019)
   - id: openfga
-    plane: governance
+    plane: control
     tech: OpenFGA >= v1.23.1 on Postgres, one store per metastore (ADR-005)
     holds: [M1]
     placement: { saas: ours, hybrid: ours, byoc: customer }
     hybrid_option: customer, together with the metastore
+    config: Check-query and iterator caches on with a TTL below the metastore's 10 s freshness window (dev 8 s), cache controller on; callers send HIGHER_CONSISTENCY right after a change (R-09). Batch checks in chunks of 50, at most 4 in flight; an unanswered check is TEMPORARILY_UNAVAILABLE, never an allow or a deny.
   - id: policy_layer
-    plane: governance
+    plane: control
     tech: Rust
     does: >-
       Compiles row filters and column masks (business-spec policies) per
@@ -294,8 +324,14 @@ components:
   - id: sync_worker
     plane: data
     tech: Rust + DuckDB
-    does: Lake to ClickHouse copies; lake to OLTP synced tables; OLTP change feed back to the lake
+    does: Lake to ClickHouse copies; lake to OLTP synced tables; OLTP change feed back to the lake; Kafka-protocol topics (Redpanda first-class) into bronze tables (ADR-031)
     holds: [table data]
+    placement: { saas: ours, hybrid: customer, byoc: customer }
+  - id: ai_gateway
+    plane: data
+    tech: Rust (crates/ai-gateway, ADR-026)
+    does: OpenAI-compatible gateway for serving endpoints, external models (BYOK keys from catalog connections), embeddings and vector index queries; rate limits, guardrails, usage reporting, payload logging into the workspace's own lake
+    holds: [prompts, completions, M2]
     placement: { saas: ours, hybrid: customer, byoc: customer }
   - id: query_gateway
     plane: data
@@ -330,6 +366,17 @@ data_paths:
     - metastore returns a signed grant; in hybrid the agent mints the STS credentials, elsewhere the metastore does
     - duckdb_worker reads and writes object_storage with a connection-scoped secret for that prefix
     - duckdb_worker commits through Iceberg REST; the metastore applies the commit atomically, retry on conflict
+  gateway_reports_to_the_metastore:
+    # Phase 8. Outbound only, like the agent stream (P-PLANE-01): the data plane dials out.
+    - query_gateway calls the metastore's internal /internal/gateway/v1 routes with a service token signed by the data-token key, plus the caller's data token
+    - the metastore checks compute CAN_USE, starts a stopped warehouse, and mints a catalog token for the caller
+    - query_gateway reports each finished statement as M1 (no text of refused statements beyond the classifier verdict, no results); statement text and profiles stay in the data plane
+  system_table_export:
+    - every API call writes one audit event (P-AUDIT-01); job transitions are rows of the jobs table
+    - the scheduler sees source rows past a system table's export cursor that are older than the export lag, and queues one system_export job per table (at most one open at a time)
+    - at claim, the metastore rebuilds the spec from the job's cursor range - the table's columns, its key and the rows - and signs a catalog token for the principal system
+    - the data_plane_agent renders CREATE SCHEMA / CREATE TABLE IF NOT EXISTS and one MERGE on the table's key, and a duckdb_worker runs them through Iceberg REST as one commit
+    - on completion the metastore moves the table's export cursor to the end of the range; a failed or replayed run merges the same rows again
   dashboard_query:
     - browser gets a short-lived data token from the control plane
     - browser calls query_gateway in the data plane directly
@@ -361,6 +408,51 @@ code_structure:
   forbidden_in_pure_layers: ["crate::adapters", "sqlx", "axum", "openfga", "aws_sdk", "aws_config", "reqwest", "duckdb"]
   patterns: [Repository, Unit of Work, Adapter, Strategy, Builder]
   testing: Application services are unit-tested with in-memory port fakes; integration tests run against the dev stack.
+  modules:
+    # The control plane's metastore is split by bounded context (phase_4b). The
+    # catalog grows the most - every new securable type and access path lands
+    # there - so it is its own crate with no knowledge of jobs, tenancy,
+    # serving or OLTP.
+    - crate: crates/kernel
+      owns: Cross-cutting types and ports every context shares - Tenant, Principal, names, the error kinds of business-spec errors, UnitOfWork, Authorizer, the OpenFGA tuple outbox, Clock, IdGenerator.
+      depends_on: []
+    - crate: crates/catalog
+      owns: >-
+        Unity Catalog - the securable registry, three-level names, the
+        privilege matrix, ownership, grants and effective permissions,
+        workspace bindings, row filters and column masks (policy layer),
+        the system catalog rules, credential scoping, Iceberg REST semantics,
+        and the access-path decision (catalog_access). Domain, ports and
+        application only - no HTTP, SQL, OpenFGA or S3 client.
+      depends_on: [crates/kernel]
+    - crate: crates/metastore
+      owns: Composition root and every adapter (HTTP routes, Postgres, OpenFGA, STS, S3, agent stream), plus the contexts that are not the catalog - accounts and tenancy, workspaces and groups, jobs and scheduler, compute, workflows, serving, OLTP, query history, audit, system-table export.
+      depends_on: [crates/kernel, crates/catalog]
+  catalog_access:
+    # Every way anything reaches catalog data or metadata goes through one
+    # decision in crates/catalog: (caller, securable, access path, engine,
+    # calling workspace) -> the OpenFGA checks to make, the policies that
+    # apply, and the credential scope to issue (or a refusal). A new access
+    # path is one new variant there and its tests, not checks scattered over
+    # handlers (P-AUTHZ-01).
+    paths:
+      - { id: browse_metadata, checks: "READ METADATA on the object - granted, inherited from a parent, implied by BROWSE on its catalog or by its read privilege; no usage on parents (Iceberg REST keeps the read_table path)" }
+      - { id: read_table, checks: "SELECT + USE SCHEMA + USE CATALOG, binding; policies as rewrite; read credentials only when policies are inert (internal) or absent (external)" }
+      - { id: write_table, checks: "MODIFY + SELECT + usage, read_write binding; never with an active policy" }
+      - { id: external_engine_credentials, checks: "the read or write path plus EXTERNAL USE SCHEMA (tables) or EXTERNAL USE LOCATION (paths)" }
+      - { id: read_volume, checks: "READ VOLUME + usage (phase 9)" }
+      - { id: write_volume, checks: "WRITE VOLUME + READ VOLUME + usage (phase 9)" }
+      - { id: path_files, checks: "READ FILES / WRITE FILES on an external location or storage credential (phase 9)" }
+      - { id: execute_function, checks: "EXECUTE + usage (phase 9)" }
+      - { id: execute_model, checks: "EXECUTE on a registered model + usage (phase 9)" }
+      - { id: use_connection, checks: "USE CONNECTION; a foreign catalog's tables follow read_table (phase 9)" }
+      - { id: manage, checks: "MANAGE or ownership; never data access" }
+    securable_kinds: >-
+      One descriptor per business-spec securable type in crates/catalog
+      (parent, privileges that apply, OpenFGA type, name rules, whether it
+      has storage, takes policies or bindings). A guard keeps the
+      descriptors equal to business-spec securables and privileges and to
+      the types of authz/model.fga.
   style:
     # Readable Rust (P-LAYER-01). `limits` are enforced by clippy through
     # clippy.toml and [workspace.lints] in Cargo.toml; the guard keeps them in sync.
@@ -381,25 +473,34 @@ code_structure:
       - Prefer a for loop over an iterator chain longer than three steps.
 
 ui:
-  # P-UI-01. Light theme from the Noddle brand (noddle_artifact/branding/noddle);
-  # dark-theme tokens are added here when the web app starts (ADR-012).
+  # P-UI-01. Neutral palette with the Noddle family accents (changed
+  # 2026-12-12 at the user's request: the 2026-12-11 monochrome looked too
+  # plain; logos and buttons lean towards the Noddle brand - violet accent,
+  # ember dot, warm-charcoal logo tile, as the other Noddle products).
+  # Dark-theme tokens are added here when the web app gets a dark theme.
   palette:
-    background: "#F5F2EA"
-    foreground: "#1A1D24"
-    muted: "#6B6859"
-    ink: "#0E1015"
-    parchment: "#E8E4D8"
-    ochre: "#D89A3C"
-    ochre_deep: "#B07B1F"
-    destructive: "#CA402B"
+    background: "#FAFAFA"
+    surface: "#FFFFFF"
+    subtle: "#F4F4F5"
+    border: "#E4E4E7"
+    muted: "#71717A"
+    foreground: "#18181B"
+    ink: "#09090B"
+    accent: "#7C3AED"
+    accent-strong: "#6D28D9"
+    accent-soft: "#F4F0FF"
+    ember: "#EA580C"
+    tile: "#211E19"
+    destructive: "#DC2626"
   roles:
-    neutral: [background, foreground, muted, ink, parchment]
-    accent: [ochre, ochre_deep]
+    neutral: [background, surface, subtle, border, muted, foreground]
+    accent: [ink, accent, accent-strong, accent-soft, ember, tile]
     error: [destructive]
   rules:
-    - Surfaces, text, borders, tables and controls use the neutral tokens only; hierarchy comes from weight, size and spacing.
-    - Icons use ink, parchment and ochre (the Noddle icon). Ochre also marks focus, the active nav item and running or attention states.
-    - Status is told apart by icon and label first; destructive is for errors and destructive actions only.
+    - Pages sit on background, cards and tables on surface; borders use border; hover and code blocks use subtle. The only tinted background is accent-soft, for the active nav item and selected rows.
+    - Primary buttons are accent fill with surface text (accent-strong on hover and press); links, focus rings, the active nav item, toggles, checkboxes and progress use accent. Text and headings stay foreground/ink; hierarchy comes from weight, size and spacing.
+    - The app icon and product marks are a tile square with a surface glyph and an ember dot in the top-right corner (the Noddle family signature). Ember appears only there and as the small running/attention dot - never as a fill for buttons or text.
+    - Other icons are ink or muted; status is told apart by icon and label first; destructive is for errors and destructive actions only.
   web_roots: [web, site]
 
 web_app:
@@ -416,7 +517,71 @@ web_app:
     cookie holds the principal only. Requests from the workspace console carry
     the workspace from the URL, so the console sends `Bearer
     dev:<name>@<workspace>`; the account console sends `Bearer dev:<name>`.
-    Never deployable.
+    Never deployable. From phase 5 (ADR-024) sign-in names the account too
+    and the session holds account and principal: the account console sends
+    `Bearer dev:<name>@<account>/`, the workspace console `Bearer
+    dev:<name>@<account>/<workspace>`. The platform console has its own
+    sign-in and session kind (`Bearer devplatform:<name>`); a platform
+    session is never accepted by the account or workspace consoles, and an
+    account session never by the platform console.
+  hosts:
+    # Each console on its own host (2026-12-12, at the user's request), like
+    # Databricks' accounts host and per-workspace deployment hosts. <domain> is
+    # LAKE_WEB_DOMAIN (dev: localhost - browsers resolve *.localhost to
+    # loopback; the port is kept, e.g. platform.localhost:3470).
+    platform: platform.<domain>
+    account: <account name>.admin.<domain>
+    workspace: <workspace deployment_name>.<domain>
+    fallback: >-
+      The path roots (/platform, /account, /w/<workspace>) keep working on the
+      bare <domain> while LAKE_WEB_DOMAIN is unset (tests, single-host
+      deployments); once it is set they redirect to the console host.
+    rules:
+      - The host decides the zone and the tenant. Sessions are host-only cookies; a platform session never exists on an account or workspace host, and an account or workspace host never accepts another account's session.
+      - The account and workspace named by the host must match the session; a mismatch goes to that host's sign-in, never to a cross-tenant read.
+      - Moving between hosts of one account (account console to a workspace, workspace switcher) hands the session over with a one-time code - signed by the web server, single use, valid 60 seconds, bound to the target host. Nothing else crosses hosts.
+      - First labels platform, admin, www, api, auth, static and docs are reserved and never a deployment_name.
+      - The query and AI gateways' CORS allowlists accept the workspace hosts (LAKE_GATEWAY_ALLOWED_ORIGINS takes a `*.<domain>` pattern next to exact origins).
+  zones:
+    # The UI has exactly three zones, one per plane it talks to. Every page or
+    # panel belongs to one zone, and a panel's data comes only from its zone's
+    # plane - the browser never routes data-plane content through the control
+    # plane, nor platform content through either.
+    - id: platform_control_plane
+      plane: platform
+      consoles: [platform]
+      holds: Accounts as records - status, mode, quotas, products, health, usage, byoc deployments.
+      served_from: Noddle's own cloud account, staff network only.
+    - id: control_plane
+      plane: control
+      consoles: [account, workspace]
+      holds: Metadata and administration - identities, workspaces, metastores, catalog (M1), permissions, jobs and workflows, compute, audit, settings.
+      served_from: the shared control plane (saas, hybrid) or the account's dedicated deployment (byoc).
+    - id: data_plane
+      plane: data
+      consoles: [workspace]
+      holds: >-
+        Panels whose content is data or M2 - SQL and warehouse results,
+        table previews, query text and profiles, job output, prompts and
+        completions - fetched by the browser straight from the workspace's
+        data plane (query gateway) with a data token.
+      served_from: the workspace's data plane - ours in saas, the customer's in hybrid and byoc.
+  access:
+    # Who reaches which console, per offering (ADR-024, business-spec tenancy.modes).
+    platform: >-
+      Our staff only, in every mode. Served from the platform plane in
+      Noddle's own cloud account, on a network customers cannot reach, with
+      the staff identity provider; it shows accounts as records and never
+      opens an account or workspace console.
+    account: >-
+      An account's ACCOUNT_ADMINs. saas and hybrid - our shared control
+      plane, the account chosen at sign-in; byoc - the account's dedicated
+      deployment in its own cloud, which serves only that account.
+    workspace: >-
+      MEMBERs of each workspace, served next to the account console in every
+      mode. Dashboard queries go from the browser straight to the query
+      gateway of the workspace's data plane - ours in saas, the customer's in
+      hybrid and byoc.
   kit: [page header, card, stat tile, status pill, toolbar, empty state, slide-over, data table, button, input, select, tabs, dialog, toast]
   consoles:
     # Two consoles with separate shells, navigation and URL roots, like the
@@ -432,10 +597,35 @@ web_app:
           does: Create and list workspaces, open one, manage its members and WORKSPACE_ADMINs.
         - id: identity
           does: Groups (SCIM) and their members; principals seen across workspaces.
+        - id: catalog
+          does: The account's metastores (one per region) - details, storage root, metastore admin, external access, assigned workspaces; storage credentials, external locations and connections land here in phase 9.
         - id: data_planes
           does: Deployment mode and data-plane agents (empty state until an agent status API exists).
+        - id: audit
+          does: The account's audit log - filter by time, principal, action, workspace and outcome; an event's details (request parameters) in a slide-over.
+        - id: system_tables
+          does: The system tables with columns, export lag and last export job, and how to grant SELECT on them.
+    - id: platform
+      route_root: /platform
+      who: PLATFORM_ADMIN (business-spec admin_scopes.platform) - our staff, never a customer
+      does: >-
+        The platform's own console (ADR-024): tenants as records - create an
+        account with its first admin, suspend and reactivate it, see status,
+        mode, region, workspace count, health and usage. It never shows an
+        account's catalogs, data, identities, jobs or audit events. Own
+        session kind and sign-in; becomes its own deployable, on a network
+        customers cannot reach, before anything is deployed.
+      areas:
+        - id: accounts
+          does: List, filter and create accounts; account detail with suspend / reactivate and the account's quotas (business-spec tenancy.quotas) with current usage.
+    # Product switcher (business-spec products): the workspace console has one
+    # shell whose navigation is picked by the selected product; areas marked
+    # with a product appear only under it, the rest under every product.
     - id: workspace
       route_root: /w/[workspace]
+      products:
+        lakehouse: [catalog, compute, workflows, jobs, sql, oltp, insights, settings]
+        ai: [catalog, models, serving, ai_gateway, vector_search, features, playground, compute, settings]
       who: MEMBERs of that workspace (AC-WS-01); the workspace in the URL is the calling workspace of every request
       does: Data work in one workspace; a switcher moves between the caller's workspaces and, for account admins, to /account.
       areas:
@@ -447,8 +637,26 @@ web_app:
           does: SQL over marts through the query gateway, results in a data table; marts list, create and refresh.
         - id: oltp
           does: Database instances, synced tables, change feeds, instance permissions.
+        - id: compute
+          does: Computes by engine and kind - list, create (engine gating, kinds, run mode, size), start/stop, settings, permissions, health, connection settings and secret for attached engines.
+        - id: workflows
+          does: Workflows - list, DAG editor, triggers (manual, cron, table update), parameters, runs matrix, run detail with cancel and repair, permissions.
+        - id: insights
+          does: Query history (M1) with profiles fetched from the data plane, slow and failed queries, compute health.
+        - id: models
+          does: Registered models and versions in the catalog (phase 10).
+        - id: serving
+          does: Model serving endpoints - create, query, permissions (phase 10).
+        - id: ai_gateway
+          does: The account's AI gateway - provider connections (BYOK), rate limits, usage (phase 10, ADR-026).
+        - id: vector_search
+          does: Vector search endpoints and indexes (phase 10).
+        - id: features
+          does: Feature tables and serving (phase 10).
+        - id: playground
+          does: Chat playground over the AI gateway and serving endpoints (phase 10).
         - id: settings
-          does: This workspace's members, for WORKSPACE_ADMINs.
+          does: This workspace's members and its audit log, for WORKSPACE_ADMINs.
   gates: [npm run lint (max-warnings 0), npm run typecheck, npm run build, Playwright smoke per area against the dev stack]
 
 docs_site:
@@ -467,15 +675,19 @@ docs_site:
     - section: Guides
       groups:
         - title: Data engineering
-          pages: [Ingest data, Transform with SQL, Jobs and schedules, Data quality]
+          pages: [Ingest data, Transform with SQL, Jobs and schedules, Workflows, Data quality]
+        - title: Compute
+          pages: [Computes and engines]
         - title: Data warehousing
-          pages: [Query with SQL, Dashboards and the query gateway, Serving marts]
+          pages: [Query with SQL, SQL editor, Query insights, Dashboards and the query gateway, Serving marts]
         - title: OLTP databases
           pages: [Operational Postgres, Synced tables]
+        - title: AI
+          pages: [Serving endpoints, AI gateway, Vector search, Feature tables, Playground]
         - title: Data governance with the catalog
-          pages: [Catalog model, Privileges and ownership, Workspaces and bindings, Storage credentials, Lineage]
+          pages: [Catalog model, Privileges and ownership, Workspaces and bindings, "Volumes, functions and models", Storage credentials, Lineage]
         - title: Administration
-          pages: [Accounts and workspaces, "Users, groups and service principals", Deployment modes]
+          pages: [Accounts and workspaces, "Users, groups and service principals", Workspace permissions, Deployment modes, System tables]
         - title: Security and compliance
           pages: [Data boundary, Network and the data-plane agent, Audit]
     - section: Develop
@@ -483,7 +695,7 @@ docs_site:
     - section: Reference
       pages: [REST API, Privileges, Error codes, Deployment modes, Glossary]
     - section: Release notes
-      pages: [Phase 1, Phase 2, Phase 3, Web console]
+      pages: [Phase 1, Phase 2, Phase 3, Web console, Phase 4, Phase 5]
   generated:
     - page: Reference/REST API
       from: contracts/openapi.yaml
@@ -501,10 +713,11 @@ runtime:
   diagram: |
     [ SaaS | hybrid | BYOC ]  deployment mode = where each plane runs (components[].placement)
           |
-    CONTROL PLANE      web UI . API gateway . scheduler . fleet controller
+    PLATFORM CONTROL PLANE   platform console . tenant registry . provisioning . fleet . billing
+          |  (manages many tenant accounts as records; a byoc deployment pulls from it)
+    CONTROL PLANE (tenant)   account console . workspace console . API . scheduler
+                             UC metastore (UC REST + Iceberg REST) --outbox--> OpenFGA . policy layer
           |  (data plane connects OUT on 443 over mTLS; never inbound)
-    GOVERNANCE PLANE   UC metastore (UC REST + Iceberg REST + extensions)
-                       --outbox--> OpenFGA (can_* checks) . policy layer (filters/masks)
           |  signed grant -> short-lived, prefix-scoped STS credentials
     DATA PLANE         agent . DuckDB jobs (1 instance/job) . sync workers . query gateway
                        ClickHouse (serving)        OLTP Postgres (Lakebase-style)
@@ -628,8 +841,11 @@ risks:
       Register agents in the metastore (certificate CN, data plane, the
       workspaces it serves). Offer, claim and relay only to agents
       registered for the job's workspace. Check a revocation list on connect
-      and on every heartbeat, and refuse duplicate CNs. Lands before a
-      second data plane is supported (P-AGENT-01, P-TENANT-01).
+      and on every heartbeat, and refuse duplicate CNs. Landed in phase 5
+      (2026-12-11) with the account model (business-spec
+      tenancy.data_planes; P-AGENT-01, P-TENANT-01); the stream refuses an
+      unregistered or revoked CN with PERMISSION_DENIED and a duplicate with
+      ALREADY_EXISTS (agent.proto Connect).
   - id: R-12
     detail: >-
       A row filter is a query rewrite (P-AUTHZ-01), so any SQL shape that
@@ -651,6 +867,40 @@ risks:
       read a governed base table directly, so the gateway's checks remain
       the boundary until native row policies or per-caller readers exist;
       hybrid storage grants are not bound to the calling principal.
+  - id: R-13
+    detail: >-
+      The audit event is written after the handler returns, outside the
+      transaction of the change it records. If the metastore dies between the
+      two, or the audit insert fails, the change stands without its event; a
+      failed insert is logged and counted, and the response still goes out.
+    fix: >-
+      Write the event of a state-changing call in the same transaction as the
+      change (an audit row next to the outbox rows), keeping the middleware
+      for reads and denials. Until then, a missing event is detectable only
+      by comparing the system tables with the metastore's records.
+  - id: R-14
+    detail: >-
+      The query gateway authenticates its outbound reports to the metastore
+      (data_paths.gateway_reports_to_the_metastore) with a service token
+      signed by the data-token key, which every data plane shares, and the
+      metastore trusts the tenant named in each report.
+    fix: >-
+      Open. Per-data-plane keys bound to the data plane record (like the
+      agent's certificate CN, R-11), and the metastore derives the tenant
+      from the key rather than the report.
+  - id: R-15
+    detail: >-
+      The authorization model resolves `metastore#acting` through every
+      workspace attached to the metastore, so each check that needs it fans
+      out over all attached workspaces (765 in the dev database after test
+      runs), and a list call's cold checks cost seconds. Found by the browser
+      QA of 2026-12-12; the caches and batching added then hide it when
+      warm, not when cold.
+    fix: >-
+      Open. Evaluate acting from the caller's workspace alone (a contextual
+      tuple naming the request's workspace, or a relation checked once), so
+      the cost no longer grows with attached workspaces. Needs a model change
+      and its tests (authz/model.fga.yaml), decided as an ADR first.
 
 decisions:
   - id: ADR-001
@@ -676,7 +926,7 @@ decisions:
       and a documented list of what may cross.
     consequences:
       - Placement is data (components[].placement), guarded by P-DEPLOY-01 and P-BOUNDARY-01.
-      - The governance plane's placement in hybrid stays open (ADR-019).
+      - The metastore's placement in hybrid stays open (ADR-019).
     evidence:
       - https://docs.databricks.com/aws/en/getting-started/high-level-architecture
       - https://docs.databricks.com/aws/en/security/network/classic/secure-cluster-connectivity
@@ -953,6 +1203,45 @@ decisions:
       - A separate queue service - a second stateful system for a few hundred claims a minute.
     affects: [crates/metastore/migrations]
 
+  - id: ADR-024
+    title: SaaS tenancy - one account per tenant, many workspaces per account
+    status: decided
+    decided_by: user
+    date: "2026-12-11"
+    choice: >-
+      Follow the Databricks account model. We run the platform; each customer
+      (tenant) gets one account and manages it themselves - account admins,
+      account-level users, service principals and groups, one metastore per
+      region, and any number of workspaces attached to it. Platform admins
+      manage accounts only, from a separate platform console in the platform
+      plane (Noddle's own cloud account), and hold no
+      relation inside any account (business-spec tenancy). One shared,
+      multi-tenant control plane (with its governance services) serves every SaaS account;
+      isolation is per account in every store - account_id under forced
+      row-level security in the metastore database (P-TENANT-01), one
+      OpenFGA store per account's metastore (ADR-005), one storage root and
+      STS role per account, per-workspace serving users - never per-request
+      code paths alone.
+    rationale: >-
+      User decision ("follow the Databricks model": tenants are accounts and
+      each account manages many workspaces). Account-level identity and a
+      metastore shared by an account's workspaces is what lets catalogs and
+      grants span workspaces, which the catalog model (ADR-003) already
+      assumes.
+    consequences:
+      - The metastore stops assuming one account - every token, session and job resolves its account, and nothing falls back to a built-in account.
+      - Sign-in resolves the account before the workspace; dev tokens gain an account part until ADR-016 replaces them.
+      - Provisioning an account is one idempotent use case (account, metastore, OpenFGA store, default workspace, system catalog, storage root, first admin).
+      - The model is the same in every mode (business-spec tenancy.modes); the mode only decides where an account's planes run. saas and hybrid accounts share our control plane; a byoc account gets a dedicated deployment of it in its own cloud account, which pulls its account record and quotas from the platform plane and sends back only health and usage.
+      - Cell-based isolation (a separate control-plane deployment per group of tenants) is not needed for phase 5 and can be added without changing the model.
+    alternatives_rejected:
+      - One deployment per tenant - every tenant pays for a whole control plane and upgrades multiply; kept as the BYOC shape only.
+      - Workspaces as the tenant - grants and catalogs could not span a customer's workspaces.
+    evidence:
+      - https://docs.databricks.com/aws/en/admin/account-settings/
+      - https://docs.databricks.com/aws/en/getting-started/high-level-architecture
+    affects: [crates/metastore/src/application/accounts.rs]
+
   - id: ADR-016
     title: Authentication
     status: open
@@ -1015,7 +1304,7 @@ decisions:
     affects: [site]
 
   - id: ADR-019
-    title: Governance plane placement in hybrid
+    title: Metastore (governance services) placement in hybrid
     status: open
     options: [control plane (Databricks model), customer data plane (sovereign)]
     recommendation: Control plane by default, holding M1 only; customer data plane as an option for sovereign customers.
@@ -1023,9 +1312,246 @@ decisions:
     default_if_unresolved: components[].placement as written (control plane).
     affects: [deploy/hybrid]
 
+  - id: ADR-025
+    title: Serverless compute runtime
+    status: decided
+    decided_by: user
+    date: "2026-12-11"
+    choice: >-
+      Shared autoscaled pool per region with one gVisor sandbox per job (ADR-020), per-account storage credentials and network policy, a warm pool of empty sandboxes for start under ~5 s; per-account pools only for accounts that pay for them. DuckDB only; not offered for hybrid.
+    rationale: User accepted the recommendation (2026-12-11, "chốt theo đề xuất hết").
+    options:
+      - Per-job sandboxed workers (ADR-020 runtime) on a shared, autoscaled node pool per region, one sandbox per job, account-tagged
+      - One node pool per account (stronger isolation, slower scale-up, higher idle cost)
+    recommendation: >-
+      Shared autoscaled pool with one sandbox per job (gVisor, ADR-020) and
+      per-account storage credentials and network policy; a warm pool of
+      empty sandboxes keeps start time under ~5 s. Per-account pools only
+      for accounts that pay for them.
+    resolution_criteria: User decides ADR-020 and this together; or a load test shows sandbox start above 10 s at p95.
+    default_if_unresolved: >-
+      Dev only - serverless is a managed job_pool whose workers are local
+      processes, one per job, never shared across accounts; never deployable.
+    affects: [deploy/serverless]
+
+  - id: ADR-026
+    title: AI gateway and model providers
+    status: decided
+    decided_by: user
+    date: "2026-12-11"
+    choice: >-
+      Our own OpenAI-compatible AI gateway in the data plane (prompts stay in the customer's account in hybrid and byoc); bring-your-own-key per account, keys stored as catalog connections used with USE CONNECTION; rate limits and usage per workspace; payload logging into system.ai.gateway_requests in the customer's lake; no hosted models.
+    rationale: User accepted the recommendation (2026-12-11, "chốt theo đề xuất hết").
+    options:
+      - Our own OpenAI-compatible gateway in the data plane, provider keys per account stored as catalog connections, usage and guardrails logged per call
+      - Call provider SDKs directly from each feature
+    recommendation: >-
+      One gateway in the data plane (so prompts stay in the customer's
+      account in hybrid and byoc), OpenAI-compatible, keys per account as
+      connections with USE CONNECTION, rate limits and usage per workspace,
+      payload logging into system.ai.gateway_requests in the customer's lake.
+    resolution_criteria: User picks the providers supported first and whether we host any model.
+    default_if_unresolved: Bring-your-own-key only, OpenAI-compatible providers, no hosted models.
+    affects: [crates/ai-gateway]
+
+  - id: ADR-027
+    title: Compute engines plug into the catalog; DuckDB native, Spark and Trino add-ons
+    status: decided
+    decided_by: user
+    date: "2026-12-11"
+    choice: >-
+      A compute names one engine. DuckDB is the native engine in every
+      account (ADR-006). Spark and Trino are add-on engines a platform admin
+      enables per account (bought separately); each runs managed in the
+      workspace's data plane or attached (the tenant's own cluster). Every
+      engine reaches data only through the catalog's UC and Iceberg REST
+      APIs with vended short-lived credentials; engines that do not enforce
+      row filters and column masks read protected tables only through marts.
+    rationale: >-
+      User decision (2026-12-11 - "native là duckdb, muốn cài cái khác phải
+      mua và setup trong platform cho từng tenant"). One catalog, one grant
+      model and one credential path keep governance identical whatever
+      engine runs, the same way Unity Catalog serves external engines.
+    consequences:
+      - Engine is a property of the compute; the job, agent stream and worker contract carry it.
+      - The account record holds enabled add-on engines; the products gate and the engine gate are separate checks.
+      - Attached computes need nothing new in the data plane - they are external engines with a compute principal.
+    affects: []
+  - id: ADR-028
+    title: Managed Spark and Trino runtimes
+    status: decided
+    decided_by: user
+    date: "2026-12-11"
+    choice: >-
+      Attached only for now - tenants plug their own Spark and Trino clusters into the catalog (ADR-027); managed Spark and Trino computes are refused with FAILED_PRECONDITION "managed <engine> is not available yet" until this is revisited.
+    rationale: User accepted the recommendation (2026-12-11, "chốt theo đề xuất hết").
+    question: How the data plane runs managed Spark and Trino computes - versions, packaging, scheduling on a single host versus Kubernetes, and how the agent starts, sizes and stops them.
+    options:
+      - Container per compute started by the agent (Spark standalone master and workers; Trino coordinator and workers), sized from compute.sizes.
+      - Kubernetes operators (Spark operator, Trino Helm chart) driven by the agent where the data plane is Kubernetes.
+      - Attached only - no managed Spark or Trino until demand shows.
+    resolution_criteria:
+      - Starts and stops within the auto-stop model and the size limits.
+      - Runs in all three modes' data planes, including a single-host dev stack.
+      - Reaches the lake only through Iceberg REST with vended credentials.
+    default_if_unresolved: >-
+      Attached only. Managed Spark and Trino computes are refused with
+      FAILED_PRECONDITION "managed <engine> is not available yet"; attached
+      computes and every other part of ADR-027 ship.
+    affects: [deploy/engines, crates/agent/src/adapters/engines]
+  - id: ADR-029
+    title: Repository layout - one repo, one top-level directory per plane
+    status: decided
+    decided_by: user
+    date: "2026-12-12"
+    choice: >-
+      Stay one repository, split by plane: contracts/ (shared, the only thing
+      the planes share), control-plane/ (platform and control plane crates and
+      the web console), data-plane/ (agent, workers, gateways, OLTP), docs/ (the
+      docs site), plus e2e/ and dev/ across planes. A guard forbids crate or
+      package dependencies across planes; planes talk only through contracts/.
+      CI filters by path and builds one artifact set per plane. Done after the
+      2026-12-12 fixes land, as its own commit after a commit of the current
+      work.
+    rationale: >-
+      User choice (2026-12-12) over three repositories now. The crates already
+      split cleanly (no data-plane crate depends on kernel, catalog or
+      metastore), but contracts/, agent.proto, the e2e suite across saas,
+      hybrid and byoc, and cross-plane features (secrets, AI gateway, vector
+      sync) all change together; three repositories would need a versioned
+      contracts repository and several ordered PRs per feature.
+    alternatives_rejected:
+      - Three repositories now (platform with control plane, data plane, docs) - needs a versioned contracts package, cross-repo e2e and coordinated releases before there is a second team or a separately released data plane.
+      - Keep the current flat crates/ layout - plane boundaries stay implicit.
+    consequences:
+      - Split into separate repositories later with git filter-repo per directory, keeping history, when a trigger holds - the data plane ships to customers on its own version (hybrid or BYOC GA, agent.proto frozen as v1 with compatibility tests), the platform must become private, or separate teams own the planes.
+      - code_structure and ownership paths in this file move with the directories.
+    affects: [control-plane, data-plane]
+  - id: ADR-031
+    title: Streaming sources - Kafka-protocol brokers, Redpanda first-class
+    status: decided
+    decided_by: user
+    date: "2026-12-12"
+    choice: >-
+      The recommendation below: a KAFKA catalog connection (flavor redpanda
+      or kafka) and a stream_ingest job the data-plane agent runs with a
+      pure-Rust Kafka client (rskafka); Redpanda Iceberg Topics through our
+      Iceberg REST catalog is the planned second path.
+    rationale: User decision (2026-12-12, "queue broker native support redpanda, implement luôn").
+    question: >-
+      How the platform ingests from a message broker, with Redpanda supported
+      natively. Not the internal job queue: that stays Postgres (ADR-015).
+    options:
+      - Agent-side consumer into a bronze Iceberg table, offsets kept in the table (recommended).
+      - Redpanda Iceberg Topics only - Redpanda writes topics as Iceberg tables and registers them in our Iceberg REST catalog.
+      - A separate streaming engine (Flink, Kafka Connect) per data plane.
+    recommendation: >-
+      Phase 1 - any Kafka-API broker (Redpanda, Apache Kafka, other
+      compatible brokers): a KAFKA connection (non-secret options
+      bootstrap_servers, security_protocol, sasl_mechanism, flavor,
+      schema_registry_url; SASL password through putConnectionSecrets, so it
+      stays in the data plane) and a user job kind stream_ingest. The agent
+      dials the broker from the data plane, fetches each partition from the
+      last offset already in the target table up to the high watermark seen
+      at start (available-now), writes the batch to a local file and appends
+      it through the DuckDB worker in one Iceberg commit - rows and offsets
+      commit together, so a retry never duplicates or loses a record. The
+      target is a bronze table with fixed columns (_topic, _partition,
+      _offset, _timestamp, _key, value); decoding happens in later
+      transforms. The worker sandbox keeps no network: the agent, not the
+      worker, talks to the broker. Workflows schedule it; a continuous mode
+      is a later step. rskafka is pure Rust (no librdkafka, cmake or C
+      toolchain), speaks SASL PLAIN and SCRAM over rustls, and needs no
+      consumer groups because offsets live in the table.
+      Phase 2 (planned) - Redpanda Iceberg Topics: Redpanda registers its
+      topic tables through our Iceberg REST catalog as a service principal
+      with CREATE TABLE on one schema, data on an external location the
+      tenant owns. It needs a Redpanda Enterprise license on the tenant's
+      side.
+    alternatives_rejected:
+      - librdkafka (rdkafka crate) - a C dependency and cmake in every build for features (consumer groups, transactions) the offsets-in-table design does not use.
+      - Kafka Connect or Flink - a JVM service per data plane for a pull the agent already does.
+      - Replacing the Postgres job queue with Redpanda - ADR-015 stands; a broker adds a stateful system for a few hundred claims a minute.
+    affects: [crates/agent/src/adapters/kafka]
+    evidence:
+      - https://docs.redpanda.com/current/manage/iceberg/about-iceberg-topics/
+      - https://docs.redpanda.com/current/manage/iceberg/use-iceberg-catalogs/
+      - https://github.com/influxdata/rskafka
+
+  - id: ADR-030
+    title: Table formats per engine - Delta and Hudi next to Iceberg
+    status: decided
+    decided_by: user
+    date: "2026-12-12"
+    choice: >-
+      The recommendation below: a per-engine capability matrix
+      (business-spec compute.engine_formats) enforced by the catalog;
+      managed tables stay Iceberg; Delta and Hudi are external tables with
+      one writer engine each until Delta catalog-managed commits are served.
+    rationale: User accepted the recommendation (2026-12-12, "chốt ADR-030 theo đề xuất").
+    question: >-
+      Which engine may read and write which table format (Iceberg, Delta, Hudi),
+      through which catalog API, and how the catalog enforces it. The user set
+      the principle on 2026-12-12: support depends on the engine (Spark and
+      Trino handle Delta and Hudi themselves). Amends ADR-013 for external and
+      registered tables; managed tables stay Iceberg.
+    options:
+      - Per-engine capability matrix enforced by the catalog (recommended).
+      - Everything through Iceberg - translate Delta and Hudi metadata with Apache XTable and expose them read-only over Iceberg REST.
+      - Iceberg only (ADR-013 as is) - Delta and Hudi stay out of scope.
+    recommendation: >-
+      A capability matrix engine x format x operation in business-spec
+      (compute engines), enforced where the catalog vends credentials and
+      accepts table changes: the engine comes from the compute principal, an
+      operation outside the matrix is refused with FAILED_PRECONDITION naming
+      engine and format, and vended credentials are READ unless the matrix
+      allows writes. Managed tables stay Iceberg. Delta and Hudi tables are
+      EXTERNAL, created or registered through UC createTable on an external
+      location; engines reach Delta through the UC REST API
+      (unitycatalog-spark, DuckDB unity_catalog) and Hudi by path with
+      temporary path credentials. Until the metastore serves Delta
+      catalog-managed commits, each Delta or Hudi table has one writer engine
+      (a table property set at creation) and every other engine reads only.
+      v1 matrix -
+      DuckDB: Iceberg read+write; Delta read (append once catalog-managed
+      commits are served); Hudi none.
+      Spark (attached): Iceberg read+write; Delta read+write as the writer
+      engine; Hudi read+write by path as the writer engine.
+      Trino (attached): Iceberg read+write; Delta and Hudi none in v1 -
+      open-source Trino reaches them only through a Hive or Glue metastore,
+      which we do not serve (Unity support exists only in Starburst).
+      ClickHouse (serving): Iceberg, Delta read; Hudi read for copy-on-write
+      tables only.
+      Phase 2: serve Delta catalog-managed commits (multi-writer, managed
+      Delta) and XTable-translated Iceberg metadata for engines without a
+      native reader.
+    resolution_criteria:
+      - Every engine reaches every format only through the catalog with short-lived vended credentials (P-AUTHZ-01, no long-lived storage keys).
+      - Two engines can never write one Delta or Hudi table concurrently without a commit coordinator.
+      - Row filters and column masks keep working - a table with an active policy is read only through its mart, whatever its format.
+      - Evidence that each matrix cell works in the engine versions we pin.
+    default_if_unresolved: >-
+      Iceberg only (ADR-013): Delta and Hudi tables are refused with
+      INVALID_PARAMETER_VALUE until this is decided.
+    affects: [crates/catalog/src/domain/formats.rs]
+    evidence:
+      - https://duckdb.org/2026/05/07/delta-uc-updates.html
+      - https://duckdb.org/docs/2.0/core_extensions/unity_catalog.html
+      - https://docs.databricks.com/aws/en/external-access/credential-vending
+      - https://docs.databricks.com/aws/en/delta/catalog-managed-commits
+      - https://trino.io/docs/current/connector/delta-lake.html
+      - https://docs.starburst.io/latest/connector/starburst-delta-lake-unity.html
+      - https://trino.io/docs/current/connector/hudi.html
+      - https://clickhouse.com/docs/sql-reference/table-functions/hudi
+      - https://xtable.apache.org/docs/features-and-limitations
   - id: ADR-020
     title: Job sandbox runtime
-    status: open
+    status: decided
+    decided_by: user
+    date: "2026-12-11"
+    choice: >-
+      gVisor (runsc) - one sandbox per job and principal, no network except the agent's catalog proxy and the storage endpoint, unprivileged UID, read-only root, signed DuckDB extensions pre-staged; a Kubernetes RuntimeClass (ADR-017).
+    rationale: User accepted the recommendation (2026-12-11, "chốt theo đề xuất hết").
     options: [gVisor (runsc), Kata Containers or Firecracker microVMs, plain containers with seccomp]
     recommendation: >-
       gVisor: one sandbox per job and principal, no network namespace except a
@@ -1128,5 +1654,135 @@ rollout:
       - Agent-minted credentials live as long as the grant has left, but never less than 900 s (the STS minimum), so they can outlive a nearly expired grant by up to 15 minutes.
       - The metadata relay uses the most recently connected agent; per-workspace agent routing comes later.
     defaults_used:
-      - ADR-019 open - in hybrid the governance plane stays in the control plane, holding M1 only.
+      - ADR-019 open - in hybrid the metastore stays in our control plane, holding M1 only.
       - ADR-016, ADR-017, ADR-020 as in phase 2.
+  phase_4:
+    goal: >-
+      The platform accounts for itself: every API call lands in an
+      append-only audit log, and the platform's own records (audit events,
+      job runs) are published as read-only Iceberg tables in a system catalog
+      that any engine reads with ordinary grants, written by the data-plane
+      agent like any other table.
+    exit_criteria:
+      - AC-AUDIT-01, AC-AUDIT-02, AC-AUDIT-03, AC-SYS-01, AC-SYS-02 and AC-SYS-03 covered by tests.
+      - One audit layer wraps every metastore route; contract_guards.rs proves the operations that keep their request body are exactly the x-audit-request-body ones (P-AUDIT-01).
+      - The request-path database role holds only SELECT and INSERT on audit events, an UPDATE is refused by a trigger for every role, and only the scheduler role deletes - events past retention that are behind the export cursor.
+      - Audit events carry account_id and a uuid workspace_id, under the same row-level security as other tenant tables; indexes serve listing newest first by account, workspace, principal and action.
+      - A system_export job goes pending -> running -> succeeded through an agent in saas and hybrid; a DuckDB worker with SELECT granted reads system.access.audit and system.lakeflow.job_runs.
+      - The account console shows the audit log and the system tables; the workspace console's settings show the workspace's audit log to WORKSPACE_ADMINs; the catalog explorer marks the system catalog read-only.
+      - The phase-4 operations are implemented in paths.
+    scope_cuts:
+      - The audit write is not in the transaction of the change (R-13).
+      - The query gateway's queries and the agent stream's transitions are not API calls of the metastore and get no audit event; job transitions reach system.lakeflow.job_runs instead. Query history waits for a data-plane system table.
+      - Unauthenticated calls are recorded against the one account the metastore serves (ADR-016 open).
+      - No information_schema, lineage, billing or query-history system tables yet; information_schema needs per-caller filtering.
+      - No row filters or column masks on system tables, so a WORKSPACE_ADMIN reads its workspace's events through listWorkspaceAuditEvents, not SQL.
+      - A system table's columns are created once; adding a column later needs a schema-evolution step that does not exist yet.
+      - Each export is one Iceberg commit with one small data file; compaction and snapshot expiry wait for table maintenance, so the interval stays in minutes.
+      - Rows recorded within the export lag (30 s) wait for the next run, so a row reaches its table within two export intervals.
+    defaults_used:
+      - LAKE_SYSTEM_EXPORT_INTERVAL_SECS 300 (0 turns the export off), export lag 30 s, at most 1,000 rows per export job.
+      - LAKE_AUDIT_RETENTION_DAYS 90 (business-spec audit.retention_days_default).
+      - ADR-016, ADR-017, ADR-019, ADR-020 as in phase 3.
+
+  phase_5:
+    goal: >-
+      SaaS tenancy as Databricks has it (ADR-024): platform admins provision
+      tenant accounts from the platform console, each account is managed by
+      its own admins with many workspaces, and nothing - token, list, job,
+      store - ever crosses two accounts.
+    exit_criteria:
+      - AC-TEN-01 to AC-TEN-06 covered by tests.
+      - The x-planned-operations phase-5 block (listAccounts, createAccount, getAccount, updateAccount) is implemented and moved into paths.
+      - Nothing in the metastore, agent stream or query gateway falls back to a built-in account; a test runs two accounts side by side through jobs, serving and OLTP.
+      - Account admins come from the account's own relations, not from LAKE_ACCOUNT_ADMINS; configuration only names the platform admins, and the dev bootstrap seeds one account from it.
+      - Each account gets its own OpenFGA store and storage root at provisioning; a suspended account's jobs are not offered.
+      - The web app has the platform console (/platform) with its own session; the account and workspace consoles resolve the account at sign-in.
+      - createWorkspace beyond an account's quota is RESOURCE_EXHAUSTED (AC-TEN-04).
+      - R-11 is fixed - agents are registered per data plane, jobs are offered, claimed and relayed only within the workspace's data plane, and a revoked agent is refused on connect and on its next heartbeat (AC-TEN-05).
+      - A byoc deployment runs as its own metastore with its own database, serves exactly one account, pulls that account's record and quotas from the platform plane and pushes health and usage; the platform plane opens no connection to it (AC-TEN-06).
+      - Every phase-1..4 test still passes, and the tenancy tests run in saas, hybrid and byoc.
+    scope_cuts:
+      - One region; multi-region metastores come later.
+      - Support access to an account (just-in-time, granted by the account admin) comes later.
+      - Closing and deleting an account, billing and plans come later.
+      - Creating the cloud resources of a byoc deployment (cluster, buckets, network) waits for ADR-017 packaging; the dedicated deployment itself - one account, record and quotas pulled from the platform, health and usage pushed back - is built and tested as local processes.
+      - Agent enrollment is by registering the CN of a certificate the dev CA signed; instance-identity enrollment and short-lived certificates (P-AGENT-01) come later.
+    defaults_used:
+      - ADR-016 open - dev tokens name the account; OIDC per account comes with ADR-016.
+  phase_6:
+    goal: >-
+      Compute the customer manages (business-spec compute): job pools and
+      SQL warehouses with sizes, concurrency, auto-stop, policies and
+      quotas; classic in every mode and serverless where offered; plus
+      compute and agent health.
+    exit_criteria:
+      - AC-COMP-01..05, AC-INS-02 covered by tests in saas, hybrid and byoc (serverless in saas and byoc only).
+      - Engines per ADR-027 - DuckDB native; Spark and Trino add-ons enabled per account in the platform console; attached computes plug into the catalog with a compute principal and connection settings; managed Spark/Trino per ADR-028.
+      - Every job names its compute; the agent stream carries the compute id and size, and the worker applies the size's threads and memory_limit.
+      - The console has a Compute area (list, create, start, stop, resize, permissions, health with state timeline and queue).
+    scope_cuts:
+      - Serverless runs gVisor sandboxes (ADR-020, ADR-025) where the data plane is Linux/Kubernetes (deploy/sandbox, deploy/serverless); the macOS dev stack runs serverless workers as local processes, one per job, never shared across accounts.
+  phase_7:
+    goal: >-
+      Orchestration (business-spec workflows): workflows of tasks with
+      dependencies, cron and table-update triggers, retries, timeouts,
+      parameters, repair and run history - one schedule store in the
+      scheduler component (P-SOT-01).
+    exit_criteria:
+      - AC-WF-01, AC-WF-02, AC-WF-03 covered by tests in saas, hybrid and byoc.
+      - Workflow runs and task runs reach system.lakeflow.job_runs; the console has Workflows (list, DAG editor, schedule, runs with a timeline, repair).
+  phase_8:
+    goal: >-
+      OLAP and OLTP for daily use: interactive SQL on lake tables through SQL
+      warehouses (business-spec warehouse_queries), query history and
+      profiles (insights), and operational Postgres management - instance
+      capacity, stop and start, short-lived database credentials per
+      principal derived from grants, and scheduled backups.
+    exit_criteria:
+      - AC-WH-01 and AC-INS-01 covered by tests in saas, hybrid and byoc.
+      - The SQL editor runs on a warehouse with results from the data plane, history and a profile per query; the Query insights page lists slow and failed queries with filters.
+      - Database instances have capacity, stop/start and credentials an app can use; none of it hands out a long-lived Postgres password.
+  phase_4b:
+    order: Right after phase 4 is integrated, before the phase-5 metastore work.
+    goal: >-
+      Split the control plane's metastore into crates/kernel, crates/catalog and
+      crates/metastore (code_structure.modules) without changing behaviour,
+      and route every catalog access through catalog_access, so later
+      securable types and access paths are added in one place.
+    exit_criteria:
+      - No change to any API response, error, authz check or migration; every phase-1..4 test passes unchanged.
+      - crates/catalog and crates/kernel depend on none of code_structure.forbidden_in_pure_layers (guarded) and crates/catalog does not depend on crates/metastore.
+      - A guard proves the securable descriptors equal business-spec securables and privileges.applies_to, and that every descriptor's OpenFGA type exists in authz/model.fga.
+      - Every catalog handler calls one catalog_access decision; the recording test still proves each operation makes exactly its declared checks.
+  phase_9:
+    goal: >-
+      Unity Catalog completeness on top of the catalog module: volumes
+      (managed and external, file access with vended path credentials),
+      functions, registered models with versions and aliases, storage
+      credentials and external locations with external tables, connections
+      and foreign catalogs (federation), tags on every securable, BROWSE
+      (AC-PERM-05), information_schema per catalog filtered by the caller,
+      table lineage, read-only Delta through the UC Delta API.
+    exit_criteria:
+      - Each new securable type is a descriptor plus its access paths in crates/catalog; no handler-local permission logic (P-AUTHZ-01).
+      - AC-PERM-05 is covered; every new access path has a covers() test in saas, hybrid and byoc.
+      - The UC-compatible routes are generated from the pinned upstream spec (P-UC-01) and pass the client conformance suite.
+      - The Databricks permission model (business-spec identity_objects, entitlements, permissions_api, the planned workspace_objects and admin_scopes) - users and service principals with OAuth client secrets, rule-set roles on groups and service principals, entitlements per workspace assignment, one permissions API for every workspace object, compute policies, secret scopes, personal access tokens; AC-UC-01..02, AC-ID-01..02, AC-PERM-01 covered in saas, hybrid and byoc.
+      - The console - account Users, Service principals (secrets, roles) and Groups (roles); workspace settings with assignments and entitlements, compute policies, secret scopes, tokens; catalog explorer pages for volumes, functions, models (versions, aliases), and the account Catalog's External data (storage credentials, external locations, connections, service credentials).
+    scope_cuts:
+      - Implementers flip `status: planned` to live on the securables, privileges, workspace_objects, admin_scopes and sections they ship, in the same change that moves their operations into paths.
+  phase_10:
+    goal: >-
+      The AI platform product (business-spec products.ai, CAP-AI,
+      CAP-SEMANTIC) on the shared catalog, compute and governance: the
+      product switcher, registered models and versions with aliases,
+      serving endpoints as a compute kind in the workspace's data plane, an
+      AI gateway with per-account provider keys (ADR-026), vector search
+      indexes over lake tables, feature tables, a playground, the semantic
+      layer and the SQL assistant using it as tools.
+    exit_criteria:
+      - AC-PROD-01 covered in saas, hybrid and byoc; every ai operation carries its product in openapi (x-product) and a guard keeps the gate equal to it.
+      - Models, endpoints and indexes are catalog securables governed by the same grants and audit; prompts and completions are M2 and stay in the data plane in hybrid and byoc.
+  phase_order: [phase_4, phase_4b, phase_5, phase_6, phase_7, phase_8, phase_9, phase_10]
+

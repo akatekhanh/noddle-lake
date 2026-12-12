@@ -2,11 +2,11 @@
 // mart's copy job is recorded as pending, as createMart does.
 import { http, HttpResponse } from "msw";
 import type { Mart } from "@/lib/api/types";
-import { db, seedJob, TEST_WORKSPACE } from "./fake-db";
+import { db, FAKE_GATEWAY_URL, seedJob, TEST_WORKSPACE } from "./fake-db";
 import { caller } from "./fake-metastore";
 
 const LAKE = "*/api/1.0/lake";
-export const FAKE_GATEWAY_URL = "http://gateway.test";
+export { FAKE_GATEWAY_URL };
 
 function error(status: number, code: string, message: string) {
   return HttpResponse.json({ error_code: code, message: `${code}: ${message}` }, { status });
@@ -16,7 +16,7 @@ export const fakeServingHandlers = [
   http.post(`${LAKE}/data-tokens`, () => {
     const token = `token-${db.current.dataTokens.length + 1}`;
     db.current.dataTokens.push(token);
-    return HttpResponse.json({ token, expires_at: Date.now() + 900_000, gateway_url: FAKE_GATEWAY_URL });
+    return HttpResponse.json({ token, expires_at: Date.now() + 900_000, gateway_url: FAKE_GATEWAY_URL, ai_gateway_url: db.current.aiGatewayUrl });
   }),
   http.get(`${LAKE}/serving/marts`, () => HttpResponse.json({ marts: db.current.marts })),
   http.post(`${LAKE}/serving/marts`, async ({ request }) => {

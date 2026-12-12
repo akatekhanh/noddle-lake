@@ -1,6 +1,6 @@
 //! QueryService against in-memory fakes.
 
-use super::query::{NO_SELECT, QueryError, QueryRequest, QueryService};
+use super::query::{NO_ACCOUNT, NO_SELECT, OTHER_ACCOUNT, QueryError, QueryRequest, QueryService};
 use crate::domain::mart::{MartSource, WorkspaceDatabase};
 use crate::domain::token::sign_for_tests;
 use crate::ports::*;
@@ -10,15 +10,37 @@ use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
 const KEY: &[u8] = b"k";
+/// The fixture account's OpenFGA store.
+const STORE: &str = "01JACCOUNTASTORE";
+/// How the fake records a check in the bootstrap account's store.
+const BOOTSTRAP: &str = "bootstrap";
 
+/// One OpenFGA store per account: members per store.
+#[derive(Default)]
 struct Fga {
-    members: Vec<Uuid>,
+    members: BTreeMap<String, Vec<Uuid>>,
+    asked: Mutex<Vec<String>>,
 }
 
 #[async_trait::async_trait]
 impl Authorizer for Fga {
-    async fn is_member(&self, p: Uuid, _: Uuid) -> Result<bool, AuthzError> {
-        Ok(self.members.contains(&p))
+    async fn is_member(&self, store: StoreRef<'_>, p: Uuid, _: Uuid) -> Result<bool, AuthzError> {
+        let store = match store {
+            StoreRef::Id(id) => id,
+            StoreRef::Bootstrap => BOOTSTRAP,
+        };
+        self.asked.lock().unwrap().push(store.to_string());
+        Ok(self.members.get(store).is_some_and(|m| m.contains(&p)))
+    }
+
+    async fn holds(
+        &self,
+        _: StoreRef<'_>,
+        _: (Uuid, Uuid),
+        _: &str,
+        _: &str,
+    ) -> Result<bool, AuthzError> {
+        Ok(false)
     }
 }
 
@@ -106,7 +128,9 @@ struct Fixture {
     service: QueryService,
     engine: Arc<Engine>,
     policies: Arc<Policies>,
+    fga: Arc<Fga>,
     alice: Uuid,
+    account: Uuid,
     ws: Uuid,
     open: Uuid,
 }
@@ -129,34 +153,40 @@ fn fixture() -> Fixture {
         );
     }
     let engine = Arc::new(engine);
-    let fga = Fga {
-        members: vec![alice],
-    };
+    let fga = Arc::new(Fga {
+        members: BTreeMap::from([
+            (STORE.to_string(), vec![alice]),
+            (BOOTSTRAP.to_string(), vec![alice]),
+        ]),
+        ..Fga::default()
+    });
     let policies = Arc::new(Policies {
         selectable: vec![open],
         ..Policies::default()
     });
     Fixture {
-        service: QueryService::new(
-            KEY.to_vec(),
-            Arc::new(fga),
-            policies.clone(),
-            engine.clone(),
-        ),
+        service: QueryService::new(KEY.to_vec(), fga.clone(), policies.clone(), engine.clone()),
         engine,
         policies,
+        fga,
         alice,
+        account: Uuid::new_v4(),
         ws,
         open,
     }
 }
 
+/// A data token of `who` in account `acc` (store `store`), workspace `ws`.
+fn token(who: Uuid, acc: Uuid, store: &str, ws: Uuid) -> String {
+    sign_for_tests(
+        KEY,
+        &json!({"sub": who, "acc": acc, "ws": ws, "fga_store": store, "exp": 2000, "typ": "data", "aud": "lake-query-gateway"}),
+    )
+}
+
 fn request(f: &Fixture, who: Uuid, sql: &str) -> QueryRequest {
     QueryRequest {
-        token: sign_for_tests(
-            KEY,
-            &json!({"sub": who, "ws": f.ws, "exp": 2000, "typ": "data", "aud": "lake-query-gateway"}),
-        ),
+        token: token(who, f.account, STORE, f.ws),
         sql: sql.into(),
         max_rows: None,
     }
@@ -268,4 +298,141 @@ async fn ctes_are_not_marts_and_may_not_shadow_one() {
         1,
         "only the CTE query had marts"
     );
+}
+
+// covers("AC-TEN-01")
+#[tokio::test]
+async fn membership_is_checked_in_the_token_accounts_own_store() {
+    let f = fixture();
+    f.service
+        .run(&request(&f, f.alice, "SELECT count() FROM open"), 1000)
+        .await
+        .unwrap();
+    assert_eq!(*f.fga.asked.lock().unwrap(), vec![STORE.to_string()]);
+    // The same principal id and workspace id under another account (its
+    // own store) is a stranger there: nothing of account A is served.
+    let other = QueryRequest {
+        token: token(f.alice, Uuid::new_v4(), "01JACCOUNTBSTORE", f.ws),
+        sql: "SELECT count() FROM open".into(),
+        max_rows: None,
+    };
+    let out = f.service.run(&other, 1000).await;
+    assert!(
+        matches!(out, Err(QueryError::PermissionDenied(_))),
+        "{out:?}"
+    );
+    assert_eq!(
+        f.engine.ran.lock().unwrap().len(),
+        1,
+        "only account A's query ran"
+    );
+}
+
+// covers("AC-TEN-01")
+#[tokio::test]
+async fn a_pinned_gateway_serves_only_its_account() {
+    let f = fixture();
+    let service = QueryService::new(
+        KEY.to_vec(),
+        f.fga.clone(),
+        f.policies.clone(),
+        f.engine.clone(),
+    )
+    .pinned_to(Some(f.account));
+    let own = request(&f, f.alice, "SELECT count() FROM open");
+    assert!(service.run(&own, 1000).await.is_ok());
+    // A valid token of another account, even one whose principal is a
+    // member in that account, is refused before anything is asked.
+    let foreign = QueryRequest {
+        token: token(f.alice, Uuid::new_v4(), STORE, f.ws),
+        sql: "SELECT count() FROM open".into(),
+        max_rows: None,
+    };
+    assert_eq!(
+        service.run(&foreign, 1000).await,
+        Err(QueryError::PermissionDenied(OTHER_ACCOUNT.into()))
+    );
+    assert_eq!(f.fga.asked.lock().unwrap().len(), 1);
+    assert_eq!(f.engine.ran.lock().unwrap().len(), 1);
+}
+
+/// A token without account claims (before the phase-5 metastore).
+fn bootstrap_request(f: &Fixture, sql: &str) -> QueryRequest {
+    QueryRequest {
+        token: sign_for_tests(
+            KEY,
+            &json!({"sub": f.alice, "ws": f.ws, "exp": 2000, "typ": "data", "aud": "lake-query-gateway"}),
+        ),
+        sql: sql.into(),
+        max_rows: None,
+    }
+}
+
+fn service(f: &Fixture, pinned: Option<Uuid>, bootstrap: bool) -> QueryService {
+    QueryService::new(
+        KEY.to_vec(),
+        f.fga.clone(),
+        f.policies.clone(),
+        f.engine.clone(),
+    )
+    .pinned_to(pinned)
+    .with_bootstrap_account(bootstrap)
+}
+
+#[tokio::test]
+async fn a_token_without_an_account_is_the_bootstrap_accounts_when_configured() {
+    let f = fixture();
+    let out = service(&f, None, true)
+        .run(&bootstrap_request(&f, "SELECT count() FROM open"), 1000)
+        .await;
+    assert!(out.is_ok(), "{out:?}");
+    assert_eq!(*f.fga.asked.lock().unwrap(), vec![BOOTSTRAP.to_string()]);
+    // A full token on the same gateway still uses its own account's store.
+    service(&f, None, true)
+        .run(&request(&f, f.alice, "SELECT count() FROM open"), 1000)
+        .await
+        .unwrap();
+    assert_eq!(f.fga.asked.lock().unwrap()[1], STORE);
+}
+
+#[tokio::test]
+async fn a_token_without_an_account_is_refused_without_a_bootstrap_store() {
+    let f = fixture();
+    let out = service(&f, None, false)
+        .run(&bootstrap_request(&f, "SELECT count() FROM open"), 1000)
+        .await;
+    assert_eq!(out, Err(QueryError::Unauthenticated(NO_ACCOUNT.into())));
+    assert!(f.fga.asked.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_pinned_gateway_refuses_tokens_without_an_account() {
+    let f = fixture();
+    let out = service(&f, Some(f.account), true)
+        .run(&bootstrap_request(&f, "SELECT count() FROM open"), 1000)
+        .await;
+    assert_eq!(out, Err(QueryError::PermissionDenied(OTHER_ACCOUNT.into())));
+    assert!(f.fga.asked.lock().unwrap().is_empty());
+    assert!(f.engine.ran.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_token_with_half_an_account_is_refused() {
+    let f = fixture();
+    for claims in [
+        json!({"sub": f.alice, "acc": f.account, "ws": f.ws, "exp": 2000, "typ": "data", "aud": "lake-query-gateway"}),
+        json!({"sub": f.alice, "fga_store": STORE, "ws": f.ws, "exp": 2000, "typ": "data", "aud": "lake-query-gateway"}),
+    ] {
+        let request = QueryRequest {
+            token: sign_for_tests(KEY, &claims),
+            sql: "SELECT count() FROM open".into(),
+            max_rows: None,
+        };
+        let out = service(&f, None, true).run(&request, 1000).await;
+        assert!(
+            matches!(out, Err(QueryError::Unauthenticated(_))),
+            "{out:?}"
+        );
+    }
+    assert!(f.fga.asked.lock().unwrap().is_empty());
 }

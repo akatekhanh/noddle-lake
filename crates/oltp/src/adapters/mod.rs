@@ -2,6 +2,8 @@
 //! Postgres server reached with one admin login (the dev stand-in for
 //! CloudNativePG, rollout.phase_3 scope_cuts).
 
+mod admin;
+mod dump;
 mod session;
 pub mod static_server;
 

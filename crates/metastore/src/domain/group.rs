@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use super::{DomainError, Name, PrincipalName};
+use lake_kernel::domain::{DomainError, Name, PrincipalName};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Group {

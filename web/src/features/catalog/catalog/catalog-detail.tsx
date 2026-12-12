@@ -11,6 +11,7 @@ import { DetailsList } from "../shared/details-list";
 import { QueryFailure } from "../shared/query-state";
 import { useDetailTab } from "../shared/use-detail-tab";
 import { useCatalog } from "../queries";
+import { isSystemCatalog, SYSTEM_GRANTABLE, SystemCatalogNote, SystemChip } from "../system/system-catalog";
 import { CreateSchemaDialog } from "./create-schema-dialog";
 import { SchemasList } from "./schemas-list";
 import { WorkspacesPanel } from "./workspaces-panel";
@@ -22,7 +23,8 @@ export function CatalogDetail({ catalog }: { catalog: string }) {
   const effective = useEffectivePermissions("catalog", catalog);
   const [tab, setTab] = useDetailTab(TABS, "schemas");
   const [creating, setCreating] = useState(false);
-  const canCreateSchema = holdsPrivilege(effective.data, "CREATE SCHEMA");
+  const system = isSystemCatalog(info.data);
+  const canCreateSchema = !system && holdsPrivilege(effective.data, "CREATE SCHEMA");
 
   if (info.isError) {
     return (
@@ -47,6 +49,7 @@ export function CatalogDetail({ catalog }: { catalog: string }) {
               <span>
                 Owner <span className="font-medium text-ink">{data.owner}</span>
               </span>
+              {system ? <SystemChip /> : null}
               <Chip tone={data.isolation_mode === "ISOLATED" ? "accent" : "neutral"}>
                 {data.isolation_mode === "ISOLATED" ? "Isolated" : "Open to all workspaces"}
               </Chip>
@@ -64,6 +67,7 @@ export function CatalogDetail({ catalog }: { catalog: string }) {
           ) : null
         }
       />
+      {system ? <SystemCatalogNote /> : null}
       <Tabs
         aria-label="Catalog sections"
         value={tab}
@@ -85,6 +89,7 @@ export function CatalogDetail({ catalog }: { catalog: string }) {
               items={[
                 { label: "Name", value: data.name },
                 { label: "Owner", value: data.owner },
+                { label: "Type", value: system ? "System catalog (read-only)" : "Managed catalog" },
                 { label: "Isolation", value: data.isolation_mode === "ISOLATED" ? "Isolated" : "Open" },
                 { label: "Created", value: `${formatTimestamp(data.created_at)} by ${data.created_by ?? "-"}` },
                 { label: "Updated", value: data.updated_at ? `${formatTimestamp(data.updated_at)} by ${data.updated_by ?? "-"}` : "-" },
@@ -97,9 +102,9 @@ export function CatalogDetail({ catalog }: { catalog: string }) {
           )}
         </TabPanel>
         <TabPanel value="permissions">
-          <PermissionsPanel type="catalog" fullName={catalog} owner={data?.owner} />
+          <PermissionsPanel type="catalog" fullName={catalog} owner={data?.owner} grantable={system ? SYSTEM_GRANTABLE : undefined} />
         </TabPanel>
-        <TabPanel value="workspaces">{data ? <WorkspacesPanel catalog={data} /> : <Skeleton className="h-40 w-full" />}</TabPanel>
+        <TabPanel value="workspaces">{data ? <WorkspacesPanel catalog={data} readOnly={system} /> : <Skeleton className="h-40 w-full" />}</TabPanel>
       </Tabs>
       <CreateSchemaDialog catalog={catalog} open={creating} onOpenChange={setCreating} />
     </>

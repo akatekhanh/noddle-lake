@@ -3,6 +3,7 @@
 use std::net::SocketAddr;
 
 use anyhow::{Context, Result, bail};
+use uuid::Uuid;
 
 #[derive(Clone, Debug)]
 pub struct S3Config {
@@ -41,8 +42,19 @@ pub struct SchedulerConfig {
     /// HMAC key of query-gateway data tokens.
     pub data_token_key: Option<String>,
     pub gateway_url: String,
+    /// The AI gateway's base URL handed out with data tokens (phase 10).
+    pub ai_gateway_url: String,
     pub lease_secs: i64,
     pub job_token_ttl_secs: i64,
+    /// LAKE_SYSTEM_EXPORT_INTERVAL_SECS (default 300; 0 = no system-table export).
+    pub system_export_interval_secs: u64,
+    /// LAKE_AUDIT_RETENTION_DAYS (default 90, at least 1).
+    pub audit_retention_days: i64,
+    /// LAKE_WORKFLOW_TICK_SECS (default 2; 0 = no workflow triggers or runs).
+    pub workflow_tick_secs: u64,
+    /// LAKE_VECTOR_FOLLOW_SECS (default 30; 0 = continuous indexes do not
+    /// follow their sources).
+    pub vector_follow_secs: u64,
 }
 
 /// Where the planes run (ADR-002); LAKE_DEPLOYMENT_MODE, default saas.
@@ -51,13 +63,19 @@ pub use crate::domain::DeploymentMode;
 /// How the metastore reaches table storage.
 #[derive(Clone, Debug)]
 pub enum StorageConfig {
-    /// saas: the metastore holds the S3 and STS identities.
+    /// saas and byoc: the metastore holds the S3 and STS identities (a saas
+    /// process may also host hybrid accounts, Config.hybrid_grant_key).
     Direct { s3: S3Config, sts: StsConfig },
     /// hybrid: no storage credential at all (AC-HYB-01). Grants are signed
     /// with this Ed25519 key (LAKE_GRANT_SIGNING_KEY, a PKCS#8 PEM file) and
     /// metadata files are relayed to an agent.
     Hybrid { grant_signing_key: String },
 }
+
+/// Candidates a list request checks before it returns a page (possibly
+/// short, with a token). 200 cold checks take about 1.2 s against the dev
+/// store (R-15); 1000 took 5-6 s and starved concurrent writes.
+const DEFAULT_LIST_SCAN_BUDGET: &str = "200";
 
 /// Settings a hybrid metastore must not have: any of them would put a
 /// storage endpoint or identity in the control plane. LAKE_S3_BUCKET stays
@@ -85,6 +103,53 @@ pub fn hybrid_violations(get: &dyn Fn(&str) -> Option<String>) -> Vec<&'static s
         .collect()
 }
 
+/// A byoc deployment's link to the platform plane (offerings.byoc).
+#[derive(Clone, Debug)]
+pub struct PlatformLinkConfig {
+    /// LAKE_PLATFORM_URL: the platform's metastore base URL.
+    pub url: String,
+    /// LAKE_DEPLOYMENT_ACCOUNT_ID: the account this deployment serves.
+    pub account_id: Uuid,
+    /// LAKE_DEPLOYMENT_TOKEN_FILE: holds the deployment token (never env).
+    pub token_file: String,
+    /// LAKE_PLATFORM_PULL_SECS (default 60).
+    pub pull_secs: u64,
+}
+
+/// Tenancy settings (phase 5, ADR-024).
+#[derive(Clone, Debug)]
+pub struct TenancyConfig {
+    /// LAKE_PLATFORM_ADMINS: names a `devplatform:` token may carry.
+    pub platform_admins: Vec<String>,
+    /// LAKE_ACCOUNT_NAME (default dev): the bootstrap account.
+    pub account_name: String,
+    /// LAKE_MANAGED_AGENTS: identities of the managed data plane's agents.
+    pub managed_agents: Vec<String>,
+    /// byoc only.
+    pub platform: Option<PlatformLinkConfig>,
+}
+
+fn tenancy_from_env(mode: DeploymentMode) -> Result<TenancyConfig> {
+    let platform = match mode {
+        DeploymentMode::Byoc => Some(PlatformLinkConfig {
+            url: var("LAKE_PLATFORM_URL").context("a byoc deployment pulls from the platform")?,
+            account_id: Uuid::parse_str(&var("LAKE_DEPLOYMENT_ACCOUNT_ID")?)
+                .context("LAKE_DEPLOYMENT_ACCOUNT_ID must be the account's uuid")?,
+            token_file: var("LAKE_DEPLOYMENT_TOKEN_FILE")?,
+            pull_secs: var_or("LAKE_PLATFORM_PULL_SECS", "60")
+                .parse()
+                .context("LAKE_PLATFORM_PULL_SECS")?,
+        }),
+        DeploymentMode::Saas | DeploymentMode::Hybrid => None,
+    };
+    Ok(TenancyConfig {
+        platform_admins: list("LAKE_PLATFORM_ADMINS"),
+        account_name: var_or("LAKE_ACCOUNT_NAME", "dev"),
+        managed_agents: list("LAKE_MANAGED_AGENTS"),
+        platform,
+    })
+}
+
 #[derive(Clone, Debug)]
 pub struct Config {
     pub database_url: String,
@@ -95,14 +160,24 @@ pub struct Config {
     /// Lifetime of vended credentials or grants; 900..=3600 s (AC-CRED-01).
     pub cred_ttl_secs: u32,
     pub storage: StorageConfig,
+    /// saas only (phase 5): LAKE_GRANT_SIGNING_KEY makes this process host
+    /// hybrid accounts too - their grants are signed with it, their
+    /// metadata relayed to their own agents.
+    pub hybrid_grant_key: Option<String>,
     pub dev_auth: bool,
     pub metastore_admins: Vec<String>,
     /// Account admins (LAKE_ACCOUNT_ADMINS; defaults to the metastore admins).
     pub account_admins: Vec<String>,
     pub listen: SocketAddr,
+    /// Base URL attached engines reach the catalog at (LAKE_PUBLIC_URL;
+    /// default `http://<LAKE_LISTEN>`), shown by getComputeConnection.
+    pub public_url: String,
     pub scheduler: SchedulerConfig,
+    pub tenancy: TenancyConfig,
     /// Upper bound on candidates examined per list request before an (possibly
-    /// empty) page is returned with a continuation token (AC-LIST-01).
+    /// empty) page is returned with a continuation token (AC-LIST-01). Each
+    /// candidate is one OpenFGA check, so it bounds a list request's cost
+    /// whatever the number of objects; default DEFAULT_LIST_SCAN_BUDGET.
     pub list_scan_budget: usize,
 }
 
@@ -146,13 +221,26 @@ fn scheduler_from_env() -> Result<SchedulerConfig> {
         agent,
         token_key: opt("LAKE_TOKEN_KEY"),
         data_token_key: opt("LAKE_DATA_TOKEN_KEY"),
-        gateway_url: var_or("LAKE_GATEWAY_URL", "http://127.0.0.1:8500"),
+        gateway_url: var_or("LAKE_GATEWAY_URL", "http://localhost:8485"),
+        ai_gateway_url: var_or("LAKE_AI_GATEWAY_URL", "http://localhost:8487"),
         lease_secs: var_or("LAKE_AGENT_LEASE_SECS", "30")
             .parse()
             .context("LAKE_AGENT_LEASE_SECS")?,
         job_token_ttl_secs: var_or("LAKE_JOB_TOKEN_TTL_SECS", "3600")
             .parse()
             .context("LAKE_JOB_TOKEN_TTL_SECS")?,
+        system_export_interval_secs: var_or("LAKE_SYSTEM_EXPORT_INTERVAL_SECS", "300")
+            .parse()
+            .context("LAKE_SYSTEM_EXPORT_INTERVAL_SECS")?,
+        audit_retention_days: var_or("LAKE_AUDIT_RETENTION_DAYS", "90")
+            .parse()
+            .context("LAKE_AUDIT_RETENTION_DAYS")?,
+        workflow_tick_secs: var_or("LAKE_WORKFLOW_TICK_SECS", "2")
+            .parse()
+            .context("LAKE_WORKFLOW_TICK_SECS")?,
+        vector_follow_secs: var_or("LAKE_VECTOR_FOLLOW_SECS", "30")
+            .parse()
+            .context("LAKE_VECTOR_FOLLOW_SECS")?,
     })
 }
 
@@ -167,13 +255,12 @@ fn deployment_mode() -> Result<DeploymentMode> {
     match var_or("LAKE_DEPLOYMENT_MODE", "saas").as_str() {
         "saas" => Ok(DeploymentMode::Saas),
         "hybrid" => Ok(DeploymentMode::Hybrid),
-        other => bail!(
-            "LAKE_DEPLOYMENT_MODE must be saas or hybrid (got {other}); byoc runs as saas in the customer's account"
-        ),
+        "byoc" => Ok(DeploymentMode::Byoc),
+        other => bail!("LAKE_DEPLOYMENT_MODE must be saas, hybrid or byoc (got {other})"),
     }
 }
 
-/// saas: the S3 and STS identities, both required.
+/// saas and byoc: the S3 and STS identities, both required.
 fn direct_storage(bucket: &str, duration_secs: u32) -> Result<StorageConfig> {
     let s3 = S3Config {
         endpoint: var("LAKE_S3_ENDPOINT")?,
@@ -226,7 +313,7 @@ impl Config {
             .context("LAKE_CRED_TTL_SECS")?
             .clamp(900, 3600);
         let storage = match mode {
-            DeploymentMode::Saas => direct_storage(&bucket, cred_ttl_secs)?,
+            DeploymentMode::Saas | DeploymentMode::Byoc => direct_storage(&bucket, cred_ttl_secs)?,
             DeploymentMode::Hybrid => hybrid_storage()?,
         };
         let metastore_admins = list("LAKE_METASTORE_ADMINS");
@@ -234,7 +321,7 @@ impl Config {
         if account_admins.is_empty() {
             account_admins.clone_from(&metastore_admins);
         }
-        let list_scan_budget = var_or("LAKE_LIST_SCAN_BUDGET", "1000")
+        let list_scan_budget = var_or("LAKE_LIST_SCAN_BUDGET", DEFAULT_LIST_SCAN_BUDGET)
             .parse()
             .context("LAKE_LIST_SCAN_BUDGET")?;
         let cfg = Config {
@@ -243,13 +330,18 @@ impl Config {
             mode,
             bucket,
             cred_ttl_secs,
+            hybrid_grant_key: (mode == DeploymentMode::Saas)
+                .then(|| opt("LAKE_GRANT_SIGNING_KEY"))
+                .flatten(),
             storage,
             dev_auth,
             metastore_admins,
             account_admins,
+            public_url: var_or("LAKE_PUBLIC_URL", &format!("http://{listen}")),
             listen,
             list_scan_budget,
             scheduler: scheduler_from_env()?,
+            tenancy: tenancy_from_env(mode)?,
         };
         cfg.validate()?;
         Ok(cfg)
@@ -287,6 +379,19 @@ impl Config {
         }
         if self.list_scan_budget == 0 {
             bail!("LAKE_LIST_SCAN_BUDGET must be positive");
+        }
+        if self
+            .tenancy
+            .platform
+            .as_ref()
+            .is_some_and(|p| p.pull_secs == 0)
+        {
+            bail!("LAKE_PLATFORM_PULL_SECS must be positive");
+        }
+        crate::domain::tenancy::validate_account_name(&self.tenancy.account_name)
+            .map_err(|e| anyhow::anyhow!("LAKE_ACCOUNT_NAME: {e}"))?;
+        if self.scheduler.audit_retention_days < 1 {
+            bail!("LAKE_AUDIT_RETENTION_DAYS must be at least 1");
         }
         Ok(())
     }

@@ -1,0 +1,42 @@
+[package]
+name = "lake-ai-gateway"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "AI gateway (data plane): verifies data tokens, checks OpenFGA, routes calls to external models with rate limits and guardrails, and serves vector index queries."
+
+[lib]
+name = "lake_ai_gateway"
+path = "src/lib.rs"
+
+[[bin]]
+name = "lake-ai-gateway"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+reqwest.workspace = true
+chrono.workspace = true
+async-trait = "0.1"
+axum = "0.8"
+regex = "1"
+tokio-stream = "0.1"
+lake-query-gateway = { path = "../query-gateway" }
+
+[dev-dependencies]
+serde_yaml.workspace = true
+hmac = "0.12"
+sha2 = "0.10"
+base64 = "0.22"
+
+
+[lints]
+workspace = true

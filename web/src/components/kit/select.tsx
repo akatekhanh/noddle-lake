@@ -25,8 +25,8 @@ export function Select({ value, onValueChange, options, placeholder, id, size = 
         id={id}
         aria-label={aria["aria-label"]}
         className={cn(
-          "inline-flex w-full items-center justify-between gap-2 rounded-md border border-parchment bg-background px-2.5 text-left text-foreground",
-          "focus:border-ochre focus:outline-none data-[placeholder]:text-muted disabled:opacity-60",
+          "inline-flex w-full items-center justify-between gap-2 rounded-md border border-border bg-surface px-2.5 text-left text-foreground",
+          "focus:border-accent focus:outline-none data-[placeholder]:text-muted disabled:opacity-60",
           size === "sm" ? "h-7 text-xs" : "h-8 text-[13px]",
           className,
         )}
@@ -40,7 +40,7 @@ export function Select({ value, onValueChange, options, placeholder, id, size = 
         <RadixSelect.Content
           position="popper"
           sideOffset={4}
-          className="z-50 max-h-72 min-w-[var(--radix-select-trigger-width)] overflow-hidden rounded-md border border-parchment bg-background shadow-pop"
+          className="z-50 max-h-72 min-w-[var(--radix-select-trigger-width)] overflow-hidden rounded-md border border-border bg-surface shadow-pop"
         >
           <RadixSelect.Viewport className="p-1">
             {options.map((option) => (
@@ -48,10 +48,10 @@ export function Select({ value, onValueChange, options, placeholder, id, size = 
                 key={option.value}
                 value={option.value}
                 disabled={option.disabled}
-                className="relative flex h-7 cursor-default items-center rounded pr-2 pl-6 text-[13px] outline-none select-none data-[disabled]:opacity-50 data-[highlighted]:bg-parchment"
+                className="relative flex h-7 cursor-default items-center rounded pr-2 pl-6 text-[13px] outline-none select-none data-[disabled]:opacity-50 data-[highlighted]:bg-subtle"
               >
                 <RadixSelect.ItemIndicator className="absolute left-1.5">
-                  <Check aria-hidden className="size-3.5 text-ochre-deep" />
+                  <Check aria-hidden className="size-3.5 text-ink" />
                 </RadixSelect.ItemIndicator>
                 <RadixSelect.ItemText>{option.label}</RadixSelect.ItemText>
               </RadixSelect.Item>

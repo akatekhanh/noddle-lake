@@ -10,6 +10,8 @@ export default defineConfig({
   integrations: [
     starlight({
       title: 'Noddle Lake',
+      // Product mark (P-UI-01): tile, lake glyph, ember dot; same drawing as public/favicon.svg.
+      logo: { src: './src/assets/logo.svg' },
       description:
         'Documentation for Noddle Lake, a unified data and governance platform with a Unity Catalog-compatible metastore.',
       lastUpdated: true,

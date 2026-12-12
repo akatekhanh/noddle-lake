@@ -2,7 +2,7 @@
 //! retry strategy, result sink and commit hook, then runs the job.
 
 use lake_worker::catalog::AttachSpec;
-use lake_worker::config::Config;
+use lake_worker::config::{Config, ConfigError, read_statements};
 use lake_worker::output::{JsonLines, ResultSink};
 use lake_worker::retry::BoundedBackoff;
 use lake_worker::runner::{Job, JobError, run_with_retry};
@@ -13,7 +13,7 @@ use std::process::ExitCode;
 mod barrier;
 
 fn main() -> ExitCode {
-    let config = match Config::parse(std::env::args().skip(1), |k| std::env::var(k).ok()) {
+    let config = match configure() {
         Ok(c) => c,
         Err(e) => {
             eprintln!("{e}");
@@ -39,6 +39,17 @@ fn main() -> ExitCode {
     }
 }
 
+/// Config from argv and env, plus the statements on stdin (`--sql-stdin`),
+/// read whole before any session exists.
+fn configure() -> Result<Config, ConfigError> {
+    let mut config = Config::parse(std::env::args().skip(1), |k| std::env::var(k).ok())?;
+    if config.sql_stdin {
+        let more = read_statements(std::io::stdin().lock())?;
+        config.statements.extend(more);
+    }
+    Ok(config)
+}
+
 fn session_builder(config: &Config) -> SessionBuilder {
     let spec = AttachSpec::new(
         &config.endpoint,
@@ -52,7 +63,8 @@ fn session_builder(config: &Config) -> SessionBuilder {
         .map(|p| p.display().to_string());
     let mut builder = SessionBuilder::new(spec, &config.storage_prefix)
         .extension_dir(extension_dir)
-        .temp_dir(Some(config.temp_dir.display().to_string()));
+        .temp_dir(Some(config.temp_dir.display().to_string()))
+        .limits(config.threads, config.memory_limit.clone());
     let export_dir = config.export.as_ref().and_then(|e| e.path.parent());
     if let Some(dir) = export_dir {
         builder = builder.allow_directory(&dir.display().to_string());
@@ -87,6 +99,7 @@ fn run(
 fn kind(e: &JobError) -> &'static str {
     match e {
         JobError::CommitConflict(_) => "commit_conflict",
+        JobError::Transient(_) => "transient",
         JobError::Failed(_) => "failed",
         JobError::Session(_) => "session",
     }

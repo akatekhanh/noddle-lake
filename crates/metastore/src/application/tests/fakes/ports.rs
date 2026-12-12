@@ -11,9 +11,14 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::Mem;
-use crate::application::{AppError, AppResult};
-use crate::domain::{DataTokenClaims, Job, JobKind, JobStatus, JobTokenClaims, RelationTuple};
-use crate::ports::*;
+use crate::domain::{DataTokenClaims, Job, JobKind, JobStatus, JobTokenClaims};
+use crate::ports::{AgentDirectory, Completion, JobLock, JobQueue, LockWait, TokenSigner};
+use lake_catalog::ports::{
+    CredentialRequest, CredentialVendor, MetadataStore, StorageKeys, VendedCredential,
+};
+use lake_kernel::application::{AppError, AppResult};
+use lake_kernel::domain::{RelationTuple, Tenant};
+use lake_kernel::ports::{Authorizer, Clock, Consistency, IdGenerator, OutboxRelay};
 
 /// One authorization call as the fake saw it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -74,6 +79,7 @@ impl RecordingAuthorizer {
 impl Authorizer for RecordingAuthorizer {
     async fn check(
         &self,
+        _account: Uuid,
         t: &RelationTuple,
         ctx: &[RelationTuple],
         c: Consistency,
@@ -82,6 +88,7 @@ impl Authorizer for RecordingAuthorizer {
     }
     async fn batch_check(
         &self,
+        _account: Uuid,
         ts: &[RelationTuple],
         ctx: &[RelationTuple],
         c: Consistency,
@@ -90,6 +97,7 @@ impl Authorizer for RecordingAuthorizer {
     }
     async fn explain(
         &self,
+        _account: Uuid,
         ts: &[RelationTuple],
         ctx: &[RelationTuple],
         _c: Consistency,
@@ -161,11 +169,11 @@ pub struct MemFiles(pub Mutex<HashMap<String, Vec<u8>>>);
 
 #[async_trait]
 impl MetadataStore for MemFiles {
-    async fn write(&self, location: &str, body: Vec<u8>) -> AppResult<()> {
+    async fn write(&self, _tenant: Tenant, location: &str, body: Vec<u8>) -> AppResult<()> {
         self.0.lock().unwrap().insert(location.to_string(), body);
         Ok(())
     }
-    async fn read(&self, location: &str) -> AppResult<Vec<u8>> {
+    async fn read(&self, _tenant: Tenant, location: &str) -> AppResult<Vec<u8>> {
         self.0
             .lock()
             .unwrap()
@@ -251,17 +259,44 @@ impl JobLock for MemLock {
     }
 }
 
+/// The plane a workspace runs on in the fakes (the managed one unless set).
+fn plane_of(mem: &Mem, workspace: Uuid) -> Uuid {
+    mem.workspaces
+        .iter()
+        .find(|w| w.id == workspace)
+        .and_then(|w| w.data_plane_id)
+        .unwrap_or_else(crate::domain::data_plane::managed_plane_id)
+}
+
 #[async_trait]
 impl JobQueue for MemQueue {
-    async fn pending(&self, kinds: &[JobKind], limit: usize) -> AppResult<Vec<(Uuid, JobKind)>> {
+    async fn pending(
+        &self,
+        plane: Uuid,
+        kinds: &[JobKind],
+        limit: usize,
+    ) -> AppResult<Vec<(Uuid, JobKind)>> {
         let mem = self.mem.lock().unwrap();
         Ok(mem
             .jobs
             .iter()
             .filter(|j| j.status == JobStatus::Pending && kinds.contains(&j.kind))
+            .filter(|j| plane_of(&mem, j.workspace_id) == plane)
             .take(limit)
             .map(|j| (j.id, j.kind))
             .collect())
+    }
+    async fn placement(&self, id: Uuid) -> AppResult<Option<crate::ports::Placement>> {
+        let mem = self.mem.lock().unwrap();
+        Ok(mem
+            .jobs
+            .iter()
+            .find(|j| j.id == id)
+            .map(|j| crate::ports::Placement {
+                account_id: lake_kernel::domain::Tenant::dev().account_id,
+                account_active: true,
+                data_plane_id: Some(plane_of(&mem, j.workspace_id)),
+            }))
     }
     async fn lock(&self, id: Uuid, wait: LockWait) -> AppResult<Option<(Job, Box<dyn JobLock>)>> {
         let Some(job) = self
@@ -334,6 +369,27 @@ fn encode<C: serde::Serialize>(c: &C) -> String {
 }
 
 impl TokenSigner for FakeTokens {
+    fn sign_access(&self, claims: &crate::domain::AccessTokenClaims) -> AppResult<String> {
+        Ok(encode(claims))
+    }
+    fn verify_access(
+        &self,
+        token: &str,
+        now: DateTime<Utc>,
+    ) -> AppResult<crate::domain::AccessTokenClaims> {
+        let body = token
+            .strip_suffix(".fake")
+            .ok_or_else(|| AppError::Unauthenticated("bad".into()))?;
+        let bytes = URL_SAFE_NO_PAD
+            .decode(body)
+            .map_err(|_| AppError::Unauthenticated("bad".into()))?;
+        let claims: crate::domain::AccessTokenClaims =
+            serde_json::from_slice(&bytes).map_err(|_| AppError::Unauthenticated("bad".into()))?;
+        if !claims.is_access_token() || claims.exp <= now.timestamp() {
+            return Err(AppError::Unauthenticated("expired".into()));
+        }
+        Ok(claims)
+    }
     fn sign_job(&self, claims: &JobTokenClaims) -> AppResult<String> {
         Ok(encode(claims))
     }
@@ -381,12 +437,24 @@ fn apply_oltp(mem: &mut Mem, ws: Uuid, effect: Completion) {
             }
         }
         Completion::Provisioned { instance_id } => {
+            use crate::domain::InstanceState::{Available, Provisioning, Starting};
             if let Some(i) = mem
                 .instances
                 .iter_mut()
                 .find(|i| i.id == instance_id && i.workspace_id == ws)
+                .filter(|i| matches!(i.state, Provisioning | Starting))
             {
-                i.state = crate::domain::InstanceState::Available;
+                i.state = Available;
+            }
+        }
+        Completion::Stopped { instance_id } => {
+            use crate::domain::InstanceState::{Stopped, Stopping};
+            if let Some(i) = mem
+                .instances
+                .iter_mut()
+                .find(|i| i.id == instance_id && i.workspace_id == ws && i.state == Stopping)
+            {
+                i.state = Stopped;
             }
         }
         Completion::FeedApplied {
@@ -401,6 +469,14 @@ fn apply_oltp(mem: &mut Mem, ws: Uuid, effect: Completion) {
                 f.applied_lsn = Some(lsn);
             }
         }
+        Completion::SystemExported {
+            table, to_cursor, ..
+        } => super::system::exported(mem, table, to_cursor),
+        Completion::VectorSynced {
+            index_id,
+            snapshot_id,
+            indexed_rows,
+        } => super::ai::synced(mem, (ws, index_id), snapshot_id, indexed_rows),
         Completion::Served(_) => {}
     }
 }

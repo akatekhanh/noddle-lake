@@ -115,6 +115,7 @@ impl OltpJobs<'_> {
             token: job.spec.catalog_token.clone(),
             work_dir: work_dir.to_path_buf(),
             path: work_dir.join("synced.csv"),
+            limits: job.spec.limits(),
         };
         let export = self.worker.export(&run, cancel).await?;
         progress.report(&job.job_id, "exported", 0.5);
@@ -330,6 +331,7 @@ impl FeedRun<'_> {
             transaction: true,
             token: self.job.spec.catalog_token.clone(),
             work_dir: self.work_dir.to_path_buf(),
+            limits: self.job.spec.limits(),
         }
     }
 }

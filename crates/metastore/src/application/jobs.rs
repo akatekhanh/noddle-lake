@@ -7,17 +7,18 @@ use std::sync::Arc;
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::authz::{Guard, Question};
-use super::catalogs::PageRequest;
-use super::paging::PageCursor;
-use super::permissions::RawChange;
-use super::{AppError, AppResult, Core, Missing, subjects};
-use crate::domain::tuple::object;
-use crate::domain::{
-    AclLevel, AuthzKind, Grant, Held, Job, JobKey, JobKind, JobQuery, JobStatus, JobView, NewJob,
-    PermissionsChange, Principal, PrivilegeAssignment, RelationTuple, TupleOp,
-};
+use super::{Core, compute};
+use crate::domain::{AclLevel, Held, Job, JobKey, JobKind, JobQuery, JobStatus, JobView, NewJob};
 use crate::ports::UnitOfWork;
+use lake_catalog::application::permissions::RawChange;
+use lake_kernel::application::PageRequest;
+use lake_kernel::application::authz::{Guard, Question};
+use lake_kernel::application::paging::PageCursor;
+use lake_kernel::application::{AppError, AppResult, Missing, subjects};
+use lake_kernel::domain::tuple::object;
+use lake_kernel::domain::{
+    AuthzKind, Grant, PermissionsChange, Principal, PrivilegeAssignment, RelationTuple, TupleOp,
+};
 
 #[derive(Clone, Debug)]
 pub struct SubmitJob {
@@ -55,8 +56,22 @@ pub(super) async fn enqueue(
 
 /// Like `enqueue`, but the job runs as `run_as` when given: a synced table or
 /// change feed refreshed by another CAN_MANAGE holder still acts as its
-/// creator (business-spec oltp). The caller owns the job either way.
+/// creator (business-spec oltp). The caller owns the job either way; it
+/// runs on the workspace's default compute.
 pub(super) async fn enqueue_as(
+    core: &Core,
+    uow: &mut dyn UnitOfWork,
+    p: &Principal,
+    run_as: Option<&str>,
+    new: (JobKind, Value, i32),
+) -> AppResult<Job> {
+    let job = record(core, uow, p, run_as, new).await?;
+    compute::place_job(core, uow, p.tenant, job.id, None).await?;
+    Ok(job)
+}
+
+/// Insert the job row and its owner and workspace tuples.
+pub(super) async fn record(
     core: &Core,
     uow: &mut dyn UnitOfWork,
     p: &Principal,
@@ -101,7 +116,19 @@ impl JobService {
     /// The submitter owns the job, so its level is IS_OWNER. Internal kinds
     /// are refused: only the service owning their record queues them.
     pub async fn submit(&self, p: &Principal, req: SubmitJob) -> AppResult<JobView> {
-        self.core.guard("submitJob", p).await?.authenticated()?;
+        self.submit_on(p, req, None).await
+    }
+
+    /// submitJob on a named compute (CAN_USE on it, a managed DuckDB job
+    /// pool), or on the workspace's default compute when None.
+    pub async fn submit_on(
+        &self,
+        p: &Principal,
+        req: SubmitJob,
+        compute_id: Option<&str>,
+    ) -> AppResult<JobView> {
+        let g = self.core.guard("submitJob", p).await?;
+        g.authenticated()?;
         let kind = JobKind::parse(&req.kind)?;
         if kind.is_internal() {
             return Err(AppError::invalid(format!(
@@ -111,7 +138,13 @@ impl JobService {
         }
         let attempts = req.max_attempts.unwrap_or(DEFAULT_MAX_ATTEMPTS);
         let mut uow = self.core.begin(p.tenant).await?;
-        let job = enqueue(&self.core, uow.as_mut(), p, (kind, req.payload, attempts)).await?;
+        let on = match compute_id {
+            Some(id) => Some(compute::usable_for_jobs(&g, uow.as_mut(), id).await?),
+            None => None,
+        };
+        let new = (kind, req.payload, attempts);
+        let job = record(&self.core, uow.as_mut(), p, None, new).await?;
+        compute::place_job(&self.core, uow.as_mut(), p.tenant, job.id, on).await?;
         self.core.commit(uow, p.tenant).await?;
         Ok(JobView {
             job,
@@ -187,6 +220,7 @@ impl JobService {
         job.cancel(self.core.now())?;
         uow.jobs().update(&job).await?;
         uow.commit().await?;
+        self.core.wake_workflows();
         view_of(&g, job).await
     }
 
@@ -212,11 +246,7 @@ impl JobService {
         let g = self.core.guard("updateJobPermissions", p).await?;
         let mut parsed = Vec::with_capacity(changes.len());
         for c in &changes {
-            parsed.push(PermissionsChange::parse_acl(
-                &c.principal,
-                &c.add,
-                &c.remove,
-            )?);
+            parsed.push(crate::domain::acl_change(&c.principal, &c.add, &c.remove)?);
         }
         let mut uow = self.core.begin(p.tenant).await?;
         let job = Self::load(uow.as_mut(), id).await?;
@@ -317,5 +347,5 @@ async fn acl(uow: &mut dyn UnitOfWork, job: &Job) -> AppResult<Vec<PrivilegeAssi
         principal,
         privilege: level.name().to_string(),
     });
-    Ok(crate::domain::privilege::assignments(grants))
+    Ok(lake_kernel::domain::acl::assignments(grants))
 }

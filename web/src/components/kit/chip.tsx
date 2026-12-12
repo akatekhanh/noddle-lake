@@ -12,9 +12,9 @@ type Props = {
 };
 
 const TONES = {
-  neutral: "bg-parchment text-foreground",
-  accent: "bg-ochre/20 text-ink",
-  outline: "border border-parchment text-foreground",
+  neutral: "bg-subtle text-foreground",
+  accent: "bg-ink text-surface",
+  outline: "border border-border text-foreground",
 };
 
 /** Small label: flags under a name, privileges, modes. */

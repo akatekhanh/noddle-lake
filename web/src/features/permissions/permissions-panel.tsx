@@ -16,7 +16,15 @@ type Props = {
   type: SecurableType;
   fullName: string;
   owner?: string;
+  /** Only these privileges may be granted here (the system catalog's grantable list); absent: every privilege of the type. */
+  grantable?: readonly string[];
+  /** Who may grant here when it is not MANAGE (a metastore: its admin); absent: MANAGE holders. */
+  canManage?: boolean;
+  /** Shown to callers who may not grant, in place of the MANAGE note. */
+  readOnlyNote?: string;
 };
+
+const MANAGE_NOTE = "You see only your own grants; holders of MANAGE see everyone's.";
 
 /** ?drawer= value of the Explain access slide-over; ?who= is the principal explained. */
 export const EXPLAIN_DRAWER = "explain";
@@ -26,14 +34,16 @@ export const EXPLAIN_DRAWER = "explain";
  * revoke show only when the caller effectively holds MANAGE
  * (getEffectivePermissions); the server checks every call regardless.
  */
-export function PermissionsPanel({ type, fullName, owner }: Props) {
+export function PermissionsPanel({ type, fullName, owner, grantable, canManage: manageOverride, readOnlyNote = MANAGE_NOTE }: Props) {
   const { principal: me } = useSession();
   const { get, patch } = useUrlState();
   const permissions = usePermissions(type, fullName);
-  const canManage = useHolds(type, fullName, "MANAGE");
+  const holdsManage = useHolds(type, fullName, "MANAGE");
+  const canManage = manageOverride ?? holdsManage;
   const [granting, setGranting] = useState(false);
   const [revoking, setRevoking] = useState<RevokeTarget | null>(null);
   const grants = permissions.data?.privilege_assignments;
+  const noun = type.replaceAll("_", " ");
 
   const columns: Column<PrivilegeAssignment>[] = [
     {
@@ -80,12 +90,12 @@ export function PermissionsPanel({ type, fullName, owner }: Props) {
       {owner ? (
         <p className="flex items-center gap-1.5 text-xs text-muted">
           <ShieldCheck aria-hidden className="size-3.5 text-ink" />
-          Owner <span className="font-medium text-ink">{owner}</span> holds every privilege on this {type}.
+          {type === "metastore" ? "Metastore admin" : "Owner"} <span className="font-medium text-ink">{owner}</span> holds every privilege on this {noun}.
         </p>
       ) : null}
       <Card
         title="Grants"
-        description={`Direct grants on this ${type}.${type === "catalog" || type === "schema" ? " They also apply to everything inside it." : ""}`}
+        description={`Direct grants on this ${noun}.${type === "catalog" || type === "schema" ? " They also apply to everything inside it." : ""}`}
         actions={
           <>
             <Button size="sm" icon={ScanSearch} onClick={() => patch({ drawer: EXPLAIN_DRAWER }, "push")}>
@@ -114,15 +124,15 @@ export function PermissionsPanel({ type, fullName, owner }: Props) {
               kind="no-data"
               compact
               title="No direct grants"
-              description={canManage ? "Grant privileges to share this object." : "You see only your own grants; holders of MANAGE see everyone's."}
+              description={canManage ? "Grant privileges to share this object." : readOnlyNote}
             />
           }
         />
       </Card>
       {!canManage && grants && grants.length > 0 ? (
-        <p className="text-xs text-muted">You see only your own grants; holders of MANAGE see everyone&apos;s.</p>
+        <p className="text-xs text-muted">{readOnlyNote}</p>
       ) : null}
-      <GrantDialog open={granting} onOpenChange={setGranting} type={type} fullName={fullName} />
+      <GrantDialog open={granting} onOpenChange={setGranting} type={type} fullName={fullName} grantable={grantable} />
       <RevokeDialog target={revoking} onClose={() => setRevoking(null)} type={type} fullName={fullName} />
       <ExplainAccess
         open={get("drawer") === EXPLAIN_DRAWER}

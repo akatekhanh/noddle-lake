@@ -12,9 +12,9 @@ use axum::http::StatusCode;
 use super::AppState;
 use super::auth::IcebergCaller;
 use super::error::IcebergError;
-use crate::application::catalogs::PageRequest;
-use crate::domain::Schema;
 use dto::*;
+use lake_catalog::domain::Schema;
+use lake_kernel::application::PageRequest;
 
 type Res<T> = Result<Json<T>, IcebergError>;
 

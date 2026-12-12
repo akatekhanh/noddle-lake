@@ -14,13 +14,19 @@ use super::agent_relay::{AgentRelay, RELAY_CAPABILITY};
 use super::proto::agent_message::Body as In;
 use super::proto::control_message::Body as Out;
 use super::proto::{
-    self, AgentMessage, CancelJob, ClaimJob, ClaimResult, CompleteJob, ControlMessage, FailJob,
-    Heartbeat, Hello, JobOffer, LeaseRenewed, Welcome,
+    AgentMessage, CancelJob, ClaimJob, CompleteJob, ControlMessage, FailJob, Heartbeat, Hello,
+    JobOffer, LeaseRenewed, Welcome,
 };
 use super::registry::{AgentRegistry, Introduction};
-use crate::application::AppResult;
-use crate::application::scheduler::{Claim, JobSpec, SchedulerService, parse_ids};
+
+#[path = "session_wire.rs"]
+mod wire;
+
+use crate::application::scheduler::{SchedulerService, parse_ids};
+use crate::application::tenancy::data_planes::DataPlaneService;
 use crate::domain::JobKind;
+use lake_kernel::application::AppResult;
+use wire::{claim_result, kinds_for};
 
 type Outbound = mpsc::Sender<Result<ControlMessage, Status>>;
 
@@ -40,84 +46,18 @@ pub(super) struct Session {
     /// Where this stream reports its health (getDataPlanes).
     registry: Option<Arc<AgentRegistry>>,
     registry_slot: Option<u64>,
+    /// The agent's data plane (R-11): only its workspaces' jobs are offered
+    /// and granted. Nil until admitted (then nothing matches).
+    plane: Uuid,
+    /// Re-checks the registration on every heartbeat (a revocation made by
+    /// another process ends the stream then).
+    planes: Option<DataPlaneService>,
+    /// Why the stream ends early (revoked): sent as the stream's status.
+    refused: Option<Status>,
 }
 
 fn message(body: Out) -> ControlMessage {
     ControlMessage { body: Some(body) }
-}
-
-fn to_proto(spec: JobSpec) -> proto::JobSpec {
-    proto::JobSpec {
-        kind: spec.kind.as_str().to_string(),
-        run_as: spec.run_as,
-        workspace_id: spec.workspace_id.to_string(),
-        catalog: spec.catalog,
-        sql: spec.sql,
-        serve_copy: spec.serve_copy.map(|c| proto::ServeCopy {
-            mart_id: c.mart_id,
-            source_table: c.source_table,
-            snapshot_id: c.snapshot_id,
-            target_table: c.target_table,
-        }),
-        catalog_token: spec.catalog_token,
-        sync_table: spec.sync_table.map(|t| proto::SyncTable {
-            synced_table_id: t.synced_table_id,
-            source_table: t.source_table,
-            snapshot_id: t.snapshot_id,
-            database: t.database,
-            target_table: t.target_table,
-            drop: t.drop,
-        }),
-        change_feed: spec.change_feed.map(|f| proto::ChangeFeed {
-            change_feed_id: f.change_feed_id,
-            database: f.database,
-            source_table: f.source_table,
-            target_table: f.target_table,
-            slot_name: f.slot_name,
-            drop: f.drop,
-            backfill: f.backfill,
-        }),
-        oltp_provision: spec.oltp_provision.map(|p| proto::OltpProvision {
-            database: p.database,
-            drop: p.drop,
-        }),
-    }
-}
-
-/// Kinds an agent with these Hello capabilities can run (agent.proto names
-/// engines, e.g. "duckdb", or job kinds). None listed means every agent kind.
-fn kinds_for(capabilities: &[String]) -> Vec<JobKind> {
-    if capabilities.is_empty() {
-        return JobKind::AGENT_KINDS.to_vec();
-    }
-    let has = |names: &[&str]| capabilities.iter().any(|c| names.contains(&c.as_str()));
-    let mut kinds = Vec::new();
-    if has(&["duckdb", "sql"]) {
-        kinds.push(JobKind::Sql);
-    }
-    if has(&["serve_copy"]) {
-        kinds.push(JobKind::ServeCopy);
-    }
-    for kind in [
-        JobKind::SyncTable,
-        JobKind::ChangeFeed,
-        JobKind::OltpProvision,
-    ] {
-        if has(&[kind.as_str()]) {
-            kinds.push(kind);
-        }
-    }
-    kinds
-}
-
-fn claim_result(job_id: String, claim: Claim) -> ClaimResult {
-    ClaimResult {
-        job_id,
-        granted: claim.granted,
-        attempt: u32::try_from(claim.attempt).unwrap_or(0),
-        lease_expires_at_unix_ms: claim.lease_expires_at.map_or(0, |t| t.timestamp_millis()),
-        spec: claim.spec.map(to_proto),
-    }
 }
 
 impl Session {
@@ -139,7 +79,39 @@ impl Session {
             relay_slot: None,
             registry: None,
             registry_slot: None,
+            plane: Uuid::nil(),
+            planes: None,
+            refused: None,
         }
+    }
+
+    /// The admission the stream was opened with (R-11).
+    pub(super) fn with_admission(mut self, plane: Uuid, planes: DataPlaneService) -> Self {
+        self.plane = plane;
+        self.planes = Some(planes);
+        self
+    }
+
+    /// PERMISSION_DENIED once the agent's identity was revoked: by this
+    /// process (the registry flags the slot) or, seen at a heartbeat, by
+    /// any.
+    async fn still_admitted(&mut self) -> bool {
+        if self.refused.is_some() {
+            return false;
+        }
+        let flagged = matches!((&self.registry, self.registry_slot), (Some(r), Some(slot)) if r.must_close(slot));
+        let revoked = flagged
+            || match &self.planes {
+                Some(p) => !matches!(p.admit(&self.agent, false).await, Ok(Ok(_))),
+                None => false,
+            };
+        if revoked {
+            tracing::info!(agent = %self.agent, "agent identity revoked; closing its stream");
+            self.refused = Some(Status::permission_denied(
+                "this agent is not registered on any data plane (revoked)",
+            ));
+        }
+        !revoked
     }
 
     /// Report this stream's health to the registry.
@@ -179,11 +151,29 @@ impl Session {
         tokio::select! {
             next = inbound.message() => {
                 let Ok(Some(msg)) = next else { return false };
+                let heartbeat = matches!(msg.body, Some(In::Heartbeat(_)));
+                if heartbeat && !self.still_admitted().await {
+                    return self.end().await;
+                }
                 self.on_message(msg).await;
             }
-            _ = ticker.tick() => self.on_tick().await,
+            _ = ticker.tick() => {
+                let flagged = matches!((&self.registry, self.registry_slot), (Some(r), Some(slot)) if r.must_close(slot));
+                if flagged && !self.still_admitted().await {
+                    return self.end().await;
+                }
+                self.on_tick().await;
+            }
         }
         !self.out.is_closed()
+    }
+
+    /// End the stream with the refusal status; always false.
+    async fn end(&mut self) -> bool {
+        if let Some(status) = self.refused.take() {
+            let _ = self.out.send(Err(status)).await;
+        }
+        false
     }
 
     /// The first message must be Hello; the answer is Welcome.
@@ -269,7 +259,8 @@ impl Session {
             Some(In::Complete(c)) => self.on_complete(c).await,
             Some(In::Fail(f)) => self.on_fail(f).await,
             Some(In::Progress(p)) => {
-                tracing::debug!(agent = %self.agent, job = %p.job_id, fraction = p.fraction, "progress");
+                // Progress only logs; a stale attempt's is noise.
+                tracing::debug!(agent = %self.agent, job = %p.job_id, attempt = p.attempt, fraction = p.fraction, "progress");
                 Ok(())
             }
             Some(In::Hello(h)) => {
@@ -305,7 +296,10 @@ impl Session {
     }
 
     async fn on_claim(&mut self, c: ClaimJob) -> AppResult<()> {
-        let claim = self.scheduler.claim(&self.agent, &c.job_id).await?;
+        let claim = self
+            .scheduler
+            .claim(&self.agent, self.plane, &c.job_id)
+            .await?;
         if claim.granted
             && let Ok(id) = Uuid::parse_str(&c.job_id)
         {
@@ -327,7 +321,7 @@ impl Session {
         self.release(&c.job_id);
         let done = self
             .scheduler
-            .complete(&self.agent, &c.job_id, &c.result_json)
+            .complete(&self.agent, &c.job_id, c.attempt, &c.result_json)
             .await?;
         if !done {
             tracing::info!(agent = %self.agent, job = %c.job_id, "stale completion ignored");
@@ -339,7 +333,7 @@ impl Session {
         self.release(&f.job_id);
         let done = self
             .scheduler
-            .fail(&self.agent, &f.job_id, &f.error, f.retryable)
+            .fail(&self.agent, &f.job_id, f.attempt, (&f.error, f.retryable))
             .await?;
         if !done {
             tracing::info!(agent = %self.agent, job = %f.job_id, "stale failure ignored");
@@ -368,26 +362,25 @@ impl Session {
     }
 
     async fn push_offers(&mut self) -> AppResult<()> {
-        for (id, kind) in self.scheduler.offers(&self.kinds, self.free_slots).await? {
+        let offers = self
+            .scheduler
+            .offers(self.plane, &self.kinds, self.free_slots)
+            .await?;
+        let ids: Vec<Uuid> = offers.iter().map(|(id, _)| *id).collect();
+        let placements = self.scheduler.placements(&ids).await?;
+        for (id, kind) in offers {
+            // A job queued before phase 6 has no compute: empty fields.
+            let placed = placements.iter().find(|p| p.job_id == id);
             let offer = JobOffer {
                 job_id: id.to_string(),
                 kind: kind.as_str().to_string(),
+                compute_id: placed.map(|p| p.compute_id.to_string()).unwrap_or_default(),
+                engine: placed
+                    .map(|p| p.engine.as_str().to_string())
+                    .unwrap_or_default(),
             };
             self.send(Out::Offer(offer)).await;
         }
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn capabilities_map_to_agent_kinds() {
-        assert_eq!(kinds_for(&[]), JobKind::AGENT_KINDS.to_vec());
-        assert_eq!(kinds_for(&["duckdb".into()]), vec![JobKind::Sql]);
-        assert_eq!(kinds_for(&["serve_copy".into()]), vec![JobKind::ServeCopy]);
-        assert!(kinds_for(&["spark".into()]).is_empty());
     }
 }

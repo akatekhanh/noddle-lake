@@ -8,10 +8,12 @@ use sqlx::types::Json;
 use uuid::Uuid;
 
 use super::{PgUnitOfWork, db_err};
-use crate::application::AppResult;
-use crate::domain::securable::Audit;
-use crate::domain::{BindingType, Catalog, CatalogBinding, IsolationMode, Metastore, Schema};
-use crate::ports::CatalogRepository;
+use lake_catalog::domain::securable::Audit;
+use lake_catalog::domain::{
+    BindingType, Catalog, CatalogBinding, IsolationMode, Metastore, Schema,
+};
+use lake_catalog::ports::CatalogRepository;
+use lake_kernel::application::AppResult;
 
 #[derive(sqlx::FromRow)]
 struct CatalogRow {
@@ -95,16 +97,6 @@ const SCHEMA_SELECT: &str = "SELECT s.id, s.catalog_id, c.name AS catalog_name, 
 
 #[async_trait]
 impl CatalogRepository for PgUnitOfWork {
-    async fn ensure_account(&mut self, name: &str) -> AppResult<()> {
-        sqlx::query("INSERT INTO accounts (id, name) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING")
-            .bind(self.tenant.account_id)
-            .bind(name)
-            .execute(&mut *self.tx)
-            .await
-            .map_err(db_err)?;
-        Ok(())
-    }
-
     async fn metastore(&mut self) -> AppResult<Option<Metastore>> {
         let row: Option<(Uuid, String)> =
             sqlx::query_as("SELECT id, name FROM metastores ORDER BY created_at LIMIT 1")

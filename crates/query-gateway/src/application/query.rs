@@ -1,16 +1,26 @@
 //! runServingQuery: data token -> checked SELECT -> OpenFGA (MEMBER of the
-//! workspace) -> resolvePolicies with the same token (SELECT on every mart's
-//! source table, and the caller's compiled row filters and column masks) ->
-//! the policy rewrite -> ClickHouse as the workspace's read-only user
-//! (x-authz: check workspace MEMBER, check table SELECT).
+//! workspace, in the token's account's store) -> resolvePolicies with the
+//! same token (SELECT on every mart's source table, and the caller's
+//! compiled row filters and column masks) -> the policy rewrite ->
+//! ClickHouse as the workspace's read-only user (x-authz: check workspace
+//! MEMBER, check table SELECT).
+//!
+//! Accounts (ADR-024): the account comes only from the signed token, and
+//! everything after it - the OpenFGA store, the serving database and its
+//! reader - is that token's workspace of that account. A gateway that
+//! serves one account (a byoc deployment, a hybrid data plane) is pinned to
+//! it and refuses every other account's token. Until the phase-5 metastore
+//! names the account in every token, a gateway configured with the
+//! bootstrap account's store accepts a token without account claims as
+//! that account's; a pinned gateway never does.
 
 use crate::domain::mart::{MartSource, WorkspaceDatabase};
 use crate::domain::rewrite::{MartRewrite, rewrite};
 use crate::domain::sql::{self, ServingQuery, SqlError};
-use crate::domain::token::{self, TokenError};
+use crate::domain::token::{self, DataClaims, TokenAccount, TokenError};
 use crate::ports::{
     Authorizer, AuthzError, EngineError, PolicyError, PolicySource, QueryResult, ResolvedTable,
-    ServingEngine,
+    ServingEngine, StoreRef,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -22,6 +32,12 @@ pub const MAX_ROWS_CAP: u32 = 10_000;
 /// business-spec flows.read_table user_message.
 pub const NO_SELECT: &str = "PERMISSION_DENIED: you do not have SELECT on this table.";
 
+/// A pinned gateway was handed another account's token.
+pub const OTHER_ACCOUNT: &str = "PERMISSION_DENIED: this query gateway serves another account.";
+
+/// A token without account claims where none is accepted.
+pub const NO_ACCOUNT: &str = "the data token names no account";
+
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum QueryError {
     #[error("{0}")]
@@ -32,9 +48,20 @@ pub enum QueryError {
     Invalid(String),
     #[error("{0}")]
     NotFound(String),
+    /// The target is not in a state that allows the call (a stopped instance).
+    #[error("{0}")]
+    FailedPrecondition(String),
+    /// A dependency (the metastore, OpenFGA, an engine, a model provider)
+    /// did not answer in time or is unreachable: 503 TEMPORARILY_UNAVAILABLE.
+    /// The text is for the log; callers get UNAVAILABLE_MESSAGE.
     #[error("{0}")]
     Unavailable(String),
 }
+
+/// What a caller is told about any QueryError::Unavailable (business-spec
+/// errors: details go to the log, never to the caller).
+pub const UNAVAILABLE_MESSAGE: &str =
+    "TEMPORARILY_UNAVAILABLE: a service this request needs did not answer in time; retry shortly.";
 
 impl From<TokenError> for QueryError {
     fn from(e: TokenError) -> Self {
@@ -74,7 +101,9 @@ impl From<EngineError> for QueryError {
     fn from(e: EngineError) -> Self {
         match e {
             EngineError::NoReader => Self::NotFound(e.to_string()),
-            EngineError::Query(m) => Self::Invalid(m),
+            // The engine's explanation of the query's own mistake, without
+            // internal addresses (S3 paths, hosts) it may name.
+            EngineError::Query(m) => Self::Invalid(crate::domain::engine_text::scrub(&m)),
             EngineError::Unavailable(_) => Self::Unavailable(e.to_string()),
         }
     }
@@ -93,6 +122,10 @@ pub struct QueryService {
     authorizer: Arc<dyn Authorizer>,
     policies: Arc<dyn PolicySource>,
     engine: Arc<dyn ServingEngine>,
+    /// The only account served, when pinned.
+    account: Option<Uuid>,
+    /// Whether tokens without account claims are the bootstrap account's.
+    bootstrap: bool,
 }
 
 impl QueryService {
@@ -107,16 +140,36 @@ impl QueryService {
             authorizer,
             policies,
             engine,
+            account: None,
+            bootstrap: false,
         }
+    }
+
+    /// Accept tokens without account claims as the bootstrap account's
+    /// (set when LAKE_OPENFGA_STORE names its store).
+    pub fn with_bootstrap_account(mut self, accept: bool) -> Self {
+        self.bootstrap = accept;
+        self
+    }
+
+    /// Serve only this account's tokens (`LAKE_GATEWAY_ACCOUNT_ID`).
+    pub fn pinned_to(mut self, account: Option<Uuid>) -> Self {
+        self.account = account;
+        self
     }
 
     /// Runs the query for the token's principal; `now` is unix seconds.
     pub async fn run(&self, request: &QueryRequest, now: i64) -> Result<QueryResult, QueryError> {
         let claims = token::verify(&self.token_key, &request.token, now)?;
+        let store = self.store_for(&claims)?;
         let max_rows = checked_max_rows(request.max_rows)?;
         let workspace = WorkspaceDatabase::for_workspace(claims.ws);
         let mut query = sql::parse(&request.sql, &workspace.database)?;
-        if !self.authorizer.is_member(claims.sub, claims.ws).await? {
+        let member = self
+            .authorizer
+            .is_member(store, claims.sub, claims.ws)
+            .await?;
+        if !member {
             return Err(QueryError::PermissionDenied(
                 "PERMISSION_DENIED: you are not a member of this workspace.".into(),
             ));
@@ -128,6 +181,24 @@ impl QueryService {
         rewrite(&mut query.statement, &workspace.database, &rules)?;
         let sql = sql::render(&query.statement)?;
         Ok(self.engine.run(&workspace, &sql, max_rows).await?)
+    }
+
+    /// The OpenFGA store of the token's account, after the pin.
+    fn store_for<'a>(&self, claims: &'a DataClaims) -> Result<StoreRef<'a>, QueryError> {
+        match claims.account() {
+            TokenAccount::Account { id, store } => match self.account {
+                Some(pinned) if pinned != id => {
+                    Err(QueryError::PermissionDenied(OTHER_ACCOUNT.into()))
+                }
+                _ => Ok(StoreRef::Id(store)),
+            },
+            // A pinned gateway (byoc, hybrid data plane) needs full tokens.
+            TokenAccount::Bootstrap if self.account.is_some() => {
+                Err(QueryError::PermissionDenied(OTHER_ACCOUNT.into()))
+            }
+            TokenAccount::Bootstrap if self.bootstrap => Ok(StoreRef::Bootstrap),
+            TokenAccount::Bootstrap => Err(QueryError::Unauthenticated(NO_ACCOUNT.into())),
+        }
     }
 
     /// The rewrite rule of every mart a policy changes for the caller, once

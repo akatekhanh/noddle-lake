@@ -10,8 +10,8 @@ use super::super::AppState;
 use super::super::auth::Caller;
 use super::super::error::UcError;
 use super::dto::CatalogInfo;
-use crate::application::bindings::{UpdateBindings, UpdateCatalog};
-use crate::domain::CatalogBinding;
+use lake_catalog::application::bindings::{UpdateBindings, UpdateCatalog};
+use lake_catalog::domain::CatalogBinding;
 
 #[derive(Deserialize)]
 pub struct UpdateCatalogRequest {

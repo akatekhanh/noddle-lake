@@ -17,9 +17,9 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use sha2::Sha256;
 
-use crate::application::{AppError, AppResult};
-use crate::domain::{DataTokenClaims, JobTokenClaims};
+use crate::domain::{AccessTokenClaims, DataTokenClaims, JobTokenClaims};
 use crate::ports::TokenSigner;
+use lake_kernel::application::{AppError, AppResult};
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -100,6 +100,23 @@ fn required<'a>(key: &'a Option<Vec<u8>>, var: &str) -> AppResult<&'a [u8]> {
 }
 
 impl TokenSigner for HmacTokens {
+    fn sign_access(&self, claims: &AccessTokenClaims) -> AppResult<String> {
+        sign(required(&self.job_key, "LAKE_TOKEN_KEY")?, claims)
+    }
+
+    fn verify_access(&self, token: &str, now: DateTime<Utc>) -> AppResult<AccessTokenClaims> {
+        let Some(key) = self.job_key.as_deref() else {
+            return Err(AppError::Unauthenticated(
+                "access tokens are not enabled".into(),
+            ));
+        };
+        let claims: AccessTokenClaims = verify(key, token)?;
+        if !claims.is_access_token() || claims.exp <= now.timestamp() {
+            return Err(AppError::Unauthenticated("invalid or expired token".into()));
+        }
+        Ok(claims)
+    }
+
     fn sign_job(&self, claims: &JobTokenClaims) -> AppResult<String> {
         sign(required(&self.job_key, "LAKE_TOKEN_KEY")?, claims)
     }
@@ -139,12 +156,25 @@ impl TokenSigner for HmacTokens {
         }
         Ok(claims)
     }
+
+    fn verify_gateway(&self, token: &str, now: DateTime<Utc>) -> AppResult<()> {
+        let Some(key) = self.data_key.as_deref() else {
+            return Err(AppError::Unauthenticated(
+                "the gateway channel is not enabled".into(),
+            ));
+        };
+        let claims: crate::domain::gateway::GatewayClaims = verify(key, token)?;
+        if !claims.is_valid_at(now.timestamp()) {
+            return Err(AppError::Unauthenticated("invalid gateway token".into()));
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::Tenant;
+    use lake_kernel::domain::Tenant;
     use uuid::Uuid;
 
     const K1: &str = "test-job-key-0123456789abcdef0123";
@@ -174,7 +204,10 @@ mod tests {
     fn data_token_claims_have_the_gateway_shape() {
         let t = HmacTokens::new(None, Some(K2));
         let token = t
-            .sign_data(&DataTokenClaims::new(Uuid::nil(), Uuid::nil(), 7))
+            .sign_data(
+                &DataTokenClaims::new(Uuid::nil(), Uuid::nil(), 7)
+                    .in_account(Uuid::nil(), "store-1"),
+            )
             .unwrap();
         let v: serde_json::Value = verify(K2.as_bytes(), &token).unwrap();
         assert_eq!(v["exp"], 7);
@@ -182,7 +215,12 @@ mod tests {
             (v["typ"].as_str(), v["aud"].as_str()),
             (Some("data"), Some("lake-query-gateway"))
         );
-        assert_eq!(v.as_object().unwrap().len(), 5, "sub, ws, exp, typ, aud");
+        assert_eq!(
+            v.as_object().unwrap().len(),
+            7,
+            "sub, ws, exp, typ, aud, acc, fga_store"
+        );
+        assert_eq!(v["fga_store"], "store-1");
         let now = chrono::DateTime::from_timestamp(5, 0).unwrap();
         assert_eq!(t.verify_data(&token, now).unwrap().exp, 7);
         let later = chrono::DateTime::from_timestamp(7, 0).unwrap();
@@ -212,6 +250,26 @@ mod tests {
         assert!(t.verify_job(&forged, now).is_err(), "wrong audience");
         let untyped = sign(K1.as_bytes(), &serde_json::json!({"sub": "alice", "acc": Uuid::nil(), "ws": Uuid::nil(), "job": Uuid::nil(), "exp": exp})).unwrap();
         assert!(t.verify_job(&untyped, now).is_err(), "no typ claim");
+    }
+
+    #[test]
+    fn gateway_tokens_and_data_tokens_never_pass_as_each_other() {
+        let t = HmacTokens::new(Some(K1), Some(K2));
+        let now = Utc::now();
+        let claims = crate::domain::gateway::GatewayClaims::new(now.timestamp() + 60);
+        let gateway = sign(K2.as_bytes(), &claims).unwrap();
+        assert!(t.verify_gateway(&gateway, now).is_ok());
+        assert!(t.verify_data(&gateway, now).is_err());
+        let data = t
+            .sign_data(&DataTokenClaims::new(
+                Uuid::new_v4(),
+                Uuid::new_v4(),
+                now.timestamp() + 60,
+            ))
+            .unwrap();
+        assert!(t.verify_gateway(&data, now).is_err());
+        let forged = sign(K1.as_bytes(), &claims).unwrap();
+        assert!(t.verify_gateway(&forged, now).is_err(), "wrong key");
     }
 
     #[test]

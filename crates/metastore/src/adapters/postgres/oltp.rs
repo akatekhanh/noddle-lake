@@ -6,12 +6,13 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use super::{PgUnitOfWork, cleanups, db_err};
-use crate::application::{AppError, AppResult};
 use crate::domain::{
-    ChangeFeed, DatabaseInstance, DomainError, InstanceLevel, InstanceState, OltpCleanup, SyncMode,
-    SyncedTable,
+    ChangeFeed, DatabaseInstance, InstanceLevel, InstanceState, OltpCleanup, SyncMode, SyncedTable,
 };
-use crate::ports::{OltpRepository, StoredSubject};
+use crate::ports::OltpRepository;
+use lake_kernel::application::{AppError, AppResult};
+use lake_kernel::domain::DomainError;
+use lake_kernel::ports::StoredSubject;
 
 fn corrupt(e: DomainError) -> AppError {
     AppError::internal(format!("stored OLTP row is invalid: {e}"))
@@ -30,6 +31,8 @@ struct InstanceRow {
     state: String,
     last_job_id: Uuid,
     created_at: DateTime<Utc>,
+    capacity: String,
+    backup_retention_days: i32,
 }
 
 impl InstanceRow {
@@ -42,11 +45,14 @@ impl InstanceRow {
             state: InstanceState::parse(&self.state).map_err(corrupt)?,
             last_job_id: self.last_job_id,
             created_at: self.created_at,
+            capacity: self.capacity,
+            backup_retention_days: self.backup_retention_days,
         })
     }
 }
 
-const INSTANCE_COLS: &str = "id, workspace_id, name, owner, state, last_job_id, created_at";
+const INSTANCE_COLS: &str = "id, workspace_id, name, owner, state, last_job_id, created_at, \
+     capacity, backup_retention_days";
 
 #[derive(sqlx::FromRow)]
 struct SyncedRow {

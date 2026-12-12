@@ -1,11 +1,11 @@
 //! Operational Postgres over the fakes: who may sync what, the policy
 //! refusal, run-as of refreshes, and what completed jobs record.
 
-use super::super::AppError;
 use super::super::oltp::{CreateChangeFeed, CreateSyncedTable};
 use super::fakes::{Harness, harness};
 use super::{int, seed};
 use crate::domain::{InstanceState, JobKind, JobStatus};
+use lake_kernel::application::AppError;
 
 fn sync_req(source: &str, target: &str, mode: &str) -> CreateSyncedTable {
     CreateSyncedTable {
@@ -71,13 +71,22 @@ async fn instances_get_a_database_per_id_and_become_available_when_provisioned()
         "has dependents"
     );
     let job = db1.last_job_id.to_string();
-    let claim = s.scheduler.claim("agent-a", &job).await.unwrap();
+    let claim = s
+        .scheduler
+        .claim("agent-a", super::managed(), &job)
+        .await
+        .unwrap();
     let spec = claim.spec.unwrap().oltp_provision.unwrap();
     assert_eq!(
         (spec.database.as_str(), spec.drop),
         (db1.database().as_str(), false)
     );
-    assert!(s.scheduler.complete("agent-a", &job, "{}").await.unwrap());
+    assert!(
+        s.scheduler
+            .complete("agent-a", &job, 0, "{}")
+            .await
+            .unwrap()
+    );
     let db1 = s.oltp.get_instance(&int("admin"), "db1").await.unwrap();
     assert_eq!(db1.state, InstanceState::Available);
 }
@@ -142,7 +151,7 @@ async fn a_claim_refuses_a_sync_whose_source_gained_a_policy() {
     let job = synced.last_job_id;
     let claim = s
         .scheduler
-        .claim("agent-a", &job.to_string())
+        .claim("agent-a", super::managed(), &job.to_string())
         .await
         .unwrap();
     assert!(!claim.granted);
@@ -162,9 +171,15 @@ async fn completed_jobs_record_the_snapshot_and_the_lsn() {
         .await
         .unwrap();
     let job = synced.last_job_id.to_string();
-    let spec = s.scheduler.claim("a", &job).await.unwrap().spec.unwrap();
+    let spec = s
+        .scheduler
+        .claim("a", super::managed(), &job)
+        .await
+        .unwrap()
+        .spec
+        .unwrap();
     assert_eq!(spec.sync_table.unwrap().snapshot_id, 42);
-    assert!(s.scheduler.complete("a", &job, "{}").await.unwrap());
+    assert!(s.scheduler.complete("a", &job, 0, "{}").await.unwrap());
     let got = s
         .oltp
         .get_synced(&admin, &synced.id.to_string())
@@ -178,10 +193,16 @@ async fn completed_jobs_record_the_snapshot_and_the_lsn() {
     };
     let feed = s.oltp.create_feed(&admin, feed).await.unwrap();
     let job = feed.last_job_id.to_string();
-    let spec = s.scheduler.claim("a", &job).await.unwrap().spec.unwrap();
+    let spec = s
+        .scheduler
+        .claim("a", super::managed(), &job)
+        .await
+        .unwrap()
+        .spec
+        .unwrap();
     assert_eq!(spec.change_feed.unwrap().slot_name, feed.slot_name());
     let result = r#"{"lsn":"0/16B3748"}"#;
-    assert!(s.scheduler.complete("a", &job, result).await.unwrap());
+    assert!(s.scheduler.complete("a", &job, 0, result).await.unwrap());
     let got = s.oltp.get_feed(&admin, &feed.id.to_string()).await.unwrap();
     assert_eq!(got.applied_lsn.as_deref(), Some("0/16B3748"));
 }

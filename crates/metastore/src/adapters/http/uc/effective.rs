@@ -9,8 +9,8 @@ use super::super::AppState;
 use super::super::auth::Caller;
 use super::super::error::UcError;
 use super::dto::PermissionsQuery;
-use crate::application::permissions::{EffectivePermissions, SecurableRef};
-use crate::domain::effective::{EffectivePrivilege, Source};
+use lake_catalog::application::permissions::{EffectivePermissions, SecurableRef};
+use lake_catalog::domain::effective::{EffectivePrivilege, Source};
 
 #[derive(Serialize)]
 pub struct SourceDto {

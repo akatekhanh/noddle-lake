@@ -27,7 +27,7 @@ describe("DataPlanesPage", () => {
     };
     renderWithProviders(<DataPlanesPage />, { url: "/account/data-planes", workspace: null, principal: "root" });
     expect(await screen.findByText("Hybrid")).toBeInTheDocument();
-    const row = await screen.findByRole("row", { name: /agent-1/ });
+    const row = await within(await screen.findByRole("table", { name: "Connected agents" })).findByRole("row", { name: /agent-1/ });
     expect(within(row).getByText("v0.3.0")).toBeInTheDocument();
     expect(within(row).getByText("sync_table")).toBeInTheDocument();
     expect(within(row).getByText(/s ago|just now/)).toBeInTheDocument();

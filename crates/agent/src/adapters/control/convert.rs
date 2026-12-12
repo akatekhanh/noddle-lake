@@ -3,8 +3,10 @@
 use super::proto::{self, agent_message::Body as Up, control_message::Body as Down};
 use crate::application::protocol::{Inbound, Outbound};
 use crate::domain::job::{
-    CatalogToken, ChangeFeed, ClaimedJob, JobKind, JobSpec, OltpProvision, ServeCopy, SyncTable,
+    CatalogToken, ChangeFeed, ClaimedJob, ComputeSpec, JobKind, JobSpec, OltpProvision, ServeCopy,
+    SyncTable, SystemColumn, SystemExport,
 };
+use crate::domain::vector::{DataToken, VectorSync};
 
 pub fn outbound(message: Outbound) -> proto::AgentMessage {
     let body = match message {
@@ -30,28 +32,34 @@ pub fn outbound(message: Outbound) -> proto::AgentMessage {
         Outbound::Claim { job_id } => Up::Claim(proto::ClaimJob { job_id }),
         Outbound::Progress {
             job_id,
+            attempt,
             message,
             fraction,
         } => Up::Progress(proto::JobProgress {
             job_id,
             message,
             fraction,
+            attempt,
         }),
         Outbound::Complete {
             job_id,
+            attempt,
             result_json,
         } => Up::Complete(proto::CompleteJob {
             job_id,
             result_json,
+            attempt,
         }),
         Outbound::Fail {
             job_id,
+            attempt,
             error,
             retryable,
         } => Up::Fail(proto::FailJob {
             job_id,
             error,
             retryable,
+            attempt,
         }),
     };
     proto::AgentMessage { body: Some(body) }
@@ -65,6 +73,9 @@ pub fn inbound(message: proto::ControlMessage) -> Option<Inbound> {
             heartbeat_seconds: w.heartbeat_seconds,
             lease_seconds: w.lease_seconds,
         },
+        // This agent runs DuckDB workers only: offers of another engine's
+        // compute are for an agent with that runtime (agent.proto JobOffer).
+        Down::Offer(o) if !o.engine.is_empty() && o.engine != "duckdb" => return None,
         Down::Offer(o) => Inbound::Offer {
             job_id: o.job_id,
             kind: o.kind,
@@ -129,6 +140,98 @@ fn job_spec(spec: proto::JobSpec) -> Option<JobSpec> {
         oltp_provision: spec.oltp_provision.map(|p| OltpProvision {
             database: p.database,
             drop: p.drop,
+            backup_id: p.backup_id,
         }),
+        system_export: spec.system_export.map(system_export),
+        compute: spec.compute.map(|c| ComputeSpec {
+            compute_id: c.compute_id,
+            engine: c.engine,
+            size: c.size,
+            threads: c.threads,
+            memory_gb: c.memory_gb,
+        }),
+        vector_sync: spec.vector_sync.map(vector_sync),
     })
+}
+
+/// Field for field, with proto defaults (empty, 0) as absent and table
+/// names qualified by their catalog; the executor validates it
+/// (`VectorSync::validated`) so a bad spec fails the job.
+fn vector_sync(v: proto::VectorSyncSpec) -> VectorSync {
+    let qualify = |catalog: &str, table: String| {
+        if table.split('.').count() == 2 {
+            format!("{catalog}.{table}")
+        } else {
+            table
+        }
+    };
+    let text = |s: String| (!s.is_empty()).then_some(s);
+    VectorSync {
+        index_id: v.index_id,
+        source_table: qualify(&v.source_catalog, v.source_table),
+        source_catalog: v.source_catalog,
+        snapshot_id: v.snapshot_id,
+        primary_key: v.primary_key,
+        source_column: v.source_column,
+        index_table: qualify(&v.index_catalog, v.index_table),
+        index_catalog: v.index_catalog,
+        embedding_endpoint: text(v.embedding_endpoint),
+        embedding_dimension: (v.embedding_dimension > 0).then_some(v.embedding_dimension),
+        data_token: text(v.data_token).map(DataToken::new),
+    }
+}
+
+/// Field for field; the executor validates it (`SystemBatch::parse`) so a
+/// bad batch fails the job instead of losing the claim.
+fn system_export(e: proto::SystemExport) -> SystemExport {
+    SystemExport {
+        table: e.table,
+        columns: e
+            .columns
+            .into_iter()
+            .map(|c| SystemColumn {
+                name: c.name,
+                column_type: c.r#type,
+            })
+            .collect(),
+        key_columns: e.key_columns,
+        rows_json: e.rows_json,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_report_puts_the_attempt_on_the_wire() {
+        let reports = [
+            Outbound::Progress {
+                job_id: "j".into(),
+                attempt: 4,
+                message: "m".into(),
+                fraction: 0.5,
+            },
+            Outbound::Complete {
+                job_id: "j".into(),
+                attempt: 4,
+                result_json: "{}".into(),
+            },
+            Outbound::Fail {
+                job_id: "j".into(),
+                attempt: 4,
+                error: "e".into(),
+                retryable: false,
+            },
+        ];
+        for report in reports {
+            let attempt = match outbound(report).body {
+                Some(Up::Progress(p)) => p.attempt,
+                Some(Up::Complete(c)) => c.attempt,
+                Some(Up::Fail(f)) => f.attempt,
+                other => panic!("unexpected {other:?}"),
+            };
+            assert_eq!(attempt, 4);
+        }
+    }
 }

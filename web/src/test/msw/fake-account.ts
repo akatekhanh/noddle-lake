@@ -4,6 +4,7 @@
 import { http, HttpResponse } from "msw";
 import type { PermissionsChange, ScimGroup, ScimPatchOp, WorkspaceMember } from "@/lib/api/types";
 import { db } from "./fake-db";
+import { accountAdminFrom, checkScimPatch, identity } from "./fake-identity";
 import { caller } from "./fake-metastore";
 
 const LAKE = "*/api/1.0/lake";
@@ -41,6 +42,7 @@ function group(name: string): ScimGroup {
     id: groupId(name),
     displayName: name,
     members: (db.current.groupMembers[name] ?? []).map((value) => ({ value })),
+    ...(identity.current.accountAdminGroups.includes(name) ? { roles: [{ value: "account_admin" as const }] } : {}),
   };
 }
 
@@ -58,9 +60,11 @@ export const fakeAccountHandlers = [
       id: "00000000-0000-4000-8000-00000000000a",
       name: caller.principal,
       account_admin: isAdmin(),
+      deployment_mode: db.current.account.deployment_mode ?? "saas",
       workspace_id: db.current.workspaces[0]?.id,
       workspaces: db.current.workspaces.map((w) => ({ id: w.id, name: w.name, level: levelIn(w.id, caller.principal) })),
       groups: db.current.groups.filter((name) => db.current.groupMembers[name]?.includes(caller.principal)),
+      ...(db.current.products ? { products: db.current.products } : {}),
     }),
   ),
   http.get(`${LAKE}/account/workspaces`, () => {
@@ -126,9 +130,15 @@ export const fakeAccountHandlers = [
     if (!isAdmin()) return scimError(403, "PERMISSION_DENIED: account admins only");
     const name = groupById(String(params.id));
     if (!name) return scimError(404, "NOT_FOUND: no such group");
-    const { Operations } = (await request.json()) as ScimPatchOp;
+    const body = (await request.json()) as ScimPatchOp;
+    const refused = checkScimPatch(`Groups/${String(params.id)}`, body, identity.current.accountAdminGroups.includes(name));
+    if (refused) return refused;
+    const admin = accountAdminFrom(body);
+    const others = identity.current.accountAdminGroups.filter((g) => g !== name);
+    if (admin !== undefined) identity.current.accountAdminGroups = admin ? [...others, name] : others;
     let members = db.current.groupMembers[name] ?? [];
-    for (const op of Operations) {
+    for (const op of body.Operations) {
+      if (op.path === "roles") continue;
       const kind = op.op.toLowerCase();
       const single = /^members\[value eq "(.*)"\]$/.exec(op.path ?? "");
       if (kind === "add") members = [...new Set([...members, ...memberValues(op.value)])];

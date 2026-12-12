@@ -1,9 +1,13 @@
-//! OpenFGA checks made by the data plane. Every check carries the calling
-//! workspace as the contextual tuple `user:<p> caller workspace:<ws>`, as the
-//! metastore's do (authz/model.fga). Table SELECT comes from resolvePolicies,
-//! which the metastore answers with the same check.
+//! OpenFGA checks made by the data plane, in the store of the caller's
+//! account (one store per account, ADR-024; its id comes from the signed
+//! data token). Every check carries the calling workspace as the contextual
+//! tuple `user:<p> caller workspace:<ws>`, as the metastore's do
+//! (authz/model.fga). Table SELECT comes from resolvePolicies, which the
+//! metastore answers with the same check. Tokens without account claims
+//! (before the phase-5 metastore) use the bootstrap account's store, found
+//! by its configured name (LAKE_OPENFGA_STORE).
 
-use crate::ports::{Authorizer, AuthzError};
+use crate::ports::{Authorizer, AuthzError, StoreRef};
 use serde_json::{Value, json};
 use tokio::sync::OnceCell;
 use uuid::Uuid;
@@ -11,31 +15,51 @@ use uuid::Uuid;
 pub struct OpenFga {
     http: reqwest::Client,
     base: String,
-    store_name: String,
-    store_id: OnceCell<String>,
+    /// Name of the bootstrap account's store, when configured.
+    bootstrap_name: Option<String>,
+    bootstrap_id: OnceCell<String>,
+}
+
+/// One check: who, what, on which object, from which workspace.
+struct Check<'a> {
+    principal: Uuid,
+    relation: &'a str,
+    object: &'a str,
+    workspace: Uuid,
 }
 
 impl OpenFga {
-    pub fn new(http: reqwest::Client, base: &str, store_name: &str) -> Self {
+    pub fn new(http: reqwest::Client, base: &str, bootstrap_store: Option<&str>) -> Self {
         Self {
             http,
             base: base.trim_end_matches('/').to_string(),
-            store_name: store_name.to_string(),
-            store_id: OnceCell::new(),
+            bootstrap_name: bootstrap_store.map(str::to_string),
+            bootstrap_id: OnceCell::new(),
         }
     }
 
-    /// The oldest store with our name (the metastore creates it).
-    async fn store(&self) -> Result<&str, AuthzError> {
+    /// The store id a check runs in.
+    async fn store_id<'a>(&'a self, store: StoreRef<'a>) -> Result<&'a str, AuthzError> {
+        match store {
+            StoreRef::Id(id) => Ok(id),
+            StoreRef::Bootstrap => self.bootstrap_store().await,
+        }
+    }
+
+    /// The oldest store with the configured name (the metastore creates it).
+    async fn bootstrap_store(&self) -> Result<&str, AuthzError> {
+        let name = self
+            .bootstrap_name
+            .as_deref()
+            .ok_or_else(|| AuthzError("no bootstrap store configured".into()))?;
         let id = self
-            .store_id
+            .bootstrap_id
             .get_or_try_init(|| async {
                 let stores = self
                     .get_json(&format!("{}/stores?page_size=100", self.base))
                     .await?;
-                oldest_store(&stores, &self.store_name).ok_or_else(|| {
-                    AuthzError(format!("no OpenFGA store named {}", self.store_name))
-                })
+                oldest_store(&stores, name)
+                    .ok_or_else(|| AuthzError(format!("no OpenFGA store named {name}")))
             })
             .await?;
         Ok(id)
@@ -51,20 +75,22 @@ impl OpenFga {
         response.json().await.map_err(|e| AuthzError(e.to_string()))
     }
 
-    async fn check(
-        &self,
-        principal: Uuid,
-        relation: &str,
-        object: &str,
-        workspace: Uuid,
-    ) -> Result<bool, AuthzError> {
-        let store = self.store().await?;
+    async fn check(&self, store: &str, check: Check<'_>) -> Result<bool, AuthzError> {
+        let Check {
+            principal,
+            relation,
+            object,
+            workspace,
+        } = check;
         let user = format!("user:{principal}");
         let body = json!({
             "tuple_key": { "user": user, "relation": relation, "object": object },
             "contextual_tuples": { "tuple_keys": [
                 { "user": user, "relation": "caller", "object": format!("workspace:{workspace}") }
             ]},
+            // The gateway never sees the metastore's tuple changes, so it
+            // skips OpenFGA's check cache: a revoke counts on the next query.
+            "consistency": "HIGHER_CONSISTENCY",
         });
         let response = self
             .http
@@ -100,10 +126,38 @@ fn oldest_store(stores: &Value, name: &str) -> Option<String> {
 
 #[async_trait::async_trait]
 impl Authorizer for OpenFga {
-    async fn is_member(&self, principal: Uuid, workspace: Uuid) -> Result<bool, AuthzError> {
+    async fn is_member(
+        &self,
+        store: StoreRef<'_>,
+        principal: Uuid,
+        workspace: Uuid,
+    ) -> Result<bool, AuthzError> {
         let object = format!("workspace:{workspace}");
-        self.check(principal, "can_member", &object, workspace)
-            .await
+        let check = Check {
+            principal,
+            relation: "can_member",
+            object: &object,
+            workspace,
+        };
+        let store = self.store_id(store).await?;
+        self.check(store, check).await
+    }
+
+    async fn holds(
+        &self,
+        store: StoreRef<'_>,
+        (principal, workspace): (Uuid, Uuid),
+        relation: &str,
+        object: &str,
+    ) -> Result<bool, AuthzError> {
+        let check = Check {
+            principal,
+            relation,
+            object,
+            workspace,
+        };
+        let store = self.store_id(store).await?;
+        self.check(store, check).await
     }
 }
 

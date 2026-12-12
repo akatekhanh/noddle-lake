@@ -33,7 +33,7 @@ export function EmptyState({ kind, title, description, action, compact = false }
       role={kind === "error" ? "alert" : undefined}
       className={cn("flex flex-col items-center text-center", compact ? "gap-1.5 px-4 py-6" : "gap-2 px-6 py-12")}
     >
-      <span className="flex size-9 items-center justify-center rounded-full bg-parchment">
+      <span className="flex size-9 items-center justify-center rounded-full bg-subtle">
         <Icon aria-hidden className={cn("size-4", kind === "error" ? "text-destructive" : "text-ink")} />
       </span>
       <p className="text-[13px] font-semibold text-ink">{title ?? fallback}</p>

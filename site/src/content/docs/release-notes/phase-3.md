@@ -54,7 +54,7 @@ See [Run in hybrid mode](/guides/admin/deployment-modes/#run-in-hybrid-mode) and
 
 ## Defaults still in use
 
-- ADR-019 open: in hybrid the governance plane stays in the control plane, holding M1 only.
+- ADR-019 open: in hybrid the metastore and its governance services stay in the control plane, holding M1 only.
 - ADR-016, ADR-017 and ADR-020 as in phase 2.
 
 ## Next steps

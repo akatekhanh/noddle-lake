@@ -26,10 +26,20 @@ The exact lists are in the [reference](/reference/generated/deployment-modes/#me
 	components={['metastore', 'data_plane_agent', 'duckdb_worker', 'query_gateway', 'clickhouse', 'oltp_postgres', 'object_storage']}
 	notes={{
 		saas: 'Everything runs in our account; the boundary promise does not apply.',
-		hybrid: 'Only the governance plane (M1) and control plane run with us. Everything that holds data, results, credentials or M2 runs in your account.',
+		hybrid: 'Only the control plane, metastore included (M1), runs with us. Everything that holds data, results, credentials or M2 runs in your account.',
 		byoc: 'Every plane runs in your account; only the fleet controller stays with us.',
 	}}
 />
+
+## Where the consoles run
+
+The web UI has exactly three zones, one per plane it talks to (`web_app.zones`). Every page or panel belongs to one zone and gets its content only from that zone's plane:
+
+- **Platform control plane zone** - the platform console. Ours in every mode, on a network customers cannot reach. It sees each account as a record - name, status, mode, region, products, workspace count, quotas, health and usage - and never an account's catalogs, data, identities, jobs or audit events. In BYOC it receives only what the deployment pushes: version, health and billing usage.
+- **Control plane zone** - the account and workspace consoles: identities, workspaces, metastores, the catalog (M1), permissions, jobs, compute, audit and settings. Ours in SaaS and hybrid, where the account is chosen at sign-in; the account's dedicated deployment in BYOC. It shows names, grants, job status and health, never table data.
+- **Data plane zone** - panels whose content is data or M2: SQL and warehouse results, table previews, query text and profiles, job output, prompts and completions. The browser fetches them straight from the workspace's data plane (its query gateway) with a data token - ours in SaaS, the customer's in hybrid and BYOC - so they never pass through the control plane.
+
+The full matrix per mode is in [Deployment modes](/guides/admin/deployment-modes/#where-each-console-runs).
 
 ## How it is enforced
 

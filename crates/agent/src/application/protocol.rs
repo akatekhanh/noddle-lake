@@ -44,17 +44,22 @@ pub enum Outbound {
     Claim {
         job_id: String,
     },
+    /// `attempt` is the claim's (ClaimResult.attempt), on every report, so
+    /// the control plane can ignore one of an earlier attempt.
     Progress {
         job_id: String,
+        attempt: u32,
         message: String,
         fraction: f64,
     },
     Complete {
         job_id: String,
+        attempt: u32,
         result_json: String,
     },
     Fail {
         job_id: String,
+        attempt: u32,
         error: String,
         retryable: bool,
     },

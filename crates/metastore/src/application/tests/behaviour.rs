@@ -2,12 +2,12 @@
 
 use chrono::Duration;
 
-use super::super::permissions::{RawChange, SecurableRef};
-use super::super::{AppError, Missing};
 use super::fakes::harness;
 use super::{change, create_table, ext, int, ns, path, seed};
-use crate::domain::{RelationTuple, TupleOp};
-use crate::ports::Consistency;
+use lake_catalog::application::permissions::{RawChange, SecurableRef};
+use lake_kernel::application::{AppError, Missing};
+use lake_kernel::domain::{RelationTuple, TupleOp};
+use lake_kernel::ports::Consistency;
 
 fn table_ref() -> SecurableRef<'static> {
     SecurableRef {
@@ -38,7 +38,11 @@ async fn internal_callers_skip_external_only_checks() {
 async fn denied_check_is_permission_denied_with_the_copy_text() {
     let h = harness();
     seed(&h).await;
-    h.authz.denied.lock().unwrap().push("can_select".into());
+    h.authz
+        .denied
+        .lock()
+        .unwrap()
+        .push("can_read_metadata".into());
     let err = h
         .services
         .catalogs
@@ -48,7 +52,7 @@ async fn denied_check_is_permission_denied_with_the_copy_text() {
     match err {
         AppError::PermissionDenied(m) => assert_eq!(
             m,
-            "PERMISSION_DENIED: you do not have SELECT on this table."
+            "PERMISSION_DENIED: you do not have READ METADATA on this table."
         ),
         other => panic!("{other:?}"),
     }

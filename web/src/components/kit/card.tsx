@@ -16,9 +16,9 @@ type Props = {
 // the main scroll container.
 export function Card({ title, description, actions, footer, flush = false, className, children }: Props) {
   return (
-    <section className={cn("overflow-clip rounded-lg border border-parchment bg-background", className)}>
+    <section className={cn("overflow-clip rounded-lg border border-border bg-surface", className)}>
       {title || actions ? (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-parchment px-4 py-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2.5">
           <div className="min-w-0">
             {title ? <h2 className="text-[13px] font-semibold text-ink">{title}</h2> : null}
             {description ? <p className="text-xs text-muted">{description}</p> : null}
@@ -27,7 +27,7 @@ export function Card({ title, description, actions, footer, flush = false, class
         </div>
       ) : null}
       <div className={flush ? undefined : "p-4"}>{children}</div>
-      {footer ? <div className="border-t border-parchment px-4 py-2">{footer}</div> : null}
+      {footer ? <div className="border-t border-border px-4 py-2">{footer}</div> : null}
     </section>
   );
 }

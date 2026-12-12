@@ -36,6 +36,16 @@ capabilities:
     text: Workspaces with isolation, groups, fine-grained privileges, row filters, column masks, audit log.
   - id: CAP-SEMANTIC
     text: Entities, metrics and relationships over the catalog, used by AI assistance as tools.
+  - id: CAP-COMPUTE
+    text: Compute the customer manages - job compute pools and SQL warehouses with sizes, concurrency, auto-stop and policies, classic in the workspace's data plane or serverless.
+  - id: CAP-WAREHOUSE
+    text: Interactive SQL over lake tables on a SQL warehouse, results straight from the data plane to the browser.
+  - id: CAP-INSIGHT
+    text: Query history and query profiles, compute and agent health, job run insights - in the console and as system tables.
+  - id: CAP-AI
+    text: AI platform - models and serving endpoints governed in the catalog, an AI gateway with per-account provider keys, vector search over lake tables, feature tables, playground and agents.
+  - id: CAP-SYSTEM
+    text: System tables - the platform's own records (audit log, job runs) as read-only lake tables in a system catalog, read with ordinary grants and any engine.
 
 offerings:
   # Deployment modes as promises to the customer (ADR-002). Where each
@@ -53,6 +63,13 @@ offerings:
     may_leave: [health, billing_usage]
 
 actors:
+  - role: platform_admin
+    who: >-
+      One of our staff running the SaaS platform. Manages tenants (accounts)
+      from the platform console - creates, suspends and reactivates them and
+      sees their health and usage. Holds no relation inside any account: no
+      access to its catalogs, data, identities, jobs or audit log.
+    can: [create_account, suspend_account, reactivate_account, read_account_usage]
   - role: account_admin
     who: Manages the account, metastores, workspaces and account-level groups.
     can: [create_metastore, create_workspace, bind_workspace, manage_groups]
@@ -82,6 +99,7 @@ identity:
   rules:
     - A token identifies the principal only; group membership is read from the directory at check time, never from token claims.
     - A call is external when it comes from an engine the platform does not run (a user's own DuckDB, Spark or PyIceberg with a platform token); platform job workers acting for a principal are internal.
+    - The principal name `system` is reserved for the platform's own internal jobs (system_catalog); no token identifies a person or service principal by that name.
   dev_fallback: none
 
 securables:
@@ -108,6 +126,11 @@ securables:
     parent: metastore
   - type: connection
     parent: metastore
+  - type: service_credential
+    parent: metastore
+  - type: materialized_view
+    parent: schema
+    status: planned
 
 privileges:
   # Matrix as data. applies_to = securable types it may be granted on.
@@ -189,16 +212,42 @@ privileges:
     applies_to: [catalog, external_location]
     note: See metadata without USE CATALOG or USE SCHEMA; no data access.
   - name: MANAGE
-    applies_to: [catalog, schema, table, view, volume, function, registered_model, storage_credential, external_location, connection]
+    applies_to: [catalog, schema, table, view, volume, function, registered_model, storage_credential, external_location, connection, service_credential, materialized_view]
     note: Grant, transfer ownership, drop. No data access. Inherits to children.
   - name: ALL PRIVILEGES
-    applies_to: [catalog, schema, table, view, volume, function, registered_model, storage_credential, external_location, connection]
+    applies_to: [catalog, schema, table, view, volume, function, registered_model, storage_credential, external_location, connection, service_credential, materialized_view]
     note: One grant, expanded at check time to every privilege that applies, including ones added later.
-    excludes: [MANAGE, EXTERNAL USE SCHEMA, EXTERNAL USE LOCATION]
+    excludes: [MANAGE, READ METADATA, EXTERNAL USE SCHEMA, EXTERNAL USE LOCATION]
     note_browse: >-
       Includes BROWSE. Databricks lists BROWSE under ALL PRIVILEGES on
       external locations and says ALL PRIVILEGES on a catalog implies every
       catalog-level privilege; BROWSE is not among the stated exclusions.
+
+  # Phase 9 (status planned until implemented): the rest of the Unity
+  # Catalog privilege model (architecture.yaml rollout.phase_9).
+  - name: READ METADATA
+    applies_to: [metastore, catalog, schema, table, view, materialized_view, volume, function, registered_model, storage_credential, service_credential, external_location, connection]
+    note: Child of MANAGE; read an object's metadata without data. Granted on the metastore it reaches every object without USE CATALOG / USE SCHEMA - the one metastore grant that inherits.
+  - name: APPLY TAG
+    applies_to: [catalog, schema, table, view, materialized_view, volume, registered_model]
+    requires: [USE CATALOG, USE SCHEMA]
+  - name: CREATE MATERIALIZED VIEW
+    applies_to: [catalog, schema]
+    requires: [USE CATALOG, USE SCHEMA]
+  - name: REFRESH
+    applies_to: [catalog, schema, materialized_view]
+    requires: [USE CATALOG, USE SCHEMA]
+  - name: CREATE MODEL VERSION
+    applies_to: [registered_model]
+    requires: [USE CATALOG, USE SCHEMA]
+  - name: CREATE SERVICE CREDENTIAL
+    applies_to: [metastore]
+  - name: ACCESS
+    applies_to: [service_credential]
+  - name: CREATE EXTERNAL VOLUME
+    applies_to: [external_location]
+  - name: CREATE MANAGED STORAGE
+    applies_to: [external_location]
 
 ownership_rules:
   - Every securable has exactly one owner, a user, service principal or group.
@@ -222,8 +271,48 @@ workspace_objects:
       - CAN_USE sees the instance, its synced tables and change feeds; CAN_MANAGE creates, refreshes and drops them.
       - Postgres connection secrets never leave the data plane (P-BOUNDARY-01).
 
+  - type: workflow
+    levels: [CAN_VIEW, CAN_MANAGE_RUN, CAN_MANAGE, IS_OWNER]
+    notes:
+      - Any workspace member may create a workflow and becomes its IS_OWNER and default run-as.
+      - CAN_MANAGE_RUN triggers, cancels and repairs runs; CAN_MANAGE edits tasks and schedule; only IS_OWNER changes the run-as principal.
+      - Every task run is a job (state_machine) that inherits the workflow's ACL.
+  - type: compute
+    levels: [CAN_USE, CAN_MONITOR, CAN_MANAGE, IS_OWNER]
+    notes:
+      - CAN_USE runs jobs or queries on it; CAN_MONITOR sees its health and query history; CAN_MANAGE resizes, starts and stops it.
+      - Creating compute needs WORKSPACE_ADMIN or the workspace setting that lets members create it, within the account's compute policies and enabled engines.
+      - The creator becomes IS_OWNER; an attached compute's principal can be granted catalog privileges like any service principal, by whoever may grant them.
+
+  - type: compute_policy
+    levels: [CAN_USE]
+    notes:
+      - Only workspace admins create and edit compute policies; CAN_USE lets a principal create compute under the policy.
+  - type: secret_scope
+    levels: [READ, WRITE, MANAGE]
+    notes:
+      - READ reads secrets and lists keys; WRITE puts and deletes secrets; MANAGE also changes the scope's ACL. Scope-wide, never per secret.
+      - Secret values live in the workspace's data plane and are read only by jobs and computes there; the control plane keeps names and ACLs.
+  - type: tokens
+    levels: [CAN_USE, CAN_MANAGE]
+    notes:
+      - One object per workspace. CAN_USE creates and uses personal access tokens; CAN_MANAGE (workspace admins only) lists and revokes anyone's.
+  - type: serving_endpoint
+    levels: [CAN_VIEW, CAN_QUERY, CAN_MANAGE]
+    notes:
+      - Phase 10. CAN_QUERY calls the endpoint; the served model's EXECUTE is checked as the endpoint's creator, not the caller.
+  - type: vector_search_endpoint
+    levels: [CAN_USE, CAN_MANAGE]
+    notes:
+      - Phase 10. CAN_USE creates indexes on it (needs SELECT on the source table); an index on a table with a row filter or column mask is refused.
+
 admin_scopes:
   # Roles that are not grants on a securable. Same ladder rule as workspace_objects.
+  # `status: planned` = its phase has not shipped; the Rust guards skip it.
+  - type: platform
+    levels: [PLATFORM_ADMIN]
+    notes:
+      - Platform console only (tenancy); confers nothing inside any account.
   - type: account
     levels: [ACCOUNT_ADMIN]
     notes:
@@ -233,6 +322,161 @@ admin_scopes:
     notes:
       - A principal acts only in workspaces it is a MEMBER of; the calling workspace travels in the token.
       - WORKSPACE_ADMIN manages members and every job in the workspace; no data access.
+
+  - type: group
+    levels: [GROUP_ASSUMER, GROUP_MANAGER]
+    notes:
+      - Roles on an account group (identity_objects.roles) - not a ladder; GROUP_MANAGER does not imply GROUP_ASSUMER.
+  - type: service_principal
+    levels: [SERVICE_PRINCIPAL_USER, SERVICE_PRINCIPAL_MANAGER]
+    notes:
+      - Roles on a service principal (identity_objects.roles) - not a ladder; SERVICE_PRINCIPAL_MANAGER does not imply SERVICE_PRINCIPAL_USER.
+
+tenancy:
+  # SaaS tenancy, following the Databricks account model (ADR-024). A tenant
+  # is one customer account; the customer runs it, we run the platform.
+  hierarchy: [platform, account, workspace]
+  account_holds: [metastore (one per region), workspaces, users, service principals, groups, data planes, audit log, usage]
+  account_statuses: [active, suspended]
+  modes:
+    # One account model in every offering; the mode decides only where the
+    # account's planes run (offerings, architecture.yaml components.placement).
+    saas: The account lives in the shared control plane, and its workspaces run on our data planes, isolated per account (storage root and STS role, serving users, OLTP databases).
+    hybrid: The account lives in the shared control plane; each of its workspaces runs on a data plane the account registered in its own cloud account, and our data planes run nothing of it.
+    byoc: The account gets a dedicated deployment of the control and data planes in its own cloud account, operated by us; the platform keeps only the account record, release channel, health and billing usage (offerings.byoc.may_leave).
+  quotas:
+    # Set by a platform admin per account at creation, changeable later.
+    - name: max_workspaces
+      text: Most workspaces the account may have at once.
+      default: 10
+    - name: workspace_creations_per_day
+      text: Most workspaces the account may create in any rolling 24 hours, deleted ones included.
+      default: 5
+    - name: max_running_workers
+      text: Most workers of the account's running managed computes at once (sum of max_workers), each workspace's default compute excluded; starting or resizing past it is RESOURCE_EXHAUSTED.
+      default: 64
+  rules:
+    - A tenant is exactly one account. Everything a customer owns belongs to one account, and no request, list, job or token ever spans two accounts.
+    - An account has one metastore per region (one region until multi-region lands) and any number of workspaces, each attached to that metastore.
+    - Users, service principals and groups are account-level; a workspace sees only the principals assigned to it. The same person in two accounts is two principals with separate grants.
+    - A platform admin creates an account with its name, region, deployment mode and first account admin; provisioning creates the metastore, the default workspace, the system catalog and that admin's relation. From then on the account's own admins manage workspaces and identities.
+    - Platform admins see accounts as records - name, status, mode, region, workspace count, health, usage - and never an account's catalogs, data, identities, jobs or audit events. Support access to an account is granted by its account admin, time-bound and audited in that account (later phase).
+    - A suspended account refuses every call of its principals with PERMISSION_DENIED and its jobs are no longer offered to agents; nothing is deleted. Reactivating restores it as it was.
+    - Account names are unique on the platform and never reused.
+    - Account admins manage identities, workspaces and data planes the same way in every mode; the platform console sets an account's mode at creation.
+    - The platform is the source of truth for an account's record, mode and quotas. A byoc deployment pulls them (it accepts no inbound call from the platform) and enforces them itself; nothing else of the account flows back but health and usage.
+    - A hybrid account registers its data planes in the account console; a workspace is assigned to one of them when it is created, and its jobs, marts and databases run only there.
+    - createWorkspace past either quota of the account is refused with RESOURCE_EXHAUSTED and creates nothing; the account console shows usage against each quota, and only a platform admin changes a quota.
+  data_planes:
+    # Where an account's workspaces run (R-11). Registered agents only.
+    kinds:
+      managed: Ours, shared by saas accounts; registered by the platform, isolated per account in its stores.
+      customer: In the customer's cloud account (hybrid), registered by an account admin; serves only that account.
+    rules:
+      - Every workspace is assigned to exactly one data plane at creation - the managed one in saas, the deployment's own in byoc, one of the account's customer data planes in hybrid - and keeps it. A hybrid account's default workspace is created unassigned and takes the account's first registered data plane; until then its jobs stay pending.
+      - An agent belongs to one data plane, identified by its certificate; an agent that is not registered, is revoked, or repeats a registered agent's identity on a second stream is refused.
+      - A job is offered to, claimed by and relayed through only agents of its workspace's data plane; no agent ever receives another data plane's jobs, tokens or metadata writes.
+      - Revoking an agent closes its stream at once and refuses it on its next connect or heartbeat; its running jobs return to pending after their lease.
+
+products:
+  # What an account bought (tenancy). One catalog, one identity directory,
+  # one compute and one audit log are shared by every product; a product adds
+  # areas and operations on top, never a second copy of them.
+  - id: lakehouse
+    text: Lakehouse platform - catalog, compute, workflows and jobs, SQL warehouses and serving, OLTP, query insights, system tables.
+    capabilities: [CAP-INGEST, CAP-TRANSFORM, CAP-QUALITY, CAP-CATALOG, CAP-LINEAGE, CAP-SCHEDULE, CAP-SERVE, CAP-OLTP, CAP-COMPUTE, CAP-WAREHOUSE, CAP-INSIGHT]
+  - id: ai
+    text: AI platform - registered models and versions, model serving endpoints, an AI gateway to model providers, vector search, feature tables, a playground, the semantic layer and the SQL assistant.
+    capabilities: [CAP-SEMANTIC, CAP-AI]
+product_rules:
+  - A platform admin enables products per account (at least one; createAccount defaults to both); an account admin can narrow them per workspace. The bootstrap account (dev, single-account deployments) has both.
+  - Shared by every product - catalog and governance (CAP-GOVERN, CAP-SYSTEM), identities, compute, audit, workspaces.
+  - An operation that belongs to a product not enabled for the calling workspace is PERMISSION_DENIED whatever the caller's grants, and its objects are not listed.
+  - The workspace console shows a product switcher when more than one product is enabled; navigation, the home page and create actions follow the selected product, remembered per user and workspace. The catalog explorer is in every product.
+
+identity_objects:
+  # Phase 9 - the account's identities and the roles on them (the Databricks
+  # model: users, service principals, account groups; rule-set roles).
+  kinds:
+    user: A person, identified by user_name (an email); provisioned by SCIM or created by an account admin.
+    service_principal: A non-human identity for jobs, apps and automation, identified by application_id (uuid); authenticates with OAuth client credentials (client secrets) only.
+    group: An account group; nests users, service principals and groups. Workspace-local groups do not exist.
+  system_groups:
+    - { name: account users, holds: "every user and service principal of the account; cannot be edited or nested" }
+    - { name: admins, scope: workspace, holds: "the workspace's WORKSPACE_ADMINs; every entitlement, locked" }
+  roles:
+    # Roles on an identity, kept in that identity's rule set. Not a ladder:
+    # a manager does not get the user / assumer role implicitly.
+    group:
+      - { role: GROUP_MANAGER, allows: "change membership, delete the group, grant GROUP_MANAGER and GROUP_ASSUMER on it" }
+      - { role: GROUP_ASSUMER, allows: "set a job's or workflow's run-as to the group (members hold it implicitly)" }
+    service_principal:
+      - { role: SERVICE_PRINCIPAL_MANAGER, allows: "manage the roles on the service principal and its client secrets" }
+      - { role: SERVICE_PRINCIPAL_USER, allows: "set a job's, workflow's or app's run-as to the service principal" }
+  rules:
+    - Account admins hold GROUP_MANAGER on every group and SERVICE_PRINCIPAL_MANAGER on every service principal; the creator of a group or service principal holds its manager role.
+    - Setting run-as to a service principal needs SERVICE_PRINCIPAL_USER on it; to a group, membership or GROUP_ASSUMER; to another user, WORKSPACE_ADMIN.
+    - A service principal's client secret is shown once at creation, stored hashed, expires (default 730 days), and is revoked by deleting it.
+    - Deactivating a user or service principal (active false) refuses its tokens at once; its grants and ownerships stay until reassigned.
+
+entitlements:
+  # Phase 9 - what a principal may do in a workspace beyond membership. Set
+  # per workspace assignment, inherited through groups.
+  list:
+    - { name: WORKSPACE_ACCESS, allows: "Data engineering objects - jobs, workflows, notebooks-to-come, computes, OLTP" }
+    - { name: SQL_ACCESS, allows: "The SQL editor, warehouses, query history and (later) dashboards and alerts" }
+    - { name: CONSUMER_ACCESS, allows: "Read-only consumption - shared dashboards, apps and AI playground answers; no authoring" }
+    - { name: ALLOW_COMPUTE_CREATE, allows: Create computes within the account's compute policies }
+  rules:
+    - A principal needs at least one of WORKSPACE_ACCESS, SQL_ACCESS or CONSUMER_ACCESS to use a workspace; otherwise every call there is PERMISSION_DENIED.
+    - A new workspace assignment gets WORKSPACE_ACCESS and SQL_ACCESS unless the request names entitlements; WORKSPACE_ADMINs hold every entitlement.
+    - Entitlements gate the workspace console areas and their operations; data access is still checked by grants.
+    - CONSUMER_ACCESS alone may list and query serving endpoints and vector indexes it has CAN_QUERY or CAN_USE on (the AI playground); creating or changing any AI object needs WORKSPACE_ACCESS.
+
+permissions_api:
+  # Phase 9 - one ACL API for every workspace object (workspace_objects), like
+  # /api/2.0/permissions/{request_object_type}/{id}.
+  rules:
+    - GET returns direct and inherited entries (inherited_from names the source - workspace admins, a parent object).
+    - PUT replaces every direct entry; PATCH only adds; the owner (IS_OWNER) is changed only by transferring ownership.
+    - GET .../permission-levels lists the levels of that object type with a description each.
+    - Workspace admins hold CAN_MANAGE on every workspace object through inheritance; it cannot be removed.
+    - The workspace's tokens object has object_id = the workspace id; inherited_from names the source as `<object_type>/<id>` or `workspace-admins`.
+
+ai:
+  # Phase 10 - the AI platform product (products.ai, CAP-AI, ADR-026). Every
+  # object here sits on the shared catalog, compute and audit.
+  serving_endpoints:
+    served_entities:
+      model_version: A version (or alias) of a catalog registered model, run on a serving compute in the workspace's data plane.
+      external_model: A model behind an OPENAI_COMPATIBLE catalog connection (bring your own key); the gateway calls the provider from the data plane.
+    rules:
+      - Creating or updating an endpoint needs EXECUTE on each served registered model (checked as the creator, recorded and immutable) and USE CONNECTION on each connection; callers need only CAN_QUERY on the endpoint.
+      - Traffic is split across served entities by percentage (sum 100); scale-to-zero after idle like compute auto-stop.
+      - An endpoint runs in the workspace's data plane; prompts, completions and embeddings are M2 and never reach the control plane in hybrid and byoc.
+  ai_gateway:
+    rules:
+      - One OpenAI-compatible gateway per data plane (ADR-026); every serving endpoint and playground call goes through it with a data token.
+      - Rate limits per endpoint and per principal (requests or tokens per minute); past a limit RESOURCE_EXHAUSTED.
+      - Usage (principal, endpoint, input and output tokens, latency, status) is M1 and reported to the control plane; payloads, when payload logging is on, go only to system.ai.gateway_requests in the workspace's own lake.
+      - Guardrails per endpoint - blocked keyword lists and PII masking on input and output - applied by the gateway; a blocked request is PERMISSION_DENIED with the guardrail's name.
+      - Provider keys live only in catalog connections' secret options, stored encrypted in the data plane by putConnectionSecrets (the browser calls the data plane directly); no key is ever returned, logged or sent to the control plane.
+  vector_search:
+    rules:
+      - A vector search endpoint hosts indexes; an index is a catalog object in a schema (CREATE TABLE on the schema, SELECT on the source) built from a source table with a primary key and a text or embedding column.
+      - Delta-sync indexes follow the source table's snapshots (triggered or continuous); embeddings come from a serving endpoint the creator can query.
+      - Querying an index needs SELECT on the index; results carry only the columns requested.
+      - An index on a table with a row filter or column mask is refused (INVALID_PARAMETER_VALUE).
+  feature_tables:
+    rules:
+      - A feature table is a catalog table with a primary key (and optionally a timestamp key); it is governed and audited like any table.
+      - Point-in-time lookups for training sets read through the catalog as the caller.
+  playground:
+    rules:
+      - The playground calls serving endpoints through the gateway as the signed-in user; conversations are kept only in the browser.
+  object_ids:
+    - In the permissions API, serving_endpoint and vector_search_endpoint objects are addressed by id (uuid), not name.
+    - A feature table is changed or dropped with the catalog table operations; there is no separate feature-table update or delete.
 
 workspace_binding:
   isolation_modes: [open, isolated]
@@ -260,6 +504,129 @@ policies:
     - Storage credentials for a table with a policy go to an internal job only when every policy on the table is inert for its run-as principal; external engines never get them.
     - A mart of a table with a policy is readable only through the query gateway's rewrite; a synced table of it is refused.
 
+workflows:
+  # Lakeflow-Jobs-style orchestration (CAP-SCHEDULE, CAP-TRANSFORM). A
+  # workflow is a definition; each run of it is a workflow run whose tasks
+  # run as jobs (state_machine) on compute.
+  task_kinds: [sql, mart_refresh, synced_table_refresh, change_feed_refresh, run_workflow]
+  run_states: [queued, running, succeeded, failed, cancelled, skipped]
+  triggers: [manual, cron, table_update]
+  rules:
+    - A workflow is a DAG of tasks with depends_on; a task starts only when every task it depends on succeeded, unless its run_if says otherwise (all_done, at_least_one_failed).
+    - Every task runs as the workflow's run-as principal, so table access is checked as that principal; changing run-as needs IS_OWNER and CAN_USE on any compute the tasks name.
+    - A cron trigger has a timezone and can be paused; a schedule missed while the scheduler was down or the workflow paused runs once on resume, never once per missed slot.
+    - A table_update trigger starts a run after a new snapshot of any watched table commits, at most once per min_interval.
+    - max_concurrent_runs (default 1) bounds runs of one workflow; a trigger past it is skipped and recorded as a skipped run.
+    - Each task has max_retries, a retry delay and a timeout; a timed-out task is failed and its running job cancelled.
+    - Repairing a run re-runs its failed and cancelled tasks and everything downstream of them, with the same parameters, as a new attempt of the same run.
+    - Parameters are typed key-values with defaults, substituted into task SQL as bound literals, never by string concatenation.
+
+compute:
+  # Compute the customer manages (CAP-COMPUTE). Engines plug into the catalog
+  # (ADR-027): DuckDB is native and single-node (ADR-006); Spark and Trino are
+  # add-on engines a platform admin enables per account. "size" scales one
+  # worker, "max_workers" scales out jobs.
+  engines:
+    duckdb:
+      tier: native
+      included: Every account, every mode; the only engine serverless runs (ADR-025).
+      kinds: [job_pool, sql_warehouse]
+      runs: managed
+      enforces_policies: true
+    spark:
+      tier: add_on
+      included: Only when a platform admin enables the add-on for the account.
+      kinds: [job_pool]
+      runs: [managed, attached]
+      enforces_policies: false
+    trino:
+      tier: add_on
+      included: Only when a platform admin enables the add-on for the account.
+      kinds: [sql_warehouse]
+      runs: [managed, attached]
+      enforces_policies: false
+  engine_formats:
+    # ADR-030. What each engine may do with each table format, enforced by the
+    # catalog where it vends credentials and accepts table changes (the engine
+    # comes from the compute principal). none = refused with FAILED_PRECONDITION
+    # naming engine and format. Managed tables are always iceberg; delta and
+    # hudi are EXTERNAL with one writer engine (table property) until delta
+    # catalog-managed commits are served (phase 2).
+    duckdb: { iceberg: read_write, delta: read, hudi: none }
+    spark: { iceberg: read_write, delta: read_write_as_writer, hudi: read_write_as_writer }
+    trino: { iceberg: read_write, delta: none, hudi: none }
+    clickhouse: { iceberg: read, delta: read, hudi: read_copy_on_write }
+  run_modes:
+    managed: We run the engine in the workspace's data plane (ours in saas, the customer's in hybrid and byoc), started and stopped like any compute; Spark and Trino runtimes follow ADR-028.
+    attached: The tenant runs the engine on its own infrastructure and plugs it into the catalog; we never dial it, it calls our UC and Iceberg REST endpoints with the compute's service credential.
+  kinds:
+    job_pool: Runs workflow tasks and submitted jobs; workers are started per job.
+    sql_warehouse: Serves interactive SQL (CAP-WAREHOUSE); keeps workers warm while running.
+  sizes:
+    # One worker's limits per size; a worker is one single-node DuckDB process.
+    - { name: 2X-Small, threads: 2, memory_gb: 4 }
+    - { name: X-Small, threads: 4, memory_gb: 8 }
+    - { name: Small, threads: 8, memory_gb: 16 }
+    - { name: Medium, threads: 16, memory_gb: 32 }
+    - { name: Large, threads: 32, memory_gb: 64 }
+  states: [stopped, starting, running, stopping, error]
+  placements:
+    classic: In the workspace's data plane - ours in saas, the customer's in hybrid and byoc.
+    serverless: >-
+      A pool the platform runs and scales. saas - our serverless data plane,
+      isolated per account and per job; byoc - an autoscaled pool inside the
+      deployment's own data plane; hybrid - not offered, because the data
+      would leave the customer's account (offerings.hybrid).
+  rules:
+    - Every job and query runs on exactly one compute; a workspace has a default compute, serverless where offered, else a classic job_pool.
+    - A compute is started on the first job or query and stopped after auto_stop_minutes idle (0 = never); a job waiting for a starting compute stays pending.
+    - At most max_workers jobs of one compute run at once; more wait in pending in submit order.
+    - Account admins set compute policies - allowed sizes, max_workers, whether serverless is allowed, whether members may create compute - and the account's quotas cap total concurrent workers; creating or resizing past a policy is INVALID_PARAMETER_VALUE, past a quota RESOURCE_EXHAUSTED.
+    - Serverless workers run one job each, in their own sandbox (ADR-020), never sharing a process, disk or credential with another account's job.
+    - Every compute names exactly one engine, fixed at creation, and a kind that engine supports (engines.<engine>.kinds); anything else is INVALID_PARAMETER_VALUE.
+    - DuckDB is always enabled. Spark and Trino are add-ons a platform admin enables per account (tenancy); creating or starting a compute of an engine the account has not enabled is PERMISSION_DENIED.
+    - Every engine reaches tables only through the catalog - UC REST and Iceberg REST with short-lived, prefix-scoped vended credentials - as the job's run-as principal or the querying user; no engine ever holds a long-lived storage key.
+    - An engine that does not enforce row filters and column masks (enforces_policies false) reads a policy-protected table only through its mart, as external engines do (policies); the catalog refuses it the base table.
+    - An attached compute is the tenant's own cluster registered in the workspace; it gets a compute principal (a service principal owned by the compute) whose grants decide its access, plus connection settings for its engine; the control plane never connects to it.
+    - Disabling an add-on stops the account's computes of that engine and refuses new ones; tables, grants and the computes' records stay.
+    - Usage is metered per engine in compute-hours for billing; an add-on engine's hours are billed separately from DuckDB's.
+
+streaming:
+  # ADR-031. Ingest from Kafka-protocol brokers; Redpanda is first-class.
+  # The internal job queue is not a broker (ADR-015).
+  brokers: [redpanda, kafka]
+  connection:
+    type: KAFKA
+    options: [bootstrap_servers, security_protocol, sasl_mechanism, flavor, schema_registry_url]
+    security_protocols: [PLAINTEXT, SASL_PLAINTEXT, SSL, SASL_SSL]
+    sasl_mechanisms: [PLAIN, SCRAM-SHA-256, SCRAM-SHA-512]
+    secret_options: [sasl_password]
+  bronze_columns: [_topic, _partition, _offset, _timestamp, _key, value]
+  formats: [raw, json]
+  rules:
+    - A stream_ingest job reads its topics through a KAFKA connection and appends to one bronze table; submitting it needs USE CONNECTION on the connection, and the write is checked as the run-as principal (MODIFY on the table, or CREATE TABLE and USE SCHEMA when the job creates it).
+    - Each run reads every partition from the offset after the last one already in the table (or starting_offsets on an empty table) up to the high watermark seen at start, and commits rows and offsets in one table commit; a retried or repeated run never duplicates or skips a record.
+    - The agent dials the broker from the data plane; the control plane never connects to a broker, and the SASL password stays in the data plane (putConnectionSecrets, P-BOUNDARY-01).
+    - json keeps the message value as text; decoding into columns is a later transform (medallion). raw keeps key and value as bytes.
+    - Planned - Redpanda Iceberg Topics register their tables through the Iceberg REST catalog as a service principal with CREATE TABLE on one schema.
+
+warehouse_queries:
+  # Interactive SQL on a SQL warehouse (CAP-WAREHOUSE).
+  rules:
+    - A query runs in the workspace's data plane on a warehouse the caller has CAN_USE on, as the caller; the browser calls the data plane directly and results never pass through the control plane (data_paths.dashboard_query).
+    - Tables are read through the catalog with the caller's grants; a table with a row filter or column mask that is not inert for the caller is read only through its mart (policies), never by the warehouse.
+    - Read-only by default; statements that write need MODIFY and run as a job instead.
+
+insights:
+  # Query insights and compute health (CAP-INSIGHT). Query text, plans and
+  # profiles are M2: they stay in the data plane in hybrid and byoc.
+  query_history: One record per query and per job statement - who, compute, statement kind, tables read, start, duration, rows, bytes, status, error class; query text and the profile only in the data plane's copy.
+  compute_health: Per compute and per agent - state timeline, running and queued jobs, worker CPU, memory and spill, failures and restarts, last heartbeat.
+  rules:
+    - Query history is written by the data plane into system.query.history in the customer's own lake; the control plane keeps only the M1 part (who, when, duration, status, tables) for the console.
+    - A query's text and profile are shown to its author and to CAN_MONITOR holders of the compute, fetched by the browser from the data plane, never through the control plane.
+    - Compute health is M1 (offerings.hybrid.may_leave health) and is reported over the agent stream; system.compute.timeline holds its history.
+
 oltp:
   # Operational Postgres kept in sync with the lake in both directions
   # (CAP-OLTP, architecture.yaml ADR-014).
@@ -272,6 +639,58 @@ oltp:
     - A change feed applies each committed source transaction to the lake table exactly once in effect; a replay after a crash leaves the same table.
     - A new change feed first copies the source's existing rows as of the slot's consistent point, then applies changes after it, so the lake table neither misses nor doubles a row.
     - Deleting a synced table drops its Postgres table; deleting a change feed drops its replication slot and publication.
+
+audit:
+  # The audit log (CAP-GOVERN). One event per API call; the API surface marks
+  # which operations also record their request body (openapi.yaml
+  # x-audit-request-body). Read live through listAuditEvents, and as the
+  # system table access.audit (system_catalog).
+  records:
+    who: [principal, internal or external caller, job the caller acts for]
+    where: [account, calling workspace, source address, user agent]
+    what: [service (the operation's API tag), action (operationId), method, path, request parameters of marked operations]
+    outcome: [status code, error code]
+  never_records: [table data, query text, job SQL, tokens, storage credentials, Postgres secrets]
+  rules:
+    - Every API call produces exactly one audit event, whether it is allowed, denied, fails authentication or fails validation.
+    - Audit events are append-only. No API operation, principal or role of the request path can change or delete one; only retention removes an event, and only after it has reached the system table.
+    - An ACCOUNT_ADMIN reads every event of the account; a WORKSPACE_ADMIN reads the events whose calling workspace is its workspace.
+    - The request parameters of a marked operation are its JSON body as sent, cut off past 16 KiB; nothing from an unmarked operation's body is kept.
+  retention_days_default: 90
+
+system_catalog:
+  # Databricks-style system tables (CAP-SYSTEM): one read-only catalog per
+  # metastore whose tables are ordinary Iceberg tables in the lake, written
+  # only by the platform's own export jobs (job kind system_export).
+  catalog: system
+  owner: system
+  tables:
+    - name: access.audit
+      key: [event_id]
+      source: audit events (audit), except those of the principal system - the export jobs' own catalog calls stay in the live log only, so an export never queues the next one
+      columns: [event_id, event_time, account_id, workspace_id, principal, internal, job_id, source_address, user_agent, service, action, method, path, status_code, error_code, request_params]
+    - name: lakeflow.job_runs
+      key: [job_id]
+      source: jobs (state_machine), one row per job holding its latest state; system_export jobs are left out
+      columns: [job_id, account_id, workspace_id, kind, status, owner, run_as, attempt, max_attempts, error, created_at, finished_at, updated_at, workflow_id, workflow_run_id]
+    - name: query.history
+      key: [statement_id]
+      source: "Warehouse statements (insights.query_history), written by the data plane into the workspace's own lake with the statement text; M2 - never through the control plane, which keeps only the M1 part for listQueryHistory"
+      columns: [statement_id, event_time, account_id, workspace_id, compute_id, principal, statement_kind, statement_text, tables_read, start_time, duration_ms, rows, bytes, status, error_class]
+    - name: ai.gateway_requests
+      key: [request_id]
+      source: "AI gateway payload logs (ai.ai_gateway), only for endpoints with payload_logging on; M2 - written by the data plane into the workspace's own lake, never through the control plane, so unlike the other tables it is not a system_export of control-plane records"
+      columns: [request_id, event_time, account_id, workspace_id, endpoint, served_entity, principal, status_code, input_tokens, output_tokens, latency_ms, request, response]
+  grantable: [BROWSE, USE CATALOG, USE SCHEMA, SELECT, EXTERNAL USE SCHEMA]
+  rules:
+    - Every metastore has exactly one system catalog, named system, owned by the reserved principal system and open to every workspace; the catalog name system is reserved.
+    - Only the platform's export jobs, running as system, create, write or drop anything in the system catalog. Every other caller - account admins, metastore admins and owners of nothing included - is refused with PERMISSION_DENIED.
+    - Only the privileges in grantable may be granted on the system catalog or anything in it; its ownership cannot be transferred and it takes no row filter or column mask.
+    - Because its owner is the reserved principal, a metastore admin grants EXTERNAL USE SCHEMA on the system catalog in place of the catalog owner (privileges granted_by), so external engines can read system tables too.
+    - A metastore admin holds MANAGE on system tables like on any table, so it can serve one as a mart; a mart copies, it never writes the system catalog.
+    - Nobody can read a system table by default; a metastore admin grants SELECT (with USE CATALOG and USE SCHEMA) like on any other table, and the grant is itself audited.
+    - The export is incremental and idempotent - each run merges a batch of rows on the table's key - so a retried or replayed run leaves the same table.
+    - A row reaches its system table within two export intervals of being recorded, while a data-plane agent is connected.
 
 state_machine:
   # Lifecycle of a job: any long-running work (ingest, transform, quality
@@ -357,10 +776,22 @@ errors:
     when: A privilege is granted on a securable type it does not apply to.
     message: "INVALID_PARAMETER_VALUE"
     fe_behaviour: inline
+  - http: 400
+    when: The object is in a state the operation does not allow - a compute still used by a workflow, a capability not available yet (ADR-028).
+    message: "FAILED_PRECONDITION"
+    fe_behaviour: inline
   - http: 401
     when: The request has no valid platform token.
     message: "UNAUTHENTICATED"
     fe_behaviour: redirect_to_login
+  - http: 429
+    when: The call would exceed a quota or rate limit of the account (tenancy.quotas).
+    message: "RESOURCE_EXHAUSTED"
+    fe_behaviour: inline
+  - http: 503
+    when: A dependency did not answer in time or is unreachable - the authorization store, a data-plane gateway, an external model provider. Reads are safe to retry with backoff; a write may already have been applied (its authorization tuples are applied after commit), so re-read before retrying - ALREADY_EXISTS on a retry means it was. Details go to the log, never to the caller.
+    message: "TEMPORARILY_UNAVAILABLE"
+    fe_behaviour: toast
   - http: 500
     when: An unexpected server error; details go to the log, never to the caller.
     message: "INTERNAL_ERROR"
@@ -371,6 +802,8 @@ copy:
   privileges_updated: "Privileges updated."
   job_queued: "Job queued."
   permission_denied_hybrid_external: "PERMISSION_DENIED: in hybrid deployments storage credentials are minted only inside the customer's data plane; external engines get none."
+  system_catalog_read_only: "PERMISSION_DENIED: the system catalog is read-only."
+  temporarily_unavailable: "TEMPORARILY_UNAVAILABLE: a service this request needs did not answer in time; retry shortly."
 
 acceptance_criteria:
   # status: planned until the code exists; the guard then requires a covers() marker.
@@ -389,7 +822,6 @@ acceptance_criteria:
   - id: AC-PERM-05
     text: BROWSE on a catalog lists its tables' metadata but denies reading their data.
     ref: privileges
-    status: planned
   - id: AC-PERM-06
     text: An isolated catalog denies a principal with explicit grants when the call comes from an unbound workspace; a read_only binding denies writes.
     ref: workspace_binding
@@ -462,6 +894,123 @@ acceptance_criteria:
   - id: AC-HYB-01
     text: In hybrid, the control plane holds no storage credential and no key that can mint one; every storage credential is minted in the data plane from a grant the control plane signed.
     ref: offerings
+
+  - id: AC-WF-01
+    text: A workflow's tasks start in dependency order, a task whose dependency failed does not start, and repairing the run re-runs exactly the failed tasks and their downstream tasks.
+    ref: workflows
+  - id: AC-WF-02
+    text: A cron workflow runs at each scheduled time in its timezone; after the scheduler is down across three slots it runs once, and a paused workflow runs none.
+    ref: workflows
+  - id: AC-WF-03
+    text: Every task of a workflow runs as its run-as principal; a member with CAN_MANAGE_RUN can trigger and cancel but not change run-as, tasks or schedule.
+    ref: workflows
+  - id: AC-COMP-01
+    text: A job on a compute runs with that size's thread and memory limits, at most max_workers jobs run at once, and the compute stops after auto_stop_minutes idle and starts again on the next job.
+    ref: compute
+  - id: AC-COMP-02
+    text: Creating or resizing compute past an account policy is INVALID_PARAMETER_VALUE and past a quota RESOURCE_EXHAUSTED; serverless is refused for hybrid accounts.
+    ref: compute
+  - id: AC-COMP-03
+    text: Two accounts' serverless jobs never share a worker process, disk or credential.
+    ref: compute
+    status: planned
+  - id: AC-AI-01
+    text: A serving endpoint answers through the AI gateway for a CAN_QUERY holder and refuses others; its creator's USE CONNECTION and EXECUTE are checked at create and update, not the caller's; a registered model version entity is refused with FAILED_PRECONDITION while the platform hosts no models (ADR-026).
+    ref: ai
+  - id: AC-AI-02
+    text: An external-model endpoint uses the provider key from a catalog connection; the key is never returned, logged or sent to the control plane, and rate limits return RESOURCE_EXHAUSTED.
+    ref: ai
+  - id: AC-AI-03
+    text: Prompts and completions stay in the workspace's data plane in hybrid and byoc; the control plane holds only usage counts.
+    ref: ai
+  - id: AC-AI-04
+    text: A vector index syncs from its source table's new snapshots, answers similarity queries only for principals with SELECT on it, and is refused on a table with a row filter or column mask.
+    ref: ai
+  - id: AC-UC-01
+    text: Volumes, functions, registered models with versions, storage credentials, external locations, connections and service credentials are created, read, updated, granted and deleted through the UC API with exactly the privileges the matrix lists, in saas, hybrid and byoc.
+    ref: privileges
+  - id: AC-UC-02
+    text: READ METADATA on the metastore lets a principal read every object's metadata but no data; ALL PRIVILEGES never includes MANAGE, READ METADATA or EXTERNAL USE; an owner holds everything on its object except EXTERNAL USE.
+    ref: privileges
+  - id: AC-ID-01
+    text: A service principal authenticates with a client secret shown once; setting a job's run-as to it needs SERVICE_PRINCIPAL_USER, and SERVICE_PRINCIPAL_MANAGER alone is refused.
+    ref: identity_objects
+  - id: AC-ID-02
+    text: A principal without WORKSPACE_ACCESS, SQL_ACCESS or CONSUMER_ACCESS gets PERMISSION_DENIED on every call in that workspace; SQL_ACCESS alone opens the SQL editor but not jobs or workflows.
+    ref: entitlements
+  - id: AC-ID-03
+    text: An ACCOUNT_ADMIN gives or removes the account_admin role of a user, service principal or group with a SCIM PATCH on roles; the change applies at once, a non-admin is PERMISSION_DENIED, and removing the last account admin is FAILED_PRECONDITION.
+    ref: identity_objects
+    status: planned
+  - id: AC-PERM-10
+    text: The permissions API reads, replaces and adds ACL entries for every workspace object type with only that type's levels, shows inherited entries with their source, and never removes the workspace admins' CAN_MANAGE.
+    ref: permissions_api
+  - id: AC-COMP-04
+    text: Creating a Spark or Trino compute in an account without that add-on is PERMISSION_DENIED; after a platform admin enables it the same request succeeds, and disabling it again stops those computes; a kind the engine does not support is INVALID_PARAMETER_VALUE.
+    ref: compute
+  - id: AC-COMP-05
+    text: An attached Spark or Trino compute reads and writes lake tables through Iceberg REST with only its compute principal's grants, gets only short-lived vended credentials, and reads a table with a row filter or column mask only through its mart.
+    ref: compute
+  - id: AC-FMT-01
+    text: A Delta or Hudi table is created only as EXTERNAL on an external location with a writer engine; every engine gets only what compute.engine_formats allows - a write outside it is FAILED_PRECONDITION and its vended credentials are READ - and a second engine never writes the table.
+    ref: compute
+    status: planned
+  - id: AC-STREAM-01
+    text: A stream_ingest run appends every record of its topics up to the high watermark seen at start, exactly once - a second run with no new records appends nothing, a retried run duplicates nothing - against Redpanda in saas, hybrid and byoc; a caller without USE CONNECTION is refused and the broker password is never returned or sent to the control plane.
+    ref: streaming
+    status: planned
+  - id: AC-STREAM-02
+    text: Redpanda Iceberg Topics register their tables through the Iceberg REST catalog as a service principal limited to one schema, and the tables are readable by every engine that reads Iceberg.
+    ref: streaming
+    status: planned
+  - id: AC-WH-01
+    text: A warehouse query returns only rows of tables the caller may SELECT, refuses a table whose policies are not inert for the caller, and its rows never pass through the control plane.
+    ref: warehouse_queries
+  - id: AC-INS-01
+    text: Every warehouse query and job statement appears in system.query.history in the data plane's lake with its text; the control plane's copy has no query text in hybrid and byoc.
+    ref: insights
+  - id: AC-INS-02
+    text: Compute health shows each compute's state, running and queued jobs and its agents' heartbeats within one heartbeat interval, in saas, hybrid and byoc.
+    ref: insights
+  - id: AC-PROD-01
+    text: A workspace without the ai product refuses every ai operation with PERMISSION_DENIED and lists no ai objects, while lakehouse operations and the shared catalog work unchanged; enabling ai makes them available without moving any object.
+    ref: product_rules
+  - id: AC-TEN-01
+    text: A principal of one account gets NOT_FOUND or PERMISSION_DENIED for every object of another account, also when it names the object by id, and lists never show another account's objects.
+    ref: tenancy
+  - id: AC-TEN-02
+    text: A platform admin creates an account; its first account admin signs in to the account console and creates a workspace; the platform admin cannot list that account's catalogs, workspace members, jobs or audit events.
+    ref: tenancy
+  - id: AC-TEN-03
+    text: Every call of a suspended account's principals is PERMISSION_DENIED and none of its jobs is claimed; after reactivation the same calls succeed and its data is unchanged.
+    ref: tenancy
+  - id: AC-TEN-04
+    text: createWorkspace past max_workspaces or past workspace_creations_per_day is RESOURCE_EXHAUSTED and creates nothing; raising the quota as a platform admin lets the next call succeed.
+    ref: tenancy
+  - id: AC-TEN-05
+    text: In hybrid, a job of a workspace on one data plane is never offered to, claimed by or relayed through an agent of another data plane, also of another account; an unregistered or revoked agent is refused on connect and on its next heartbeat.
+    ref: tenancy
+  - id: AC-TEN-06
+    text: A byoc deployment serves exactly its own account, takes its status and quotas from the platform by pulling, and pushes only health and usage; suspending the account on the platform refuses the deployment's calls after its next pull, and the platform opens no connection to the deployment.
+    ref: tenancy
+  - id: AC-AUDIT-01
+    text: Every API call - allowed, denied, unauthenticated or invalid - produces exactly one audit event naming the caller, the action and the outcome; a request body is kept only for operations marked x-audit-request-body, and never a token.
+    ref: audit
+  - id: AC-AUDIT-02
+    text: No API operation can change or delete an audit event, and the metastore's request-path database role cannot update or delete one.
+    ref: audit
+  - id: AC-AUDIT-03
+    text: Only an ACCOUNT_ADMIN can list the account's audit events; a WORKSPACE_ADMIN lists only events whose calling workspace is its workspace, and a MEMBER who is not its admin is denied.
+    ref: audit
+  - id: AC-SYS-01
+    text: An audit event reaches system.access.audit, and a finished job reaches system.lakeflow.job_runs, through a system_export job run by a data-plane agent; replaying the same export leaves the tables unchanged.
+    ref: system_catalog
+  - id: AC-SYS-02
+    text: The system catalog refuses every create, write, drop, policy, ownership transfer and grant of a privilege outside system_catalog.grantable, from every caller including account and metastore admins; SELECT granted on a system table lets the grantee read it with DuckDB.
+    ref: system_catalog
+  - id: AC-SYS-03
+    text: Creating a catalog named system is refused, and a token naming the principal system is UNAUTHENTICATED.
+    ref: system_catalog
 
 out_of_scope:
   - Delta Sharing (shares, recipients, providers) in v1.

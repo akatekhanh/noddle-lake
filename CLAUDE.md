@@ -10,19 +10,28 @@ points at it and never restates it.
 
 ## Status
 
-Phases 1-3 shipped (2026-12-11): Rust metastore (UC subset + Iceberg REST +
-OpenFGA + STS vending, workspaces, bindings, SCIM groups, scheduler and agent
-stream), DuckDB worker, data-plane agent, ClickHouse serve-copy, query gateway,
-row filters and masks, operational Postgres, hybrid mode, end-to-end tests.
-The web console (`web/`, Next.js) has separate account and workspace consoles
-(`architecture.yaml#web_app.consoles`). The security review of 2026-12-11 is
-fixed; what remains is risks R-11 and R-12. Open ADRs keep their
+Phases 1-10 built (2026-12-12; phases 1-3 shipped 2026-12-11): Rust
+metastore (Unity Catalog incl. volumes, functions, models, credentials,
+locations, connections; Iceberg REST, OpenFGA, STS vending), accounts and
+tenancy (platform console, data planes, agent registry), computes and
+engines (DuckDB native, Spark/Trino attached, ADR-027/028), workflows,
+SQL warehouse statements and query history, OLTP daily ops, the
+Databricks-style permission model (identities, entitlements, permissions
+API, compute policies, secret scopes, tokens), and the AI platform
+(`crates/ai-gateway`, serving endpoints, vector search, ADR-026). Data-plane
+crates: DuckDB worker, agent, query gateway, AI gateway, ClickHouse
+serve-copy, operational Postgres. The web console (`web/`, Next.js) has
+three zones (`architecture.yaml#web_app.zones`): platform, account and
+workspace consoles. Open risks: R-12 to R-15. Open ADRs keep their
 `default_if_unresolved`.
 
 - **Run locally:** `dev/up.sh [--saas|--hybrid] [--no-web] [--restart]` starts
   everything (compose, bootstrap/pki when missing, one build into `target/b`,
-  metastore, agent-1, gateway, web console on 3470; pids `.local/run/`, logs
+  metastore, agent-1, query + AI gateways, web console on 3470; `--byoc` adds a
+  byoc deployment; pids `.local/run/`, logs
   `.local/logs/`). `dev/smoke.sh` runs a job + mart + gateway query;
+  `dev/seed-personas.sh [--check]` seeds the sign-in page's dev users
+  (`web/src/lib/session/dev-personas.json`; `up.sh --no-seed` skips);
   `dev/status.sh`; `dev/down.sh [--all]`. Manual steps: the quickstart appendix.
 - **Gate before commit:**
   - `uv run --with pytest --with pyyaml --with jsonschema pytest tests/test_spec.py -q`
@@ -141,5 +150,5 @@ This repository is **public**.
 
 All bound to 127.0.0.1 (values in `.env.example`): Postgres 5442, OpenFGA
 8090 (HTTP) / 8091 (gRPC), RustFS 9100 (S3 + STS) / 9101 (console),
-ClickHouse 8123, OLTP Postgres 5443, metastore 8480, agent stream 8490 (gRPC + mTLS), agent catalog proxy 8492 (loopback, hybrid), query
-gateway 8485, web console 3470. The e2e harness starts its own copies on 8481, 8491 and 8486.
+ClickHouse 8123, OLTP Postgres 5443, Redpanda 19092 (Kafka) / 18081 (schema registry) / 19644 (admin), metastore 8480, agent stream 8490 (gRPC + mTLS), agent catalog proxy 8492 (loopback, hybrid), query
+gateway 8485, AI gateway 8487, web console 3470; the `--byoc` deployment uses metastore 8580, agent stream 8590, gateway 8585. The e2e harness starts its own copies on 8481, 8491, 8486 and 8488 (AI gateway); its byoc site uses 8586 and 8588.

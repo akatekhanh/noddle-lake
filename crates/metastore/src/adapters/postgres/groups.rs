@@ -7,8 +7,10 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use super::{PgUnitOfWork, db_err};
-use crate::application::AppResult;
 use crate::domain::{Group, MembershipDiff};
+use lake_kernel::application::AppResult;
+use lake_kernel::ports::GroupDirectory;
+
 use crate::ports::GroupRepository;
 
 impl PgUnitOfWork {
@@ -64,15 +66,6 @@ impl GroupRepository for PgUnitOfWork {
         Ok(self.with_members(rows).await?.into_iter().next())
     }
 
-    async fn id_by_name(&mut self, name: &str) -> AppResult<Option<Uuid>> {
-        let row: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM groups WHERE display_name = $1")
-            .bind(name)
-            .fetch_optional(&mut *self.tx)
-            .await
-            .map_err(db_err)?;
-        Ok(row.map(|(id,)| id))
-    }
-
     async fn insert(&mut self, g: &Group) -> AppResult<()> {
         sqlx::query(
             "INSERT INTO groups (id, account_id, display_name, created_at) VALUES ($1, $2, $3, $4)",
@@ -122,6 +115,41 @@ impl GroupRepository for PgUnitOfWork {
         Ok(())
     }
 
+    async fn held_by_user(&mut self, name: &str) -> AppResult<bool> {
+        // A NULL subject predates migration 0007 and was resolved then; it
+        // counts as a user, which only makes the refusal stricter. Jobs and
+        // instances are workspace rows: RLS limits them to the calling one.
+        let (held,): (bool,) = sqlx::query_as(
+            "SELECT EXISTS (SELECT 1 FROM grants WHERE principal = $1 AND coalesce(subject, 'user:') LIKE 'user:%') \
+             OR EXISTS (SELECT 1 FROM workspace_members WHERE principal = $1 AND coalesce(subject, 'user:') LIKE 'user:%') \
+             OR EXISTS (SELECT 1 FROM catalogs WHERE owner = $1 AND coalesce(owner_subject, 'user:') LIKE 'user:%') \
+             OR EXISTS (SELECT 1 FROM schemas WHERE owner = $1) \
+             OR EXISTS (SELECT 1 FROM tables WHERE owner = $1) \
+             OR EXISTS (SELECT 1 FROM jobs WHERE owner = $1) \
+             OR EXISTS (SELECT 1 FROM job_acl WHERE principal = $1 AND coalesce(subject, 'user:') LIKE 'user:%') \
+             OR EXISTS (SELECT 1 FROM database_instances WHERE owner = $1) \
+             OR EXISTS (SELECT 1 FROM database_instance_acl WHERE principal = $1 AND coalesce(subject, 'user:') LIKE 'user:%') \
+             OR EXISTS (SELECT 1 FROM workflows WHERE owner = $1 OR run_as = $1) \
+             OR EXISTS (SELECT 1 FROM workflow_acl WHERE principal = $1 AND coalesce(subject, 'user:') LIKE 'user:%')",
+        )
+        .bind(name)
+        .fetch_one(&mut *self.tx)
+        .await
+        .map_err(db_err)?;
+        Ok(held)
+    }
+}
+
+#[async_trait]
+impl GroupDirectory for PgUnitOfWork {
+    async fn id_by_name(&mut self, name: &str) -> AppResult<Option<Uuid>> {
+        let row: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM groups WHERE display_name = $1")
+            .bind(name)
+            .fetch_optional(&mut *self.tx)
+            .await
+            .map_err(db_err)?;
+        Ok(row.map(|(id,)| id))
+    }
     /// Members are principal names; a member that is itself a group's name
     /// makes that group nested.
     async fn is_member(&mut self, principal: &str, group: Uuid) -> AppResult<bool> {
@@ -139,27 +167,5 @@ impl GroupRepository for PgUnitOfWork {
         .await
         .map_err(db_err)?;
         Ok(found)
-    }
-
-    async fn held_by_user(&mut self, name: &str) -> AppResult<bool> {
-        // A NULL subject predates migration 0007 and was resolved then; it
-        // counts as a user, which only makes the refusal stricter. Jobs and
-        // instances are workspace rows: RLS limits them to the calling one.
-        let (held,): (bool,) = sqlx::query_as(
-            "SELECT EXISTS (SELECT 1 FROM grants WHERE principal = $1 AND coalesce(subject, 'user:') LIKE 'user:%') \
-             OR EXISTS (SELECT 1 FROM workspace_members WHERE principal = $1 AND coalesce(subject, 'user:') LIKE 'user:%') \
-             OR EXISTS (SELECT 1 FROM catalogs WHERE owner = $1 AND coalesce(owner_subject, 'user:') LIKE 'user:%') \
-             OR EXISTS (SELECT 1 FROM schemas WHERE owner = $1) \
-             OR EXISTS (SELECT 1 FROM tables WHERE owner = $1) \
-             OR EXISTS (SELECT 1 FROM jobs WHERE owner = $1) \
-             OR EXISTS (SELECT 1 FROM job_acl WHERE principal = $1 AND coalesce(subject, 'user:') LIKE 'user:%') \
-             OR EXISTS (SELECT 1 FROM database_instances WHERE owner = $1) \
-             OR EXISTS (SELECT 1 FROM database_instance_acl WHERE principal = $1 AND coalesce(subject, 'user:') LIKE 'user:%')",
-        )
-        .bind(name)
-        .fetch_one(&mut *self.tx)
-        .await
-        .map_err(db_err)?;
-        Ok(held)
     }
 }

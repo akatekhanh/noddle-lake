@@ -1,0 +1,75 @@
+---
+title: SQL editor
+description: Run read-only SQL on a SQL warehouse from the web console, with results fetched straight from your data plane.
+---
+
+import ModeSwitcher from '../../../../components/ModeSwitcher.astro';
+
+The **SQL** area of the workspace console is an editor for interactive SQL (`CAP-WAREHOUSE`). A statement runs on a **SQL warehouse** - a compute of kind `sql_warehouse` - as you, with your grants. The rows come from the query gateway in your workspace's data plane; they never pass through the control plane.
+
+## Pick where a statement runs
+
+The bar above the editor holds three pickers:
+
+| Picker | What it sets |
+| --- | --- |
+| **Warehouse** | A SQL warehouse you hold `CAN_USE` on, with its state, or **Marts (serving engine)** to query served marts as before. |
+| **Catalog** | The default catalog for unqualified names (optional). |
+| **Schema** | The default schema inside that catalog (optional). |
+
+When you have no warehouse, the editor runs over marts. A warehouse's state shows next to the picker:
+
+- **Running** - statements start at once.
+- **Stopped** - your first statement starts it. The statement waits as *pending* until the warehouse runs; the editor says so.
+- **Starting** or **Stopping** - statements wait until it settles.
+- **Error** - the warehouse's message is shown; statements may fail until it restarts.
+
+Warehouses are created and sized in [Compute](/get-started/tour-of-the-web-console/); a warehouse stops by itself after its idle timeout.
+
+## Write and run
+
+- **Run**, or `Cmd+Enter` / `Ctrl+Enter`, runs the whole editor.
+- Select part of the text and **Run selection** (or the same shortcut) runs only that part.
+- While a statement runs, **Cancel** stops it (`cancelStatement`).
+- The **Catalog** panel on the left lists catalogs, schemas, tables and columns you can browse. Click a name to insert it at the cursor; a table inserts its full `catalog.schema.table` name.
+- Query tabs above the editor keep several statements apart. Their text and context are remembered in your browser; results and statement ids are not.
+
+A statement must be read-only. Every table it reads needs `USE CATALOG`, `USE SCHEMA` and `SELECT`. A table with a row filter or column mask that applies to you is read through its mart, never directly by the warehouse. Statements that write - `INSERT`, `MERGE`, `CREATE` and the rest - are refused with `INVALID_PARAMETER_VALUE`; run them as a [SQL job](/guides/data-engineering/transform-with-sql/).
+
+## Results
+
+The grid shows each column with its type, `NULL` as a marker, and numbers right-aligned. Above it:
+
+- the row count, the duration the engine reported, and the bytes it read;
+- a **Truncated** notice when the result was cut at the row limit (1,000 rows in the editor; add a `LIMIT` or a filter);
+- **Copy as CSV** and **Copy as TSV**, which copy the rows shown. Text that a spreadsheet would read as a formula gets a leading apostrophe.
+
+Errors appear in place of the grid in the words of the [error codes](/reference/generated/error-codes/); a table you may not read shows *you do not have SELECT on this table*.
+
+## How a statement travels
+
+1. The console gets a short-lived data token for you and the workspace from the metastore.
+2. The browser sends the statement to the gateway, `POST /api/1.0/lake/statements`, with `warehouse_id`, the statement, and the catalog and schema. The gateway waits up to `wait_seconds`, then answers with the statement, finished or running.
+3. While it runs, the browser polls `GET /api/1.0/lake/statements/{statement_id}` until it succeeds, fails or is cancelled.
+
+```sh
+curl -s -X POST http://127.0.0.1:8485/api/1.0/lake/statements \
+  -H "Authorization: Bearer $DATA_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"warehouse_id": "<warehouse id>", "statement": "SELECT region, count(*) FROM sales.raw.orders GROUP BY region", "wait_seconds": 10}'
+```
+
+<ModeSwitcher
+	components={['query_gateway', 'metastore']}
+	notes={{
+		hybrid: 'The gateway and the warehouse run in your account. Browsers that use the editor must be able to reach your gateway; the control plane sees only who ran what, never the text or the rows.',
+		byoc: 'Everything runs in your account, the console included.',
+	}}
+/>
+
+Every statement is recorded in query history; see [Query insights](/guides/data-warehousing/query-insights/).
+
+## Next steps
+
+- [Query insights](/guides/data-warehousing/query-insights/) - history, slow and failed queries, and profiles.
+- [Query with SQL](/guides/data-warehousing/query-with-sql/) - DuckDB and the marts query endpoint.
+- [Privileges and ownership](/guides/governance/privileges-and-ownership/) - the grants a statement needs.

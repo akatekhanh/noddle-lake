@@ -5,9 +5,10 @@ use uuid::Uuid;
 
 use super::MemUow;
 use super::repos::{dup, page};
-use crate::application::AppResult;
 use crate::domain::{ChangeFeed, DatabaseInstance, InstanceLevel, OltpCleanup, SyncedTable};
-use crate::ports::{OltpRepository, StoredSubject};
+use crate::ports::OltpRepository;
+use lake_kernel::application::AppResult;
+use lake_kernel::ports::StoredSubject;
 
 fn remove<T>(items: &mut Vec<T>, id: impl Fn(&T) -> bool) -> bool {
     let before = items.len();

@@ -4,10 +4,14 @@
 
 use std::sync::Arc;
 
-use super::{AppError, AppResult, Core};
-use crate::domain::tuple::{ANY_USER, object};
-use crate::domain::{AuthzKind, Metastore, RelationTuple, Tenant, TupleOp, Workspace};
+use super::Core;
+use crate::domain::Workspace;
+use crate::domain::account_admin::AccountAdmin;
 use crate::ports::UnitOfWork;
+use lake_catalog::domain::Metastore;
+use lake_kernel::application::{AppError, AppResult};
+use lake_kernel::domain::tuple::{ANY_USER, object};
+use lake_kernel::domain::{AuthzKind, RelationTuple, Tenant, TupleOp};
 
 /// Who administers what, from configuration.
 #[derive(Clone, Debug, Default)]
@@ -21,13 +25,19 @@ pub struct BootstrapService {
     core: Arc<Core>,
 }
 
-/// Tuples that place a workspace in the account and attach it to the metastore.
+/// Tuples that place a workspace in the account, attach it to the metastore
+/// and link its `tokens` object (workspace_objects.tokens).
 pub(super) fn workspace_tuples(
     tenant: Tenant,
     workspace: uuid::Uuid,
     metastore: uuid::Uuid,
-) -> [TupleOp; 2] {
+) -> [TupleOp; 3] {
     [
+        TupleOp::Write(RelationTuple::new(
+            object(AuthzKind::Workspace, workspace),
+            "workspace",
+            object(AuthzKind::Tokens, workspace),
+        )),
         TupleOp::Write(RelationTuple::new(
             object(AuthzKind::Account, tenant.account_id),
             "account",
@@ -72,7 +82,7 @@ impl BootstrapService {
         admins: &Admins,
     ) -> AppResult<Metastore> {
         let mut uow = self.core.begin(tenant).await?;
-        uow.catalogs().ensure_account(account_name).await?;
+        uow.workspaces().ensure_account(account_name).await?;
         let ms = self.ensure_metastore_row(uow.as_mut()).await?;
         self.ensure_default_workspace(uow.as_mut(), tenant).await?;
         let mut ops: Vec<TupleOp> = workspace_tuples(tenant, tenant.workspace_id, ms.id).into();
@@ -89,12 +99,22 @@ impl BootstrapService {
                 ms.id,
             )));
         }
-        for a in &admins.account {
-            ops.push(TupleOp::Write(RelationTuple::grant(
-                a,
+        // Configured account admins become rows once (AC-ID-03); one an
+        // account admin removed since stays removed.
+        let configured: Vec<AccountAdmin> = admins
+            .account
+            .iter()
+            .map(|a| AccountAdmin::user(a))
+            .collect();
+        let held = uow
+            .account_admins()
+            .seed_account_admins(&configured, "system")
+            .await?;
+        for a in &held {
+            ops.push(TupleOp::Write(RelationTuple::new(
+                a.subject()?,
                 "admin",
-                AuthzKind::Account,
-                tenant.account_id,
+                object(AuthzKind::Account, tenant.account_id),
             )));
         }
         uow.outbox().enqueue(&ops).await?;
@@ -127,8 +147,15 @@ impl BootstrapService {
         let ws = Workspace {
             id: tenant.workspace_id,
             name: Workspace::DEFAULT_NAME.to_string(),
+            deployment_name: super::workspaces::default_deployment_name(
+                Workspace::DEFAULT_NAME,
+                tenant.workspace_id,
+            )
+            .into_string(),
             created_at: self.core.now(),
             created_by: "system".to_string(),
+            // Placed by provisioning (tenancy::provisioning).
+            data_plane_id: None,
         };
         uow.workspaces().insert(&ws).await
     }

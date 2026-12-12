@@ -6,9 +6,9 @@
 use async_trait::async_trait;
 use uuid::Uuid;
 
-use super::StoredSubject;
-use crate::application::AppResult;
 use crate::domain::{ChangeFeed, DatabaseInstance, InstanceLevel, OltpCleanup, SyncedTable};
+use lake_kernel::application::AppResult;
+use lake_kernel::ports::StoredSubject;
 
 #[async_trait]
 pub trait OltpRepository: Send {

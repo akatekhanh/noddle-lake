@@ -1,15 +1,17 @@
 import { expect, type APIRequestContext, type Page, type TestInfo } from "@playwright/test";
 import { METASTORE } from "./helpers";
+import { qaToken, signInQa } from "./tenant";
 
 // Setup and screenshots for the account, databases, settings and access
-// smoke. Setup goes straight to the metastore API as the account admin.
+// smoke. Setup goes straight to the metastore API as the account admin, in
+// the QA tenant (tenant.ts), never the dev account.
 
 type Method = "GET" | "POST" | "PATCH";
 
 export async function lake(request: APIRequestContext, principal: string, workspace: string | null, method: Method, path: string, data?: unknown) {
   const response = await request.fetch(`${METASTORE}/api${path}`, {
     method,
-    headers: { authorization: `Bearer dev:${principal}${workspace ? `@${workspace}` : ""}` },
+    headers: { authorization: `Bearer ${qaToken(principal, workspace)}` },
     data,
   });
   if (!response.ok()) throw new Error(`${method} ${path} failed: ${response.status()} ${await response.text()}`);
@@ -28,14 +30,39 @@ export async function workspaceWithTable(request: APIRequestContext, admin: stri
     .toBe("succeeded");
 }
 
+/** Signs in as `principal` of the QA tenant. */
 export async function signIn(page: Page, principal: string) {
+  await signInQa(page, principal);
+}
+
+/** A platform API call as a platform admin (`Bearer devplatform:<name>`). */
+export async function platformApi(request: APIRequestContext, admin: string, method: Method, path: string, data?: unknown) {
+  const response = await request.fetch(`${METASTORE}/api${path}`, { method, headers: { authorization: `Bearer devplatform:${admin}` }, data });
+  if (!response.ok()) throw new Error(`${method} ${path} failed: ${response.status()} ${await response.text()}`);
+  return response.json();
+}
+
+/** An account-console call as `dev:<principal>@<account>/` (phase-5 token shape). */
+export async function accountApi(request: APIRequestContext, account: string, principal: string, method: Method, path: string, data?: unknown) {
+  return request.fetch(`${METASTORE}/api${path}`, { method, headers: { authorization: `Bearer dev:${principal}@${account}/` }, data });
+}
+
+export async function signInPlatform(page: Page, admin: string) {
+  await page.goto("/platform/sign-in");
+  await page.getByLabel("Platform admin").fill(admin);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await page.waitForURL((url) => url.pathname.startsWith("/platform/") && !url.pathname.startsWith("/platform/sign-in"));
+}
+
+export async function signInToAccount(page: Page, account: string, principal: string) {
   await page.goto("/sign-in");
+  await page.getByLabel("Account", { exact: true }).fill(account);
   await page.getByLabel("Principal name").fill(principal);
   await page.getByRole("button", { name: "Sign in" }).click();
   await page.waitForURL((url) => !url.pathname.startsWith("/sign-in"));
 }
 
-export type Area = "account" | "oltp" | "settings" | "access";
+export type Area = "account" | "oltp" | "settings" | "access" | "audit" | "system" | "platform" | "quotas" | "products";
 
 /** Screenshot named <area>-<project>-<step>.png. */
 export async function areaShot(page: Page, testInfo: TestInfo, area: Area, step: string) {

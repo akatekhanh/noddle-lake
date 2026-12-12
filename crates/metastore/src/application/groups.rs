@@ -7,13 +7,13 @@ use std::sync::Arc;
 
 use uuid::Uuid;
 
-use super::{AppError, AppResult, Core, Missing};
+use super::Core;
 use crate::domain::group::validate_group_name;
-use crate::domain::tuple::{object, user};
-use crate::domain::{
-    AuthzKind, Group, GroupChange, MembershipDiff, Principal, RelationTuple, TupleOp,
-};
+use crate::domain::{Group, GroupChange, MembershipDiff};
 use crate::ports::UnitOfWork;
+use lake_kernel::application::{AppError, AppResult, Missing};
+use lake_kernel::domain::tuple::{object, user};
+use lake_kernel::domain::{AuthzKind, Principal, RelationTuple, TupleOp};
 
 #[derive(Clone)]
 pub struct GroupService {
@@ -97,7 +97,9 @@ impl GroupService {
         refuse_user_name(uow.as_mut(), &group.display_name).await?;
         uow.groups().insert(&group).await?;
         uow.groups().save(&group, &diff).await?;
-        uow.outbox().enqueue(&diff_ops(group.id, &diff)).await?;
+        let mut ops = diff_ops(group.id, &diff);
+        ops.extend(super::identity::link_group(uow.as_mut(), p, group.id).await?);
+        uow.outbox().enqueue(&ops).await?;
         self.core.commit(uow, p.tenant).await?;
         Ok(group)
     }
@@ -145,8 +147,10 @@ impl GroupService {
             added: vec![],
             removed: group.members.iter().cloned().collect(),
         };
+        let mut ops = diff_ops(group.id, &diff);
+        ops.extend(super::identity::unlink_group(uow.as_mut(), p, group.id).await?);
         uow.groups().delete(group.id).await?;
-        uow.outbox().enqueue(&diff_ops(group.id, &diff)).await?;
+        uow.outbox().enqueue(&ops).await?;
         self.core.commit(uow, p.tenant).await
     }
 }

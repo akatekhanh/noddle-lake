@@ -28,7 +28,7 @@ export function CatalogExplorer({ children }: { children: ReactNode }) {
 
   return (
     <div className="flex min-h-full">
-      <aside aria-label="Catalog browser pane" className="hidden w-72 shrink-0 border-r border-parchment bg-parchment/25 md:block">
+      <aside aria-label="Catalog browser pane" className="hidden w-72 shrink-0 border-r border-border bg-subtle md:block">
         <div className="sticky top-0 h-dvh overflow-y-auto">
           <CatalogTree selected={selected} navigate={navigate} />
         </div>
@@ -43,7 +43,7 @@ export function CatalogExplorer({ children }: { children: ReactNode }) {
             </RadixDialog.Trigger>
             <RadixDialog.Portal>
               <RadixDialog.Overlay className="fixed inset-0 z-40 bg-ink/30" />
-              <RadixDialog.Content className="fixed inset-y-0 left-0 z-50 w-80 max-w-[90vw] overflow-y-auto border-r border-parchment bg-background focus:outline-none">
+              <RadixDialog.Content className="fixed inset-y-0 left-0 z-50 w-80 max-w-[90vw] overflow-y-auto border-r border-border bg-surface focus:outline-none">
                 <RadixDialog.Title className="px-3 pt-3 text-[13px] font-semibold text-ink">Browse catalog</RadixDialog.Title>
                 <RadixDialog.Description className="sr-only">Catalogs, schemas and tables</RadixDialog.Description>
                 <CatalogTree selected={selected} navigate={navigate} />

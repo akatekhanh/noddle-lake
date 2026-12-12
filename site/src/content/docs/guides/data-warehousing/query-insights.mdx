@@ -1,0 +1,62 @@
+---
+title: Query insights
+description: Query history, slow and failed queries, statement profiles from the data plane, and compute health.
+---
+
+import ModeSwitcher from '../../../../components/ModeSwitcher.astro';
+
+The **Query insights** area of the workspace console (`CAP-INSIGHT`) answers who ran what, where, and for how long, and shows the health of the computes that ran it.
+
+## Query history
+
+Every warehouse statement and every job statement is one history entry: who ran it, on which compute, from where (SQL editor, job, workflow, dashboard or API), the statement kind (`SELECT`, `MERGE`, ...), the tables it read, when it started, its duration, rows and bytes read, its status and, when it failed, its error class.
+
+History in the console never holds the query text. You see your own queries; holding `CAN_MONITOR` on a compute adds everyone's queries on it.
+
+Filters sit in one row above the table, and the page URL keeps them:
+
+| Filter | Narrows to |
+| --- | --- |
+| Principal | One user or service principal (exact name). |
+| Compute | One warehouse or job pool. |
+| Status | Running, succeeded, failed or cancelled. |
+| Time range | The last hour, 24 hours (default), 7 days or 30 days. |
+| Minimum duration | Statements that took at least 1 s, 10 s, 1 min or 5 min. |
+
+Two tabs are presets: **Slow** lists statements of 10 seconds or more, longest first; **Failed** lists failed statements with their error class. **Load older queries** fetches the next page.
+
+## A statement's text and profile
+
+Click an entry to open it in a side panel. The panel shows the recorded facts and, on **Profile**, the statement's text and its operator profile:
+
+- each operator of the plan, nested under its parent;
+- rows it produced, time spent, memory used and bytes spilled to disk;
+- a bar showing each operator's share of the time.
+
+Text and profile are kept in the data plane. The browser fetches them straight from the query gateway (`getStatementProfile`) with a data token; the control plane never stores or relays them. Only the statement's author and `CAN_MONITOR` holders of its compute may read them; anyone else sees that they have no access. A running statement has no profile yet.
+
+<ModeSwitcher
+	components={['query_gateway', 'metastore']}
+	notes={{
+		saas: 'History and profiles are kept by our data plane for your account.',
+		hybrid: 'The full history, text included, is written to system.query.history in your own lake. Our control plane keeps only who, when, duration, status and tables.',
+		byoc: 'History and profiles stay in your account.',
+	}}
+/>
+
+## Compute health
+
+The **Compute health** tab shows every warehouse and job pool you can use. For each one you hold `CAN_MONITOR` on:
+
+- its state now and a timeline of its states over the chosen window (last hour to last 7 days), with the latest changes listed;
+- running and queued jobs, failures and restarts;
+- small charts of queued jobs, worker CPU and worker memory, with the peak spill;
+- each agent that reports for it, whether it is connected, and its last heartbeat.
+
+Health is reported by the data plane over the agent stream and refreshes every 30 seconds. A compute you cannot monitor says which permission is missing.
+
+## Next steps
+
+- [SQL editor](/guides/data-warehousing/sql-editor/) - run statements on a warehouse.
+- [System tables](/guides/admin/system-tables/) - query history and compute timelines as tables.
+- [Data boundary](/guides/security/data-boundary/) - what stays in the data plane.

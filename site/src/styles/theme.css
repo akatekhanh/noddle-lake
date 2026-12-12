@@ -3,8 +3,11 @@
  * contracts/architecture.yaml#ui.palette, declared once below; everything
  * else refers to those tokens. Light only: ui.palette has no dark tokens yet
  * (ADR-012), so the same values apply whatever data-theme says.
- * Neutral tokens carry surfaces, text, borders and tables; ochre is the only
- * accent (focus, active nav item, attention); destructive is for errors.
+ * Neutral with the Noddle family accents (ui.rules): pages on background,
+ * code and table heads on subtle, borders on border; accent marks links,
+ * focus, the active nav item (accent text on accent-soft) and pressed
+ * toggles; headings stay ink; tile and ember belong to the logo only;
+ * destructive is for errors.
  */
 
 :root,
@@ -12,14 +15,19 @@
 :root[data-theme='dark'],
 ::backdrop {
 	/* ui.palette */
-	--nl-background: #F5F2EA;
-	--nl-foreground: #1A1D24;
-	--nl-muted: #6B6859;
-	--nl-ink: #0E1015;
-	--nl-parchment: #E8E4D8;
-	--nl-ochre: #D89A3C;
-	--nl-ochre-deep: #B07B1F;
-	--nl-destructive: #CA402B;
+	--nl-background: #FAFAFA;
+	--nl-surface: #FFFFFF;
+	--nl-subtle: #F4F4F5;
+	--nl-border: #E4E4E7;
+	--nl-muted: #71717A;
+	--nl-foreground: #18181B;
+	--nl-ink: #09090B;
+	--nl-accent: #7C3AED;
+	--nl-accent-strong: #6D28D9;
+	--nl-accent-soft: #F4F0FF;
+	--nl-ember: #EA580C;
+	--nl-tile: #211E19;
+	--nl-destructive: #DC2626;
 
 	color-scheme: light;
 
@@ -29,43 +37,43 @@
 	--sl-color-gray-2: var(--nl-foreground);
 	--sl-color-gray-3: var(--nl-muted);
 	--sl-color-gray-4: var(--nl-muted);
-	--sl-color-gray-5: var(--nl-parchment);
-	--sl-color-gray-6: var(--nl-parchment);
+	--sl-color-gray-5: var(--nl-border);
+	--sl-color-gray-6: var(--nl-subtle);
 	--sl-color-gray-7: var(--nl-background);
 	--sl-color-black: var(--nl-background);
 
-	--sl-color-accent-low: var(--nl-parchment);
-	--sl-color-accent: var(--nl-ochre);
-	--sl-color-accent-high: var(--nl-ochre-deep);
+	--sl-color-accent-low: var(--nl-accent-soft);
+	--sl-color-accent: var(--nl-accent);
+	--sl-color-accent-high: var(--nl-accent-strong);
 
 	--sl-color-text: var(--nl-foreground);
-	--sl-color-text-accent: var(--nl-foreground);
-	--sl-color-text-invert: var(--nl-ink);
+	--sl-color-text-accent: var(--nl-accent);
+	--sl-color-text-invert: var(--nl-surface);
 	--sl-color-bg: var(--nl-background);
 	--sl-color-bg-nav: var(--nl-background);
 	--sl-color-bg-sidebar: var(--nl-background);
-	--sl-color-bg-inline-code: var(--nl-parchment);
-	--sl-color-bg-accent: var(--nl-ochre);
-	--sl-color-hairline-light: var(--nl-parchment);
-	--sl-color-hairline: var(--nl-parchment);
-	--sl-color-hairline-shade: var(--nl-parchment);
+	--sl-color-bg-inline-code: var(--nl-subtle);
+	--sl-color-bg-accent: var(--nl-accent);
+	--sl-color-hairline-light: var(--nl-border);
+	--sl-color-hairline: var(--nl-border);
+	--sl-color-hairline-shade: var(--nl-border);
 	--sl-color-backdrop-overlay: color-mix(in srgb, var(--nl-ink) 45%, transparent);
 
 	/* Aside and badge hues collapse onto the palette: notes and tips are
-	   neutral, cautions are ochre, danger is destructive. */
-	--sl-color-blue-low: var(--nl-parchment);
+	   neutral, cautions are ink, danger is destructive. */
+	--sl-color-blue-low: var(--nl-subtle);
 	--sl-color-blue: var(--nl-muted);
 	--sl-color-blue-high: var(--nl-foreground);
-	--sl-color-purple-low: var(--nl-parchment);
+	--sl-color-purple-low: var(--nl-subtle);
 	--sl-color-purple: var(--nl-muted);
 	--sl-color-purple-high: var(--nl-foreground);
-	--sl-color-green-low: var(--nl-parchment);
+	--sl-color-green-low: var(--nl-subtle);
 	--sl-color-green: var(--nl-muted);
 	--sl-color-green-high: var(--nl-foreground);
-	--sl-color-orange-low: var(--nl-parchment);
-	--sl-color-orange: var(--nl-ochre);
+	--sl-color-orange-low: var(--nl-subtle);
+	--sl-color-orange: var(--nl-ink);
 	--sl-color-orange-high: var(--nl-ink);
-	--sl-color-red-low: var(--nl-parchment);
+	--sl-color-red-low: var(--nl-subtle);
 	--sl-color-red: var(--nl-destructive);
 	--sl-color-red-high: var(--nl-destructive);
 
@@ -99,11 +107,20 @@ body {
 }
 
 :focus-visible {
-	outline: 2px solid var(--nl-ochre);
+	outline: 2px solid var(--nl-accent);
 	outline-offset: 2px;
 }
 
+::selection {
+	background-color: color-mix(in srgb, var(--nl-accent) 18%, transparent);
+}
+
 /* ---- Header with section tabs ---------------------------------------- */
+
+.site-title img {
+	height: 1.75rem;
+	width: auto;
+}
 
 .nl-header {
 	display: flex;
@@ -144,10 +161,11 @@ body {
 .nl-tabs a[aria-current='true'] {
 	color: var(--nl-ink);
 	font-weight: 600;
-	border-bottom-color: var(--nl-ochre);
+	border-bottom-color: var(--nl-accent);
 }
 
 .site-title {
+	gap: 0.5rem;
 	color: var(--nl-ink);
 	font-weight: 700;
 	letter-spacing: -0.01em;
@@ -161,7 +179,7 @@ body {
 	gap: 0.25rem 1rem;
 	padding-bottom: 0.75rem;
 	margin-bottom: 0.75rem;
-	border-bottom: 1px solid var(--nl-parchment);
+	border-bottom: 1px solid var(--nl-border);
 	font-size: var(--sl-text-sm);
 }
 
@@ -178,19 +196,19 @@ body {
 }
 
 .nl-mobile-sections a[aria-current='true'] {
-	color: var(--nl-ink);
+	color: var(--nl-accent);
 	font-weight: 600;
 	text-decoration: underline;
-	text-decoration-color: var(--nl-ochre);
+	text-decoration-color: var(--nl-accent);
 	text-underline-offset: 4px;
 }
 
 .sidebar-content a[aria-current='page'],
 .sidebar-content a[aria-current='page']:hover,
 .sidebar-content a[aria-current='page']:focus {
-	color: var(--nl-ink);
-	background-color: var(--nl-parchment);
-	box-shadow: inset 3px 0 0 var(--nl-ochre);
+	color: var(--nl-accent);
+	background-color: var(--nl-accent-soft);
+	box-shadow: inset 3px 0 0 var(--nl-accent);
 	font-weight: 600;
 }
 
@@ -236,20 +254,21 @@ body {
 /* ---- Content --------------------------------------------------------- */
 
 .sl-markdown-content a:not(:where(.not-content *)) {
-	color: var(--nl-foreground);
-	text-decoration-color: var(--nl-ochre);
+	color: var(--nl-accent);
+	text-decoration-color: color-mix(in srgb, var(--nl-accent) 40%, transparent);
 	text-underline-offset: 3px;
 }
 
 .sl-markdown-content a:not(:where(.not-content *)):hover {
-	color: var(--nl-ink);
+	color: var(--nl-accent-strong);
+	text-decoration-color: var(--nl-accent-strong);
 	text-decoration-thickness: 2px;
 }
 
 .sl-markdown-content pre:not(:where(.not-content *)) {
-	background-color: var(--nl-parchment);
+	background-color: var(--nl-subtle);
 	color: var(--nl-ink);
-	border: 1px solid var(--nl-parchment);
+	border: 1px solid var(--nl-border);
 	border-radius: 4px;
 	padding: 0.75rem 1rem;
 	font-size: var(--sl-text-code-sm);
@@ -266,21 +285,21 @@ body {
 }
 
 .sl-markdown-content :is(th, td):not(:where(.not-content *)) {
-	border-bottom: 1px solid var(--nl-parchment);
+	border-bottom: 1px solid var(--nl-border);
 	padding: 0.4rem 0.6rem;
 	vertical-align: top;
 }
 
 .sl-markdown-content th:not(:where(.not-content *)) {
-	background-color: var(--nl-parchment);
+	background-color: var(--nl-subtle);
 	color: var(--nl-ink);
 	font-weight: 600;
 }
 
 .sl-markdown-content img {
-	border: 1px solid var(--nl-parchment);
+	border: 1px solid var(--nl-border);
 	border-radius: 4px;
-	background-color: var(--nl-background);
+	background-color: var(--nl-surface);
 }
 
 .starlight-aside {
@@ -291,8 +310,9 @@ body {
 
 .nl-modes {
 	margin-block: 1.25rem;
-	border: 1px solid var(--nl-parchment);
-	border-left: 3px solid var(--nl-ochre);
+	background: var(--nl-surface);
+	border: 1px solid var(--nl-border);
+	border-left: 3px solid var(--nl-ink);
 	border-radius: 4px;
 	padding: 0.75rem 1rem;
 	font-size: var(--sl-text-sm);
@@ -316,7 +336,7 @@ body {
 
 .nl-modes-buttons {
 	display: inline-flex;
-	border: 1px solid var(--nl-parchment);
+	border: 1px solid var(--nl-border);
 	border-radius: 4px;
 	overflow: hidden;
 }
@@ -326,20 +346,20 @@ body {
 	font-size: var(--sl-text-xs);
 	padding: 0.25rem 0.75rem;
 	border: 0;
-	background: var(--nl-background);
+	background: var(--nl-surface);
 	color: var(--nl-muted);
 	cursor: pointer;
 }
 
 .nl-modes-buttons button + button {
-	border-left: 1px solid var(--nl-parchment);
+	border-left: 1px solid var(--nl-border);
 }
 
 .nl-modes-buttons button[aria-pressed='true'] {
-	background: var(--nl-parchment);
-	color: var(--nl-ink);
+	background: var(--nl-subtle);
+	color: var(--nl-accent);
 	font-weight: 600;
-	box-shadow: inset 0 -2px 0 var(--nl-ochre);
+	box-shadow: inset 0 -2px 0 var(--nl-accent);
 }
 
 .nl-modes-panel p {
@@ -358,7 +378,7 @@ body {
 
 .nl-modes :is(th, td) {
 	text-align: left;
-	border-bottom: 1px solid var(--nl-parchment);
+	border-bottom: 1px solid var(--nl-border);
 	padding: 0.3rem 0.5rem;
 	vertical-align: top;
 }
@@ -385,8 +405,8 @@ body {
 }
 
 .nl-modes-source a {
-	color: var(--nl-foreground);
-	text-decoration-color: var(--nl-ochre);
+	color: var(--nl-accent);
+	text-decoration-color: color-mix(in srgb, var(--nl-accent) 40%, transparent);
 	text-underline-offset: 3px;
 }
 
@@ -401,7 +421,8 @@ body {
 
 .nl-home-grid a {
 	display: block;
-	border: 1px solid var(--nl-parchment);
+	background: var(--nl-surface);
+	border: 1px solid var(--nl-border);
 	border-radius: 4px;
 	padding: 0.75rem 1rem;
 	color: var(--nl-foreground);
@@ -409,7 +430,7 @@ body {
 }
 
 .nl-home-grid a:hover {
-	border-color: var(--nl-ochre);
+	border-color: var(--nl-accent);
 }
 
 .nl-home-grid strong {

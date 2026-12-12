@@ -16,8 +16,10 @@ describe("WorkspaceShell", () => {
     expect(catalogLink).toHaveAttribute("href", "/w/default/catalog");
     expect(catalogLink).toHaveAttribute("aria-current", "page");
     for (const label of ["SQL", "Jobs", "Databases", "Settings"]) expect(screen.getAllByRole("link", { name: label }).length).toBeGreaterThan(0);
-    // Account-level calls never carry the route's workspace.
-    expect(db.current.requests.every((r) => r.workspace === "-")).toBe(true);
+    // Account-level calls never carry the route's workspace; only the
+    // product lookup (getCurrentPrincipal as the calling workspace) does.
+    const scoped = db.current.requests.filter((r) => r.workspace !== "-");
+    expect(scoped.every((r) => r.path === "/api/1.0/lake/me" && r.workspace === "default")).toBe(true);
 
     await user.click(screen.getAllByRole("button", { name: "Workspace: default" })[0]!);
     expect(await screen.findByRole("menuitem", { name: "Account console" })).toHaveAttribute("href", "/account");

@@ -21,3 +21,17 @@ export function decodeSegment(segment: string | string[] | undefined): string | 
 export function fullName(...parts: string[]): string {
   return parts.join(".");
 }
+
+/** Kinds of schema objects that open on the object route with ?type= (tables have none). */
+export type ObjectKind = "volume" | "function" | "model";
+
+export const OBJECT_KINDS: readonly ObjectKind[] = ["volume", "function", "model"];
+
+/** Volumes, functions and models each have their own namespace, so the kind travels as ?type=. */
+export function objectPath(root: string, catalog: string, schema: string, name: string, kind: ObjectKind): string {
+  return `${catalogPath(root, catalog, schema, name)}?type=${kind}`;
+}
+
+export function objectKind(raw: string | string[] | undefined): ObjectKind | null {
+  return typeof raw === "string" && (OBJECT_KINDS as readonly string[]).includes(raw) ? (raw as ObjectKind) : null;
+}

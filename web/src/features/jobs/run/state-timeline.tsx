@@ -15,8 +15,8 @@ export function StateTimeline({ job }: { job: Job }) {
         const upcoming = step.status === "upcoming";
         return (
           <li key={`${step.state}-${index}`} aria-current={step.status === "current" ? "step" : undefined} className="relative flex gap-3 pb-3 last:pb-0">
-            {index < steps.length - 1 ? <span aria-hidden className="absolute top-5 bottom-0 left-[9px] w-px bg-parchment" /> : null}
-            <span className="relative flex size-5 shrink-0 items-center justify-center rounded-full bg-background">
+            {index < steps.length - 1 ? <span aria-hidden className="absolute top-5 bottom-0 left-[9px] w-px bg-subtle" /> : null}
+            <span className="relative flex size-5 shrink-0 items-center justify-center rounded-full bg-surface">
               <Icon aria-hidden className={cn("size-4", upcoming ? "text-ink/40" : style?.iconClass, upcoming && "animate-none")} />
             </span>
             <div className={cn("min-w-0 text-xs", upcoming && "text-muted")}>

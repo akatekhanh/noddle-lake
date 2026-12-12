@@ -1,10 +1,14 @@
 import { expect, test } from "@playwright/test";
-import { adminPrincipal, createTable, isMobile, openNav, shot } from "./helpers";
+import { qaAdmin, createTable, isMobile, openNav, shot } from "./helpers";
+import { qa, qaShot } from "./qa";
+import { QA_ACCOUNT } from "./tenant";
 
 // Smoke over the real dev stack: account console -> workspace -> catalog,
-// schema, grant, row filter. Runs once per project (desktop, mobile).
+// schema, grant, row filter, in the QA tenant (tenant.ts). Runs once per
+// project (desktop, mobile).
 test("account admin creates a workspace and governs a catalog in it", async ({ page, request }, testInfo) => {
-  const admin = adminPrincipal();
+  qa(testInfo, "catalog-governance", "workspace created, catalog + schema, SELECT grant, row filter set and removed");
+  const admin = qaAdmin();
   const suffix = `${testInfo.project.name}_${Date.now().toString(36)}`;
   const workspace = `ws_${suffix}`;
   const catalog = `c_${suffix}`;
@@ -13,6 +17,7 @@ test("account admin creates a workspace and governs a catalog in it", async ({ p
   await page.goto("/sign-in");
   await expect(page.getByRole("heading", { name: "Development sign-in" })).toBeVisible();
   await shot(page, testInfo, "01-sign-in");
+  await page.getByLabel("Account", { exact: true }).fill(QA_ACCOUNT);
   await page.getByLabel("Principal name").fill(admin);
   await page.getByRole("button", { name: "Sign in" }).click();
   await page.waitForURL("**/account/workspaces");
@@ -34,7 +39,10 @@ test("account admin creates a workspace and governs a catalog in it", async ({ p
   await page.waitForURL(`**/w/${workspace}/catalog`);
   await expect(page.getByRole("heading", { name: "Catalog", level: 1 })).toBeVisible();
 
-  // Create a catalog, then a schema in it.
+  // Create a catalog, then a schema in it. The page first lists every catalog with per-item
+  // authorization checks; on the shared dev stack a create racing that load can be refused with
+  // TEMPORARILY_UNAVAILABLE, so let it settle.
+  await page.waitForLoadState("networkidle");
   await page.getByRole("button", { name: "Create catalog" }).first().click();
   await page.getByLabel("Name").fill(catalog);
   await page.getByRole("button", { name: "Create", exact: true }).click();
@@ -76,6 +84,7 @@ test("account admin creates a workspace and governs a catalog in it", async ({ p
   await editor.getByRole("button", { name: "Save" }).click();
   await expect(page.getByTestId("row-filter-expression")).toHaveText("region = 'eu'");
   await shot(page, testInfo, "07-row-filter-set");
+  await qaShot(page, testInfo, "catalog-governance", page.getByTestId("row-filter-expression"));
   await page.getByRole("button", { name: "Remove", exact: true }).click();
   await page.getByRole("button", { name: "Remove filter" }).click();
   await expect(page.getByText("No row filter")).toBeVisible();

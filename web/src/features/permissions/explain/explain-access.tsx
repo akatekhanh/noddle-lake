@@ -76,7 +76,7 @@ export function ExplainAccess({ open, onClose, type, fullName, principal, onPrin
           <EmptyState kind="no-data" compact title="No effective privileges" description={`${subject} holds no privilege on this ${type}.`} />
         ) : (
           <Card flush>
-            <ul aria-label="Effective privileges" className="divide-y divide-parchment">
+            <ul aria-label="Effective privileges" className="divide-y divide-border">
               {effective.data.privileges.map((entry) => (
                 <li key={entry.privilege} className="flex flex-col gap-1.5 px-4 py-2.5">
                   <div>

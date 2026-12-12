@@ -4,7 +4,7 @@ import { Ban, CheckCircle2, CircleDashed, CircleDot, Clock, Loader2, XCircle, ty
 // state (job status, instance state, sync state...) maps to one of these
 // through normalizeStatus(), so the same word always looks the same.
 // Status is told apart by icon and label first (architecture.yaml ui.rules);
-// ochre marks running or attention, destructive marks errors only.
+// ink marks running or attention, destructive marks errors only.
 export type CanonicalStatus =
   | "succeeded"
   | "running"
@@ -20,9 +20,9 @@ export type StatusStyle = { label: string; icon: LucideIcon; iconClass: string; 
 export const STATUS: Record<CanonicalStatus, StatusStyle> = {
   succeeded: { label: "Succeeded", icon: CheckCircle2, iconClass: "text-ink", live: false },
   ready: { label: "Ready", icon: CircleDot, iconClass: "text-ink", live: false },
-  running: { label: "Running", icon: Loader2, iconClass: "text-ochre animate-spin", live: true },
-  provisioning: { label: "Provisioning", icon: Loader2, iconClass: "text-ochre animate-spin", live: true },
-  pending: { label: "Pending", icon: Clock, iconClass: "text-ochre-deep", live: false },
+  running: { label: "Running", icon: Loader2, iconClass: "text-ink animate-spin", live: true },
+  provisioning: { label: "Provisioning", icon: Loader2, iconClass: "text-ink animate-spin", live: true },
+  pending: { label: "Pending", icon: Clock, iconClass: "text-ink", live: false },
   failed: { label: "Failed", icon: XCircle, iconClass: "text-destructive", live: false },
   cancelled: { label: "Cancelled", icon: Ban, iconClass: "text-ink/60", live: false },
   unknown: { label: "Unknown", icon: CircleDashed, iconClass: "text-ink/60", live: false },
@@ -53,6 +53,10 @@ const ALIASES: Record<string, CanonicalStatus> = {
   cancelled: "cancelled",
   canceled: "cancelled",
   stopped: "cancelled",
+  suspended: "cancelled",
+  revoked: "cancelled",
+  connected: "ready",
+  disconnected: "unknown",
 };
 
 export function normalizeStatus(raw: string | null | undefined): CanonicalStatus {

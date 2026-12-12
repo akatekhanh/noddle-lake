@@ -26,9 +26,9 @@ export function Dialog({ open, onOpenChange, title, description, children, foote
           onInteractOutside={(event) => {
             if (!dismissible) event.preventDefault();
           }}
-          className="fixed top-1/2 left-1/2 z-50 flex max-h-[85dvh] w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 flex-col rounded-lg border border-parchment bg-background shadow-panel focus:outline-none"
+          className="fixed top-1/2 left-1/2 z-50 flex max-h-[85dvh] w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 flex-col rounded-lg border border-border bg-surface shadow-panel focus:outline-none"
         >
-          <div className="flex items-start justify-between gap-3 border-b border-parchment px-4 py-3">
+          <div className="flex items-start justify-between gap-3 border-b border-border px-4 py-3">
             <div className="min-w-0">
               <RadixDialog.Title className="text-sm font-semibold text-ink">{title}</RadixDialog.Title>
               {description ? (
@@ -42,7 +42,7 @@ export function Dialog({ open, onOpenChange, title, description, children, foote
             </RadixDialog.Close>
           </div>
           {children ? <div className="overflow-y-auto px-4 py-3">{children}</div> : null}
-          {footer ? <div className="flex justify-end gap-2 border-t border-parchment px-4 py-3">{footer}</div> : null}
+          {footer ? <div className="flex justify-end gap-2 border-t border-border px-4 py-3">{footer}</div> : null}
         </RadixDialog.Content>
       </RadixDialog.Portal>
     </RadixDialog.Root>

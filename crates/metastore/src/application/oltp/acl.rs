@@ -6,20 +6,20 @@
 use uuid::Uuid;
 
 use super::{OltpService, instance_by_name};
-use crate::application::permissions::RawChange;
-use crate::application::{AppResult, subjects};
-use crate::domain::privilege::assignments;
-use crate::domain::tuple::object;
-use crate::domain::{
-    AuthzKind, DatabaseInstance, Grant, InstanceLevel, PermissionsChange, Principal,
-    PrivilegeAssignment, RelationTuple, TupleOp,
-};
+use crate::domain::{DatabaseInstance, InstanceLevel};
 use crate::ports::UnitOfWork;
+use lake_catalog::application::permissions::RawChange;
+use lake_kernel::application::{AppResult, subjects};
+use lake_kernel::domain::acl::assignments;
+use lake_kernel::domain::tuple::object;
+use lake_kernel::domain::{
+    AuthzKind, Grant, PermissionsChange, Principal, PrivilegeAssignment, RelationTuple, TupleOp,
+};
 
 fn parse(changes: &[RawChange]) -> AppResult<Vec<PermissionsChange<InstanceLevel>>> {
     let mut parsed = Vec::with_capacity(changes.len());
     for c in changes {
-        parsed.push(PermissionsChange::parse_instance(
+        parsed.push(crate::domain::oltp::instance_change(
             &c.principal,
             &c.add,
             &c.remove,

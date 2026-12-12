@@ -6,7 +6,7 @@ use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::DomainError;
+use lake_kernel::domain::{DomainError, Tenant};
 
 /// Longest life of a data token (architecture data_paths.dashboard_query).
 pub const DATA_TOKEN_MAX_SECS: i64 = 15 * 60;
@@ -43,7 +43,7 @@ pub struct JobTokenClaims {
 
 impl JobTokenClaims {
     /// Claims of a job token for `job` in `tenant`, acting as `sub`.
-    pub fn new(sub: &str, tenant: super::Tenant, job: Uuid, exp: i64) -> Self {
+    pub fn new(sub: &str, tenant: Tenant, job: Uuid, exp: i64) -> Self {
         JobTokenClaims {
             typ: JOB_TOKEN_TYPE.to_string(),
             aud: JOB_TOKEN_AUDIENCE.to_string(),
@@ -63,6 +63,9 @@ impl JobTokenClaims {
 
 /// Data token claims, the shape the query gateway verifies (it reads sub,
 /// ws and exp, and ignores the rest until it checks typ and aud as well).
+/// From phase 5 (ADR-024) the metastore always sets `acc` and `fga_store`,
+/// so the gateway checks in the caller's own store; a token without them
+/// is the bootstrap account's (minted before phase 5).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DataTokenClaims {
     /// Token type, always `data`.
@@ -75,6 +78,12 @@ pub struct DataTokenClaims {
     pub ws: Uuid,
     /// Expiry, unix seconds.
     pub exp: i64,
+    /// Account id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acc: Option<Uuid>,
+    /// The account's OpenFGA store id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fga_store: Option<String>,
 }
 
 impl DataTokenClaims {
@@ -85,7 +94,16 @@ impl DataTokenClaims {
             sub,
             ws,
             exp,
+            acc: None,
+            fga_store: None,
         }
+    }
+
+    /// The same claims bound to `account` and its authorization store.
+    pub fn in_account(mut self, account: Uuid, fga_store: &str) -> Self {
+        self.acc = Some(account);
+        self.fga_store = Some(fga_store.to_string());
+        self
     }
 
     /// Whether the token was minted as a data token for the query gateway.
@@ -114,7 +132,7 @@ mod tests {
 
     #[test]
     fn claims_carry_their_type_and_audience() {
-        let job = JobTokenClaims::new("alice", crate::domain::Tenant::dev(), Uuid::nil(), 1);
+        let job = JobTokenClaims::new("alice", Tenant::dev(), Uuid::nil(), 1);
         assert!(job.is_job_token());
         let data = DataTokenClaims::new(Uuid::nil(), Uuid::nil(), 1);
         assert!(data.is_data_token());
@@ -132,5 +150,42 @@ mod tests {
         );
         assert!(data_token_expiry(now, Some(901)).is_err());
         assert!(data_token_expiry(now, Some(0)).is_err());
+    }
+}
+
+/// `typ` of an OAuth access token (issueOAuthToken).
+pub const ACCESS_TOKEN_TYPE: &str = "access";
+
+/// `oauth:<token>` claims: a service principal's short-lived platform token
+/// from the client-credentials grant, for one account and workspace.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccessTokenClaims {
+    /// Token type, always `access`.
+    pub typ: String,
+    /// Audience, always `lake-metastore`.
+    pub aud: String,
+    /// The service principal's application id.
+    pub sub: String,
+    pub acc: Uuid,
+    pub ws: Uuid,
+    /// Expiry, unix seconds.
+    pub exp: i64,
+}
+
+impl AccessTokenClaims {
+    pub fn new(sub: &str, tenant: Tenant, exp: i64) -> Self {
+        AccessTokenClaims {
+            typ: ACCESS_TOKEN_TYPE.to_string(),
+            aud: JOB_TOKEN_AUDIENCE.to_string(),
+            sub: sub.to_string(),
+            acc: tenant.account_id,
+            ws: tenant.workspace_id,
+            exp,
+        }
+    }
+
+    /// Whether the token was minted as an access token for the metastore.
+    pub fn is_access_token(&self) -> bool {
+        self.typ == ACCESS_TOKEN_TYPE && self.aud == JOB_TOKEN_AUDIENCE
     }
 }

@@ -17,7 +17,7 @@ export function StatusPill({ status, size = "sm", label }: Props) {
     <span
       data-status={canonical}
       className={cn(
-        "inline-flex items-center gap-1 rounded-full border border-parchment bg-background font-medium whitespace-nowrap text-foreground",
+        "inline-flex items-center gap-1 rounded-full border border-border bg-surface font-medium whitespace-nowrap text-foreground",
         size === "sm" ? "h-5 px-1.5 text-[11px]" : "h-6 px-2 text-xs",
       )}
     >

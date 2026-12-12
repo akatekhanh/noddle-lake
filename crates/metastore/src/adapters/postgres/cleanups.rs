@@ -5,8 +5,8 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use super::db_err;
-use crate::application::{AppError, AppResult};
 use crate::domain::{CleanupTarget, JobKind, OltpCleanup};
+use lake_kernel::application::{AppError, AppResult};
 
 #[derive(sqlx::FromRow)]
 struct CleanupRow {

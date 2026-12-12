@@ -7,11 +7,14 @@ use std::sync::Arc;
 
 use uuid::Uuid;
 
-use super::authz::{Guard, Question};
+use super::Core;
+use super::tenancy::{self, data_planes::serving_identities};
 use super::workspaces::{self, MAX_WORKSPACES, WorkspaceMember};
-use super::{AppResult, Core};
-use crate::domain::{AdminLevel, AuthzKind, ConnectedAgent, DeploymentMode, Principal, Workspace};
+use crate::domain::{ConnectedAgent, DeploymentMode, Product, Workspace};
 use crate::ports::UnitOfWork;
+use lake_kernel::application::AppResult;
+use lake_kernel::application::authz::{Guard, Question};
+use lake_kernel::domain::{AdminLevel, AuthzKind, Principal};
 
 /// The caller as getCurrentPrincipal describes it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,12 +28,19 @@ pub struct CurrentPrincipal {
     pub workspaces: Vec<WorkspaceRole>,
     /// Groups the caller belongs to, directly or nested, by name.
     pub groups: Vec<String>,
+    /// Phase 5: products enabled for the caller's account.
+    pub products: Vec<Product>,
+    /// Phase 5: the caller's account mode.
+    pub deployment_mode: DeploymentMode,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkspaceRole {
     pub id: Uuid,
     pub name: String,
+    /// The workspace host's label (web_app.hosts), so the console can link
+    /// to `<deployment_name>.<domain>` without another call.
+    pub deployment_name: String,
     /// MEMBER or WORKSPACE_ADMIN.
     pub level: AdminLevel,
 }
@@ -67,7 +77,10 @@ impl AccountService {
         let workspaces = all_workspaces(uow.as_mut()).await?;
         let (account_admin, roles) = roles_of(&g, &workspaces).await?;
         let groups = groups_of(uow.as_mut(), &p.name).await?;
+        let account = tenancy::load(&self.core, p.tenant.account_id).await?;
         Ok(CurrentPrincipal {
+            products: account.products,
+            deployment_mode: account.mode,
             id: p.id(),
             name: p.name.clone(),
             account_admin,
@@ -131,15 +144,26 @@ impl AccountService {
             p.tenant.account_id,
         )
         .await?;
+        // Only the agents of the planes that serve this account (R-11).
+        let account = tenancy::load(&self.core, p.tenant.account_id).await?;
+        let serving = serving_identities(&self.core, &account).await?;
+        let agents = self
+            .core
+            .deps
+            .agents
+            .connected()
+            .into_iter()
+            .filter(|a| serving.contains(&a.agent_id))
+            .collect();
         Ok(DataPlanes {
-            deployment_mode: self.core.deps.settings.deployment_mode,
-            agents: self.core.deps.agents.connected(),
+            deployment_mode: account.mode,
+            agents,
         })
     }
 }
 
 /// Every workspace, ordered by name (an account has at most MAX_WORKSPACES).
-async fn all_workspaces(uow: &mut dyn UnitOfWork) -> AppResult<Vec<Workspace>> {
+pub(super) async fn all_workspaces(uow: &mut dyn UnitOfWork) -> AppResult<Vec<Workspace>> {
     let mut out: Vec<Workspace> = Vec::new();
     loop {
         let after = out.last().map(|w| w.name.clone());
@@ -184,6 +208,7 @@ async fn roles_of(
         .map(|(w, a)| WorkspaceRole {
             id: w.id,
             name: w.name.clone(),
+            deployment_name: w.deployment_name.clone(),
             level: if a.get(1).copied().unwrap_or(false) {
                 AdminLevel::WorkspaceAdmin
             } else {
@@ -198,7 +223,7 @@ async fn roles_of(
 async fn groups_of(uow: &mut dyn UnitOfWork, principal: &str) -> AppResult<Vec<String>> {
     let mut out = Vec::new();
     for group in uow.groups().list(None).await? {
-        if uow.groups().is_member(principal, group.id).await? {
+        if uow.directory().is_member(principal, group.id).await? {
             out.push(group.display_name);
         }
     }

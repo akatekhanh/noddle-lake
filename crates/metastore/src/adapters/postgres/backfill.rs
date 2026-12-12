@@ -14,9 +14,9 @@ use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use super::{db_err, tenant_tx};
-use crate::application::AppResult;
-use crate::domain::Tenant;
-use crate::domain::tuple::{group_members, user};
+use lake_kernel::application::AppResult;
+use lake_kernel::domain::Tenant;
+use lake_kernel::domain::tuple::{group_members, user};
 
 /// (table, principal column, subject column): account-level rows.
 const ACCOUNT_ROWS: [(&str, &str, &str); 2] = [

@@ -60,6 +60,19 @@ impl S3Files {
     }
 }
 
+impl S3Files {
+    /// Deletes one object (`s3://bucket/key`); a missing one counts as
+    /// deleted (S3 answers 204 either way).
+    pub async fn delete(&self, location: &str) -> Result<(), StorageError> {
+        let response = self.send(reqwest::Method::DELETE, location, vec![]).await?;
+        let status = response.status();
+        if status.is_success() || status == reqwest::StatusCode::NOT_FOUND {
+            return Ok(());
+        }
+        Err(StorageError(format!("DELETE returned {status}")))
+    }
+}
+
 #[async_trait::async_trait]
 impl MetadataFiles for S3Files {
     fn bucket(&self) -> &str {

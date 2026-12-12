@@ -8,13 +8,14 @@ use std::collections::BTreeSet;
 use chrono::Utc;
 use uuid::Uuid;
 
-use super::super::AppError;
-use super::super::bindings::UpdateCatalog;
-use super::super::permissions::{RawChange, SecurableRef};
 use super::fakes::{Harness, harness};
 use super::{ext, int, seed};
-use crate::domain::tuple::{group_members, object, user};
-use crate::domain::{AuthzKind, Group, GroupChange, RelationTuple, TupleOp};
+use crate::domain::{Group, GroupChange};
+use lake_catalog::application::bindings::UpdateCatalog;
+use lake_catalog::application::permissions::{RawChange, SecurableRef};
+use lake_kernel::application::AppError;
+use lake_kernel::domain::tuple::{group_members, object, user};
+use lake_kernel::domain::{AuthzKind, RelationTuple, TupleOp};
 
 const TABLE: SecurableRef<'static> = SecurableRef {
     securable_type: "table",
@@ -227,7 +228,7 @@ async fn permissions_of_a_securable_the_caller_cannot_see_are_not_found() {
         .denied
         .lock()
         .unwrap()
-        .extend(["can_select".to_string(), "can_manage".to_string()]);
+        .extend(["can_read_metadata".to_string(), "can_manage".to_string()]);
     let zed = ext("zed");
     let r = p.get(&zed, TABLE, None).await;
     assert!(matches!(r, Err(AppError::NotFound(..))), "{r:?}");

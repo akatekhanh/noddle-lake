@@ -10,7 +10,7 @@ use super::super::auth::Caller;
 use super::super::error::UcError;
 use super::workspaces::{MembersList, WorkspaceDto};
 use crate::application::account::{AccountWorkspace, CurrentPrincipal, DataPlanes, WorkspaceRole};
-use crate::domain::ConnectedAgent;
+use crate::domain::{ConnectedAgent, DeploymentMode};
 
 type Res<T> = Result<Json<T>, UcError>;
 
@@ -18,6 +18,7 @@ type Res<T> = Result<Json<T>, UcError>;
 pub struct WorkspaceRoleDto {
     pub id: String,
     pub name: String,
+    pub deployment_name: String,
     pub level: &'static str,
 }
 
@@ -26,6 +27,7 @@ impl From<WorkspaceRole> for WorkspaceRoleDto {
         WorkspaceRoleDto {
             id: w.id.to_string(),
             name: w.name,
+            deployment_name: w.deployment_name,
             level: w.level.name(),
         }
     }
@@ -39,6 +41,8 @@ pub struct CurrentPrincipalDto {
     pub workspace_id: String,
     pub workspaces: Vec<WorkspaceRoleDto>,
     pub groups: Vec<String>,
+    pub products: Vec<&'static str>,
+    pub deployment_mode: &'static str,
 }
 
 impl From<CurrentPrincipal> for CurrentPrincipalDto {
@@ -50,6 +54,8 @@ impl From<CurrentPrincipal> for CurrentPrincipalDto {
             workspace_id: c.workspace_id.to_string(),
             workspaces: c.workspaces.into_iter().map(Into::into).collect(),
             groups: c.groups,
+            products: c.products.iter().map(|p| p.as_str()).collect(),
+            deployment_mode: c.deployment_mode.as_str(),
         }
     }
 }
@@ -115,7 +121,12 @@ pub struct DataPlanesDto {
 impl From<DataPlanes> for DataPlanesDto {
     fn from(d: DataPlanes) -> Self {
         DataPlanesDto {
-            deployment_mode: d.deployment_mode.as_str(),
+            // getDataPlanes knows saas and hybrid; a byoc deployment runs
+            // its own account as saas does.
+            deployment_mode: match d.deployment_mode {
+                DeploymentMode::Hybrid => "hybrid",
+                DeploymentMode::Saas | DeploymentMode::Byoc => "saas",
+            },
             agents: d.agents.into_iter().map(Into::into).collect(),
         }
     }

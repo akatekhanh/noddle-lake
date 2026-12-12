@@ -66,7 +66,7 @@ Changing bindings needs `MANAGE` on the catalog. `MANAGE` on the catalog itself 
 
 ## How it is enforced
 
-The governance plane adds one contextual tuple to each OpenFGA check - the caller is in the calling workspace - and every catalog-tree check ends in the catalog's reach (or write reach) for that workspace. Isolation is therefore part of the same check as the privilege, not a separate filter in a handler. The query gateway sends the same tuple.
+The metastore adds one contextual tuple to each OpenFGA check - the caller is in the calling workspace - and every catalog-tree check ends in the catalog's reach (or write reach) for that workspace. Isolation is therefore part of the same check as the privilege, not a separate filter in a handler. The query gateway sends the same tuple.
 
 ## Next steps
 

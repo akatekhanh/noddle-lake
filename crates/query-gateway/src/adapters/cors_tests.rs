@@ -34,7 +34,13 @@ fn parses_a_trimmed_lowercased_allowlist() {
 fn refuses_wildcards_paths_and_non_origins() {
     for bad in [
         "*",
-        "https://*.example.test",
+        "https://*",
+        "https://*.",
+        "https://*..example.test",
+        "https://a.*.example.test",
+        "https://*example.test",
+        "https://*.*.example.test",
+        "https://*.example.test/path",
         "null",
         "app.example.test",
         "https://app.example.test/path",
@@ -43,6 +49,47 @@ fn refuses_wildcards_paths_and_non_origins() {
     ] {
         assert!(CorsPolicy::parse(bad).is_err(), "{bad} accepted");
     }
+}
+
+#[test]
+fn a_workspace_host_pattern_allows_one_label_on_that_domain_and_port() {
+    let p = CorsPolicy::parse("http://*.localhost:3470, https://app.example.test").unwrap();
+    assert!(p.is_enabled());
+    assert!(p.allows("http://analytics-x7k2qp.localhost:3470"));
+    assert!(
+        p.allows("http://Analytics-X7K2QP.localhost:3470"),
+        "case-insensitive"
+    );
+    assert!(p.allows(APP), "exact entries still work");
+    for denied in [
+        "http://localhost:3470",
+        "http://.localhost:3470",
+        "http://a.b.localhost:3470",
+        "http://-a.localhost:3470",
+        "http://a-.localhost:3470",
+        "http://a_b.localhost:3470",
+        "http://ws.localhost:3471",
+        "http://ws.localhost",
+        "https://ws.localhost:3470",
+        "http://ws.localhost:3470.evil.test",
+        "http://ws.evil-localhost:3470",
+    ] {
+        assert!(!p.allows(denied), "{denied} allowed");
+    }
+    let h = headers(&[
+        ("origin", "http://sales-eu.localhost:3470"),
+        ("access-control-request-method", "POST"),
+        ("access-control-request-headers", "authorization"),
+    ]);
+    assert_eq!(
+        p.decide(&Method::OPTIONS, &h),
+        Decision::PreflightAllowed("http://sales-eu.localhost:3470".into()),
+        "the answer names the caller's origin, never the pattern"
+    );
+    let only_pattern = CorsPolicy::parse("https://*.lake.example.test").unwrap();
+    assert!(only_pattern.is_enabled());
+    assert!(only_pattern.allows("https://ws.lake.example.test"));
+    assert!(!only_pattern.allows("https://ws.lake.example.test:8443"));
 }
 
 #[test]
@@ -78,7 +125,16 @@ fn decides_preflights_by_origin_method_and_headers() {
     );
     assert_eq!(ask(APP, "POST", ""), Decision::PreflightAllowed(APP.into()));
     assert_eq!(
+        ask(APP, "GET", "authorization"),
+        Decision::PreflightAllowed(APP.into())
+    );
+    assert_eq!(
         ask(APP, "DELETE", "authorization"),
+        Decision::PreflightAllowed(APP.into()),
+        "deleteSecret"
+    );
+    assert_eq!(
+        ask(APP, "PATCH", "authorization"),
         Decision::PreflightDenied
     );
     assert_eq!(ask(APP, "POST", "x-api-key"), Decision::PreflightDenied);
@@ -134,7 +190,10 @@ async fn answers_an_allowed_preflight_without_credentials_mode() {
         .unwrap();
     assert_eq!(r.status(), 204);
     assert_eq!(get(&r, "access-control-allow-origin"), Some(APP));
-    assert_eq!(get(&r, "access-control-allow-methods"), Some("POST"));
+    assert_eq!(
+        get(&r, "access-control-allow-methods"),
+        Some("POST, GET, PUT, DELETE")
+    );
     assert_eq!(
         get(&r, "access-control-allow-headers"),
         Some("Authorization, Content-Type")

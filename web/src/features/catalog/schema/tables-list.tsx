@@ -2,11 +2,12 @@
 
 import { useRouter } from "next/navigation";
 import { Card, DataTable, EmptyState, Toolbar, type Column } from "@/components/kit";
+import { LoadMore } from "@/components/kit/load-more";
 import { formatTimestamp, includesText } from "@/lib/format";
 import type { TableInfo } from "@/lib/api/types";
 import { useUrlState } from "@/lib/url-state";
 import { useCatalogHref } from "../use-catalog-href";
-import { useTables } from "../queries";
+import { useTablePages } from "../paging";
 import { QueryFailure } from "../shared/query-state";
 
 const columns: Column<TableInfo>[] = [
@@ -23,14 +24,14 @@ const columns: Column<TableInfo>[] = [
 ];
 
 export function TablesList({ catalog, schema }: { catalog: string; schema: string }) {
-  const tables = useTables(catalog, schema);
+  const tables = useTablePages(catalog, schema);
   const router = useRouter();
   const catalogHref = useCatalogHref();
   const { get, patch } = useUrlState();
   const filter = get("q") ?? "";
-  const rows = tables.data?.filter((t) => includesText(t.name, filter));
+  const rows = tables.rows?.filter((t) => includesText(t.name, filter));
 
-  if (tables.isError) {
+  if (tables.isError && !tables.rows) {
     return <QueryFailure error={tables.error} onRetry={() => void tables.refetch()} what="schema's tables" privilege="USE SCHEMA" />;
   }
   return (
@@ -46,7 +47,10 @@ export function TablesList({ catalog, schema }: { catalog: string; schema: strin
           defaultSort={{ id: "name", desc: false }}
           empty={
             filter ? (
-              <EmptyState kind="no-matches" description={`No table name contains "${filter}".`} />
+              <EmptyState
+                kind="no-matches"
+                description={tables.hasMore ? `No loaded table name contains "${filter}". Load more to search further.` : `No table name contains "${filter}".`}
+              />
             ) : (
               <EmptyState
                 kind="no-data"
@@ -55,6 +59,14 @@ export function TablesList({ catalog, schema }: { catalog: string; schema: strin
               />
             )
           }
+        />
+        <LoadMore
+          loaded={tables.rows?.length ?? 0}
+          noun="tables"
+          hasMore={tables.hasMore}
+          loading={tables.isFetchingNextPage}
+          onLoadMore={tables.loadMore}
+          error={tables.isFetchNextPageError ? tables.error : undefined}
         />
       </Card>
     </>

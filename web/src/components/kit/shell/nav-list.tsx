@@ -17,7 +17,7 @@ export function NavList({ items, collapsed, onNavigate }: Props) {
       {groups.map((group) => (
         <div key={group}>
           {collapsed ? (
-            <div aria-hidden className="mx-2 mb-1 border-t border-parchment" />
+            <div aria-hidden className="mx-2 mb-1 border-t border-border" />
           ) : (
             <div className="px-2 pb-1 text-[10px] font-semibold tracking-wider text-muted uppercase">{group}</div>
           )}
@@ -45,13 +45,13 @@ function NavLink({ item, active, collapsed, onNavigate }: { item: NavItem; activ
       aria-current={active ? "page" : undefined}
       aria-label={collapsed ? item.label : undefined}
       className={cn(
-        "relative flex h-7 items-center gap-2 rounded-md px-2 text-[12.5px] text-foreground hover:bg-parchment",
-        active && "bg-parchment font-medium text-ink",
+        "relative flex h-7 items-center gap-2 rounded-md px-2 text-[12.5px]",
+        active ? "bg-accent-soft font-medium text-accent" : "text-foreground hover:bg-subtle",
         collapsed && "justify-center",
       )}
     >
-      {active ? <span aria-hidden className="absolute top-1 bottom-1 left-0 w-0.5 rounded bg-ochre" /> : null}
-      <Icon aria-hidden className={cn("size-4 shrink-0", active ? "text-ochre-deep" : "text-ink")} />
+      {active ? <span aria-hidden className="absolute top-1 bottom-1 left-0 w-0.5 rounded bg-accent" /> : null}
+      <Icon aria-hidden className={cn("size-4 shrink-0", active ? "text-accent" : "text-ink")} />
       {collapsed ? null : <span className="truncate">{item.label}</span>}
     </Link>
   );
@@ -60,7 +60,7 @@ function NavLink({ item, active, collapsed, onNavigate }: { item: NavItem; activ
     <Tooltip.Root>
       <Tooltip.Trigger asChild>{link}</Tooltip.Trigger>
       <Tooltip.Portal>
-        <Tooltip.Content side="right" sideOffset={8} className="z-50 rounded bg-ink px-2 py-1 text-xs text-background">
+        <Tooltip.Content side="right" sideOffset={8} className="z-50 rounded bg-ink px-2 py-1 text-xs text-surface">
           {item.label}
         </Tooltip.Content>
       </Tooltip.Portal>

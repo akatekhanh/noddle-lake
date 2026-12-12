@@ -2,11 +2,12 @@
 //! relays Iceberg metadata file writes and reads to a connected agent over
 //! the stream that agent opened (contracts/agent.proto WriteMetadata /
 //! ReadMetadata). Nothing here dials out. Only M1 travels: the Iceberg
-//! table metadata JSON, never manifests or column statistics.
+//! table metadata JSON, never manifests or column statistics. A request goes
+//! only to an agent of the calling workspace's data plane (R-11).
 
 use std::collections::HashMap;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -16,8 +17,10 @@ use tonic::Status;
 
 use super::proto::control_message::Body as Out;
 use super::proto::{ControlMessage, MetadataRead, MetadataWritten, ReadMetadata, WriteMetadata};
-use crate::application::{AppError, AppResult};
-use crate::ports::MetadataStore;
+use crate::ports::DataPlaneStore;
+use lake_catalog::ports::MetadataStore;
+use lake_kernel::application::{AppError, AppResult};
+use lake_kernel::domain::Tenant;
 
 /// Hello capability of an agent that serves the relay.
 pub const RELAY_CAPABILITY: &str = "metadata_relay";
@@ -42,6 +45,8 @@ pub struct AgentRelay {
     pending: Mutex<HashMap<String, oneshot::Sender<Reply>>>,
     next: AtomicU64,
     timeout: Duration,
+    /// Which agents serve a workspace; None (tests) relays through any.
+    planes: Option<Arc<dyn DataPlaneStore>>,
 }
 
 /// Keys that would mean manifest content or column statistics (M2).
@@ -96,6 +101,24 @@ impl AgentRelay {
             pending: Mutex::new(HashMap::new()),
             next: AtomicU64::new(1),
             timeout,
+            planes: None,
+        }
+    }
+
+    /// Relay a tenant's requests only through its workspace's agents.
+    pub fn with_planes(mut self, planes: Arc<dyn DataPlaneStore>) -> Self {
+        self.planes = Some(planes);
+        self
+    }
+
+    /// The identities that may carry `tenant`'s requests (None: any).
+    async fn allowed(&self, tenant: Tenant) -> AppResult<Option<Vec<String>>> {
+        match &self.planes {
+            None => Ok(None),
+            Some(p) => Ok(Some(
+                p.agents_for_workspace(tenant.account_id, tenant.workspace_id)
+                    .await?,
+            )),
         }
     }
 
@@ -132,24 +155,28 @@ impl AgentRelay {
         }
     }
 
-    /// Live outbound queues, the most recently connected agent first.
-    fn candidates(&self) -> Vec<(String, Outbound)> {
+    /// Live outbound queues of the allowed agents, the most recently
+    /// connected first.
+    fn candidates(&self, allowed: Option<&[String]>) -> Vec<(String, Outbound)> {
         let mut agents = lock(&self.agents);
         agents.retain(|c| !c.out.is_closed());
         agents
             .iter()
             .rev()
+            .filter(|c| allowed.is_none_or(|a| a.contains(&c.agent)))
             .map(|c| (c.agent.clone(), c.out.clone()))
             .collect()
     }
 
-    /// Sends one request to the first agent that takes it and awaits its reply.
-    async fn request(&self, request_id: String, body: Out) -> AppResult<Reply> {
+    /// Sends one request to the first allowed agent that takes it and
+    /// awaits its reply.
+    async fn request(&self, tenant: Tenant, request_id: String, body: Out) -> AppResult<Reply> {
+        let allowed = self.allowed(tenant).await?;
         let (tx, rx) = oneshot::channel();
         lock(&self.pending).insert(request_id.clone(), tx);
         let message = ControlMessage { body: Some(body) };
         let mut sent_to = None;
-        for (agent, out) in self.candidates() {
+        for (agent, out) in self.candidates(allowed.as_deref()) {
             if out.send(Ok(message.clone())).await.is_ok() {
                 sent_to = Some(agent);
                 break;
@@ -158,7 +185,7 @@ impl AgentRelay {
         let Some(agent) = sent_to else {
             lock(&self.pending).remove(&request_id);
             return Err(AppError::internal(
-                "no data-plane agent is connected to relay Iceberg metadata",
+                "no agent of this workspace's data plane is connected to relay Iceberg metadata",
             ));
         };
         let reply = tokio::time::timeout(self.timeout, rx).await;
@@ -182,7 +209,7 @@ fn new_request_id() -> String {
 
 #[async_trait]
 impl MetadataStore for AgentRelay {
-    async fn write(&self, location: &str, body: Vec<u8>) -> AppResult<()> {
+    async fn write(&self, tenant: Tenant, location: &str, body: Vec<u8>) -> AppResult<()> {
         if !is_m1_metadata(&body) {
             return Err(AppError::internal(format!(
                 "refusing to relay {location}: not Iceberg table metadata (M1)"
@@ -194,7 +221,7 @@ impl MetadataStore for AgentRelay {
             location: location.to_string(),
             content: body,
         });
-        match self.request(request_id, body).await? {
+        match self.request(tenant, request_id, body).await? {
             Reply::Written { error } if error.is_empty() => Ok(()),
             Reply::Written { error } => Err(AppError::internal(format!(
                 "agent could not write {location}: {error}"
@@ -203,13 +230,13 @@ impl MetadataStore for AgentRelay {
         }
     }
 
-    async fn read(&self, location: &str) -> AppResult<Vec<u8>> {
+    async fn read(&self, tenant: Tenant, location: &str) -> AppResult<Vec<u8>> {
         let request_id = new_request_id();
         let body = Out::ReadMetadata(ReadMetadata {
             request_id: request_id.clone(),
             location: location.to_string(),
         });
-        match self.request(request_id, body).await? {
+        match self.request(tenant, request_id, body).await? {
             Reply::Read { content, error } if error.is_empty() => Ok(content),
             Reply::Read { error, .. } => Err(AppError::internal(format!(
                 "agent could not read {location}: {error}"

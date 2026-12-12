@@ -22,6 +22,17 @@ ADR-016 (authentication) is open, so its default applies: static development tok
 curl -s http://127.0.0.1:8480/api/2.1/unity-catalog/catalogs -H 'Authorization: Bearer dev:alice'
 ```
 
+### Accounts in tokens (phase 5, in progress)
+
+From phase 5 (ADR-024) a token names the account too. Until the multi-account metastore ships, a token without an account part keeps working and means the development account the local stack seeds.
+
+| Token | Principal | Account | Workspace |
+| --- | --- | --- | --- |
+| `dev:<name>@<account>/` | `<name>` | `<account>` | the account's default workspace (the account console's calls) |
+| `dev:<name>@<account>/<workspace>` | `<name>` | `<account>` | `<workspace>` |
+
+The web console builds these from its sign-in. Platform staff use a separate token kind for the platform API only, and a BYOC deployment uses its own deployment token to pull its record and report health; neither is accepted anywhere else.
+
 Names need no provisioning. `<workspace>` is a workspace name; an unknown one is `UNAUTHENTICATED`, as is a missing or malformed token. Admin rights come from `LAKE_METASTORE_ADMINS` and `LAKE_ACCOUNT_ADMINS`, not from the token.
 
 **External or internal** matters for one rule: an external engine needs `EXTERNAL USE SCHEMA` before it receives storage credentials; a platform job worker acting for a principal does not. Use `dev:` for your own tools and `devjob:` only to imitate a job.

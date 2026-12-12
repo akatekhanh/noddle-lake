@@ -5,19 +5,40 @@
 //! lake.workspace_id set locally, so forced row-level security scopes every
 //! statement to the tenant (P-TENANT-01).
 
+mod account_admins;
+mod accounts;
+mod ai;
+mod ai_fleet;
+mod ai_rows;
+mod audit;
 mod backfill;
 mod catalogs;
 mod cleanups;
+mod computes;
+mod data_planes;
+mod fleet;
 mod grants;
 mod groups;
+mod identity;
+mod insights;
 mod jobs;
 mod marts;
+mod metastores;
+mod objects;
 mod oltp;
+mod oltp_daily;
 mod outbox;
+mod outbox_retry;
 mod policies;
 mod queue;
+mod secret_tombstones;
+mod system;
 mod tables;
+mod workflow_runs;
+mod workflow_schedule;
+mod workflows;
 mod workspaces;
+mod wsobjects;
 
 pub use backfill::backfill_subjects;
 
@@ -28,14 +49,27 @@ use async_trait::async_trait;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{Connection, Executor, PgConnection, PgPool, Postgres, Transaction};
 
+pub use accounts::PgAccounts;
+pub use ai_fleet::PgAiFleet;
+pub use audit::PgAuditLog;
+pub use data_planes::PgDataPlanes;
+pub use fleet::PgComputeFleet;
+pub use oltp_daily::PgOltpFleet;
 pub use outbox::PgOutboxRelay;
 pub use queue::PgJobQueue;
+pub use secret_tombstones::PgSecretTombstones;
+pub use system::PgSystemTables;
+pub use workflow_schedule::PgWorkflowSchedule;
 
-use crate::application::{AppError, AppResult};
-use crate::domain::Tenant;
+use lake_catalog::ports::{
+    CatalogRepository, CatalogUnitOfWork, GrantRepository, PolicyRepository, TableRepository,
+};
+use lake_kernel::application::{AppError, AppResult};
+use lake_kernel::domain::Tenant;
+use lake_kernel::ports::{GroupDirectory, PrincipalRepository, TupleOutbox, WorkspaceDirectory};
+
 use crate::ports::{
-    CatalogRepository, GrantRepository, GroupRepository, JobRepository, MartRepository,
-    OltpRepository, PolicyRepository, PrincipalRepository, TableRepository, TupleOutbox,
+    GroupRepository, JobRepository, MartRepository, MetastoreRepository, OltpRepository,
     UnitOfWork, UnitOfWorkFactory, WorkspaceRepository,
 };
 
@@ -135,7 +169,25 @@ pub struct PgUnitOfWork {
 }
 
 #[async_trait]
-impl UnitOfWork for PgUnitOfWork {
+impl lake_kernel::ports::UnitOfWork for PgUnitOfWork {
+    fn outbox(&mut self) -> &mut dyn TupleOutbox {
+        self
+    }
+    fn directory(&mut self) -> &mut dyn GroupDirectory {
+        self
+    }
+    fn principals(&mut self) -> &mut dyn PrincipalRepository {
+        self
+    }
+    fn tenancy(&mut self) -> &mut dyn WorkspaceDirectory {
+        self
+    }
+    async fn commit(self: Box<Self>) -> AppResult<()> {
+        self.tx.commit().await.map_err(db_err)
+    }
+}
+
+impl CatalogUnitOfWork for PgUnitOfWork {
     fn catalogs(&mut self) -> &mut dyn CatalogRepository {
         self
     }
@@ -145,6 +197,15 @@ impl UnitOfWork for PgUnitOfWork {
     fn grants(&mut self) -> &mut dyn GrantRepository {
         self
     }
+    fn policies(&mut self) -> &mut dyn PolicyRepository {
+        self
+    }
+    fn objects(&mut self) -> &mut dyn lake_catalog::ports::ObjectRepository {
+        self
+    }
+}
+
+impl UnitOfWork for PgUnitOfWork {
     fn jobs(&mut self) -> &mut dyn JobRepository {
         self
     }
@@ -157,19 +218,34 @@ impl UnitOfWork for PgUnitOfWork {
     fn marts(&mut self) -> &mut dyn MartRepository {
         self
     }
-    fn policies(&mut self) -> &mut dyn PolicyRepository {
-        self
-    }
-    fn principals(&mut self) -> &mut dyn PrincipalRepository {
-        self
-    }
     fn oltp(&mut self) -> &mut dyn OltpRepository {
         self
     }
-    fn outbox(&mut self) -> &mut dyn TupleOutbox {
+    fn computes(&mut self) -> &mut dyn crate::ports::ComputeRepository {
         self
     }
-    async fn commit(self: Box<Self>) -> AppResult<()> {
-        self.tx.commit().await.map_err(db_err)
+    fn metastores(&mut self) -> &mut dyn MetastoreRepository {
+        self
+    }
+    fn workflows(&mut self) -> &mut dyn crate::ports::WorkflowRepository {
+        self
+    }
+    fn query_history(&mut self) -> &mut dyn crate::ports::QueryHistoryRepository {
+        self
+    }
+    fn oltp_daily(&mut self) -> &mut dyn crate::ports::OltpDailyRepository {
+        self
+    }
+    fn identity(&mut self) -> &mut dyn crate::ports::IdentityRepository {
+        self
+    }
+    fn workspace_objects(&mut self) -> &mut dyn crate::ports::WorkspaceObjectRepository {
+        self
+    }
+    fn ai(&mut self) -> &mut dyn crate::ports::AiRepository {
+        self
+    }
+    fn account_admins(&mut self) -> &mut dyn crate::ports::AccountAdminRepository {
+        self
     }
 }

@@ -5,18 +5,39 @@ use uuid::Uuid;
 
 use super::MemUow;
 use super::repos::{dup, page};
-use crate::application::AppResult;
-use crate::domain::{AdminLevel, Group, Mart, MembershipDiff, Workspace};
-use crate::ports::*;
+use crate::domain::{Group, Mart, MembershipDiff, Workspace};
+use crate::ports::{GroupRepository, MartRepository, WorkspaceRepository};
+use lake_kernel::application::AppResult;
+use lake_kernel::domain::AdminLevel;
+use lake_kernel::ports::{GroupDirectory, StoredSubject};
 
 #[async_trait]
 impl WorkspaceRepository for MemUow {
+    async fn ensure_account(&mut self, _name: &str) -> AppResult<()> {
+        Ok(())
+    }
     async fn insert(&mut self, w: &Workspace) -> AppResult<()> {
         if self.work.workspaces.iter().any(|x| x.name == w.name) {
             return Err(dup());
         }
+        if self
+            .work
+            .workspaces
+            .iter()
+            .any(|x| x.deployment_name == w.deployment_name)
+        {
+            return Err(lake_kernel::application::AppError::AlreadyExists(format!(
+                "ALREADY_EXISTS: deployment_name {} is taken",
+                w.deployment_name
+            )));
+        }
         self.work.workspaces.push(w.clone());
         Ok(())
+    }
+    async fn usage(&mut self, since: chrono::DateTime<chrono::Utc>) -> AppResult<(i64, i64)> {
+        let all = &self.work.workspaces;
+        let recent = all.iter().filter(|w| w.created_at > since).count();
+        Ok((all.len() as i64, recent as i64))
     }
     async fn by_id(&mut self, id: Uuid) -> AppResult<Option<Workspace>> {
         Ok(self.work.workspaces.iter().find(|w| w.id == id).cloned())
@@ -99,14 +120,6 @@ impl GroupRepository for MemUow {
     async fn get(&mut self, id: Uuid) -> AppResult<Option<Group>> {
         Ok(self.work.groups.iter().find(|g| g.id == id).cloned())
     }
-    async fn id_by_name(&mut self, name: &str) -> AppResult<Option<Uuid>> {
-        Ok(self
-            .work
-            .groups
-            .iter()
-            .find(|g| g.display_name == name)
-            .map(|g| g.id))
-    }
     async fn insert(&mut self, g: &Group) -> AppResult<()> {
         if self
             .work
@@ -129,13 +142,6 @@ impl GroupRepository for MemUow {
         self.work.groups.retain(|g| g.id != id);
         Ok(())
     }
-    async fn is_member(&mut self, principal: &str, group: Uuid) -> AppResult<bool> {
-        Ok(self
-            .work
-            .groups
-            .iter()
-            .any(|g| g.id == group && g.members.contains(principal)))
-    }
     async fn held_by_user(&mut self, name: &str) -> AppResult<bool> {
         let user = |subject: &str| subject.starts_with("user:");
         let w = &self.work;
@@ -154,6 +160,25 @@ impl GroupRepository for MemUow {
             || w.tables.iter().any(|t| t.audit.owner == name)
             || w.jobs.iter().any(|j| j.owner == name)
             || w.instances.iter().any(|i| i.owner == name))
+    }
+}
+
+#[async_trait]
+impl GroupDirectory for MemUow {
+    async fn id_by_name(&mut self, name: &str) -> AppResult<Option<Uuid>> {
+        Ok(self
+            .work
+            .groups
+            .iter()
+            .find(|g| g.display_name == name)
+            .map(|g| g.id))
+    }
+    async fn is_member(&mut self, principal: &str, group: Uuid) -> AppResult<bool> {
+        Ok(self
+            .work
+            .groups
+            .iter()
+            .any(|g| g.id == group && g.members.contains(principal)))
     }
 }
 
@@ -187,5 +212,12 @@ impl MartRepository for MemUow {
             *x = m.clone();
         }
         Ok(())
+    }
+}
+
+#[async_trait]
+impl lake_kernel::ports::WorkspaceDirectory for MemUow {
+    async fn workspace_exists(&mut self, id: Uuid) -> AppResult<bool> {
+        Ok(WorkspaceRepository::by_id(self, id).await?.is_some())
     }
 }

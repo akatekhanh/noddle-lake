@@ -13,14 +13,17 @@
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::application::{AppError, AppResult, Core, resolve};
+use crate::application::Core;
 use crate::domain::oltp::{database_of, slot_of};
-use crate::domain::tuple::{object, user};
-use crate::domain::{
-    AuthzKind, CleanupTarget, Job, JobKind, OltpCleanup, RelationTuple, SyncedTable, TableFullName,
-    Tenant,
-};
-use crate::ports::{Completion, Consistency, UnitOfWork};
+use crate::domain::oltp_daily::OltpAction;
+use crate::domain::{CleanupTarget, Job, JobKind, OltpCleanup, SyncedTable};
+use crate::ports::{Completion, UnitOfWork};
+use lake_catalog::application::resolve;
+use lake_catalog::domain::TableFullName;
+use lake_kernel::application::{AppError, AppResult};
+use lake_kernel::domain::tuple::{object, user};
+use lake_kernel::domain::{AuthzKind, RelationTuple, Tenant};
+use lake_kernel::ports::Consistency;
 
 /// A serve_copy job's pinned copy (ADR-007).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,7 +62,14 @@ pub struct ChangeFeedSpec {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OltpProvisionSpec {
     pub database: String,
+    /// Drop the database; for a stop (`action`), refuse its connections.
     pub drop: bool,
+    /// Phase 8: a stop, start or backup of the instance (wire kinds
+    /// `oltp_state` and `oltp_backup`); None provisions or drops.
+    pub action: Option<OltpAction>,
+    /// agent.proto OltpProvision.backup_id: the backup a backup job writes
+    /// (its own job id) or a deletion removes; None for other actions.
+    pub backup_id: Option<Uuid>,
 }
 
 /// The agent spec of an internal job, rebuilt from its record.
@@ -71,6 +81,9 @@ pub struct InternalSpec {
     pub sync_table: Option<SyncTableSpec>,
     pub change_feed: Option<ChangeFeedSpec>,
     pub oltp_provision: Option<OltpProvisionSpec>,
+    pub system_export: Option<crate::application::system::SystemExportSpec>,
+    /// Phase 10: a vector_sync job's spec (agent.proto VectorSyncSpec).
+    pub vector_sync: Option<crate::application::ai::sync::VectorSyncSpec>,
 }
 
 /// Outcome of rebuilding an internal job's spec at claim time.
@@ -102,13 +115,21 @@ fn catalog_of(full_name: &str) -> String {
     full_name.split('.').next().unwrap_or_default().to_string()
 }
 
+/// The daily-use action of an oltp_provision job (phase 8), if any.
+pub fn action_of(job: &Job) -> Option<OltpAction> {
+    job.payload
+        .get("action")
+        .and_then(Value::as_str)
+        .and_then(OltpAction::parse)
+}
+
 fn refused(why: impl Into<String>) -> AppResult<Rebuilt> {
     Ok(Rebuilt::Refused(why.into()))
 }
 
-fn tenant_of(job: &Job) -> Tenant {
+fn tenant_of(job: &Job, account: Uuid) -> Tenant {
     Tenant {
-        account_id: Tenant::dev().account_id,
+        account_id: account,
         workspace_id: job.workspace_id,
     }
 }
@@ -116,17 +137,27 @@ fn tenant_of(job: &Job) -> Tenant {
 /// The spec of an internal job, from its record in the job's workspace, or
 /// why it can never run: its record is gone (a copy or apply queued before a
 /// delete cannot recreate what the cleanup drops), or a sync_table run fails
-/// its re-check (`sync_refusal`).
-pub async fn rebuild(core: &Core, job: &Job) -> AppResult<Rebuilt> {
-    let mut uow = core.begin(tenant_of(job)).await?;
+/// its re-check (`sync_refusal`). `account` is the job's (its placement).
+pub async fn rebuild(core: &Core, job: &Job, account: Uuid) -> AppResult<Rebuilt> {
+    let tenant = tenant_of(job, account);
+    let mut uow = core.begin(tenant).await?;
     if let Some(cleanup) = uow.oltp().cleanup(job.id).await? {
         return Ok(cleanup_spec(job, &cleanup));
     }
     match job.kind {
         JobKind::ServeCopy => serve_copy(uow.as_mut(), job).await,
-        JobKind::SyncTable => sync_table(core, uow.as_mut(), job).await,
+        JobKind::SyncTable => sync_table(core, uow.as_mut(), job, account).await,
         JobKind::ChangeFeed => change_feed(uow.as_mut(), job).await,
         JobKind::OltpProvision => provision(uow.as_mut(), job).await,
+        JobKind::SystemExport => crate::application::system::rebuild(core, job).await,
+        JobKind::VectorSync => {
+            // Commit the run-as principal's name: the AI gateway resolves the
+            // spec's data token to it (a rolled-back record answers 401).
+            let rebuilt =
+                crate::application::ai::sync::rebuild(core, uow.as_mut(), job, account).await?;
+            uow.commit().await?;
+            Ok(rebuilt)
+        }
         other => refused(format!("{} is not an internal job kind", other.as_str())),
     }
 }
@@ -172,6 +203,8 @@ fn cleanup_spec(job: &Job, c: &OltpCleanup) -> Rebuilt {
             spec.oltp_provision = Some(OltpProvisionSpec {
                 database,
                 drop: true,
+                action: None,
+                backup_id: None,
             });
         }
     }
@@ -198,7 +231,12 @@ async fn serve_copy(uow: &mut dyn UnitOfWork, job: &Job) -> AppResult<Rebuilt> {
     })))
 }
 
-async fn sync_table(core: &Core, uow: &mut dyn UnitOfWork, job: &Job) -> AppResult<Rebuilt> {
+async fn sync_table(
+    core: &Core,
+    uow: &mut dyn UnitOfWork,
+    job: &Job,
+    account: Uuid,
+) -> AppResult<Rebuilt> {
     let synced = match uuid(&job.payload, "synced_table_id") {
         Some(id) => uow.oltp().synced(id).await?,
         None => None,
@@ -209,7 +247,7 @@ async fn sync_table(core: &Core, uow: &mut dyn UnitOfWork, job: &Job) -> AppResu
     let Some(instance) = uow.oltp().instance(synced.instance_id).await? else {
         return refused("the database instance of this job was deleted");
     };
-    if let Some(why) = sync_refusal(core, uow, job, &synced).await? {
+    if let Some(why) = sync_refusal(core, uow, (job, account), &synced).await? {
         return refused(why);
     }
     Ok(Rebuilt::Granted(Box::new(InternalSpec {
@@ -260,10 +298,23 @@ async fn provision(uow: &mut dyn UnitOfWork, job: &Job) -> AppResult<Rebuilt> {
     let Some(instance) = instance.filter(|i| i.workspace_id == job.workspace_id) else {
         return refused("the database instance of this job was deleted");
     };
+    let action = action_of(job);
+    // A backup is its dump job: the backup id is the job's own id; a
+    // deletion names the backup it removes.
+    let backup_id = match action {
+        Some(OltpAction::Backup) => Some(job.id),
+        Some(OltpAction::DeleteBackup) => match uuid(&job.payload, "backup_id") {
+            Some(b) => Some(b),
+            None => return refused("the backup deletion names no backup"),
+        },
+        _ => None,
+    };
     Ok(Rebuilt::Granted(Box::new(InternalSpec {
         oltp_provision: Some(OltpProvisionSpec {
             database: instance.database(),
-            drop: false,
+            drop: matches!(action, Some(OltpAction::Stop | OltpAction::DeleteBackup)),
+            action,
+            backup_id,
         }),
         ..InternalSpec::default()
     })))
@@ -278,7 +329,7 @@ async fn provision(uow: &mut dyn UnitOfWork, job: &Job) -> AppResult<Rebuilt> {
 async fn sync_refusal(
     core: &Core,
     uow: &mut dyn UnitOfWork,
-    job: &Job,
+    (job, account): (&Job, Uuid),
     synced: &SyncedTable,
 ) -> AppResult<Option<String>> {
     let name = TableFullName::parse(&synced.source_table)?;
@@ -305,7 +356,7 @@ async fn sync_refusal(
     let manage = core
         .deps
         .authorizer
-        .check(&tuple, &context, Consistency::HigherConsistency)
+        .check(account, &tuple, &context, Consistency::HigherConsistency)
         .await?;
     if !manage {
         return Ok(Some(format!(
@@ -337,9 +388,15 @@ pub fn completion(job: &Job) -> Option<Completion> {
             synced_table_id: uuid(p, "synced_table_id")?,
             snapshot_id: p.get("snapshot_id")?.as_i64()?,
         }),
-        JobKind::OltpProvision => Some(Completion::Provisioned {
-            instance_id: uuid(p, "instance_id")?,
-        }),
+        JobKind::OltpProvision => match action_of(job) {
+            Some(OltpAction::Backup | OltpAction::DeleteBackup) => None,
+            Some(OltpAction::Stop) => Some(Completion::Stopped {
+                instance_id: uuid(p, "instance_id")?,
+            }),
+            Some(OltpAction::Start) | None => Some(Completion::Provisioned {
+                instance_id: uuid(p, "instance_id")?,
+            }),
+        },
         JobKind::ChangeFeed => {
             let lsn = job.result.as_ref()?.get("lsn")?.as_str()?;
             let valid = lsn.split_once('/').is_some_and(|(hi, lo)| {
@@ -351,6 +408,7 @@ pub fn completion(job: &Job) -> Option<Completion> {
                 lsn: lsn.to_string(),
             })
         }
+        JobKind::VectorSync => crate::application::ai::sync::completion(job),
         _ => None,
     }
 }

@@ -9,7 +9,7 @@ import { levelHint } from "./level-hint";
 
 /** Sidebar footer: switcher (caller's workspaces with levels, account console for admins) and user menu. */
 export function WorkspaceFooter({ current, collapsed }: { current: string; collapsed: boolean }) {
-  const { principal } = useSession();
+  const { principal, account } = useSession();
   const me = useCurrentPrincipal();
   const targets: SwitchTarget[] = (me.data?.workspaces ?? []).map((w) => ({
     id: w.id,
@@ -23,7 +23,7 @@ export function WorkspaceFooter({ current, collapsed }: { current: string; colla
   return (
     <>
       <ConsoleSwitcher caption="Workspace" current={current} targets={targets} collapsed={collapsed} />
-      <UserMenu principal={principal} collapsed={collapsed} onSignOut={() => void endSession()} />
+      <UserMenu principal={principal} context={account ? `Account ${account}` : undefined} collapsed={collapsed} onSignOut={() => void endSession()} />
     </>
   );
 }

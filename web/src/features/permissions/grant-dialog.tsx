@@ -13,10 +13,12 @@ type Props = {
   onOpenChange: (open: boolean) => void;
   type: SecurableType;
   fullName: string;
+  /** Restricts the offered privileges (the system catalog); absent: every privilege of the type. */
+  grantable?: readonly string[];
 };
 
 /** Grant one or more privileges to a user, service principal or account group. */
-export function GrantDialog({ open, onOpenChange, type, fullName }: Props) {
+export function GrantDialog({ open, onOpenChange, type, fullName, grantable }: Props) {
   const [principal, setPrincipal] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
   const [touched, setTouched] = useState(false);
@@ -85,7 +87,7 @@ export function GrantDialog({ open, onOpenChange, type, fullName }: Props) {
             {groups.data?.map((group) => <option key={group.id} value={group.displayName} />)}
           </datalist>
         </Field>
-        <PrivilegeChecklist type={type} selected={selected} onChange={setSelected} error={privilegeError} />
+        <PrivilegeChecklist type={type} selected={selected} onChange={setSelected} error={privilegeError} only={grantable} />
         {update.error ? <ErrorBanner error={update.error} /> : null}
       </form>
     </Dialog>

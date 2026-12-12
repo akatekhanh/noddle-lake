@@ -28,6 +28,9 @@ fn spec(kind: JobKind) -> JobSpec {
         sync_table: None,
         change_feed: None,
         oltp_provision: None,
+        system_export: None,
+        compute: None,
+        vector_sync: None,
     }
 }
 
@@ -128,6 +131,128 @@ fn cancel_reaches_only_running_jobs_and_reports_nothing() {
     let cancel = d.on_message(Inbound::Cancel { job_id: "a".into() });
     assert_eq!(cancel, vec![Action::Cancel("a".into())]);
     assert_eq!(d.on_finished("a", JobOutcome::Cancelled), None);
+}
+
+fn running(d: &mut Dispatcher, id: &str) {
+    d.on_message(offer(id));
+    d.on_message(Inbound::ClaimResult {
+        job_id: id.into(),
+        granted: true,
+        job: Some(Box::new(claimed(id, JobKind::Sql))),
+    });
+}
+
+fn renewed(ids: &[&str]) -> Inbound {
+    Inbound::LeaseRenewed {
+        job_ids: ids.iter().map(|s| s.to_string()).collect(),
+    }
+}
+
+fn succeeded() -> JobOutcome {
+    JobOutcome::Succeeded {
+        summary: serde_json::json!({}),
+    }
+}
+
+#[test]
+fn a_job_left_out_of_lease_renewed_is_stopped_and_never_reported() {
+    let mut d = Dispatcher::new(3, "t");
+    d.hello();
+    running(&mut d, "a");
+    running(&mut d, "b");
+    d.heartbeat();
+    // Claimed after the heartbeat went out: not in its answer, not lost.
+    running(&mut d, "c");
+    let actions = d.on_message(renewed(&["a"]));
+    assert_eq!(actions, vec![Action::LeaseLost("b".into())]);
+    // A lost job is not renewed again, still takes its slot, and its
+    // result (even a success) is never sent: no second completion.
+    let Outbound::Heartbeat {
+        running_job_ids,
+        free_slots,
+    } = d.heartbeat()
+    else {
+        panic!("heartbeat")
+    };
+    assert_eq!(running_job_ids, vec!["a".to_string(), "c".to_string()]);
+    assert_eq!(free_slots, 0);
+    assert!(d.on_message(offer("b")).is_empty(), "still winding down");
+    assert_eq!(d.on_finished("b", succeeded()), None);
+    assert!(matches!(
+        d.on_finished("a", succeeded()),
+        Some(Outbound::Complete { .. })
+    ));
+    assert_eq!(d.free_slots(), 2);
+}
+
+#[test]
+fn lease_answers_without_a_heartbeat_or_after_a_new_session_change_nothing() {
+    let mut d = Dispatcher::new(2, "t");
+    d.hello();
+    running(&mut d, "a");
+    assert!(d.on_message(renewed(&[])).is_empty(), "nothing was asked");
+    d.heartbeat();
+    // The stream died before the answer; the new session forgets the ask.
+    d.hello();
+    assert!(d.on_message(renewed(&[])).is_empty());
+    assert!(matches!(
+        d.on_finished("a", succeeded()),
+        Some(Outbound::Complete { .. })
+    ));
+}
+
+#[test]
+fn a_refused_agent_abandons_every_running_job_silently() {
+    let mut d = Dispatcher::new(3, "t");
+    d.hello();
+    running(&mut d, "a");
+    running(&mut d, "b");
+    d.on_message(offer("c"));
+    let mut abandoned = d.abandon_all();
+    abandoned.sort();
+    assert_eq!(abandoned, vec!["a".to_string(), "b".to_string()]);
+    assert!(d.abandon_all().is_empty(), "already abandoned");
+    assert_eq!(d.on_finished("a", succeeded()), None);
+    let failed = JobOutcome::Failed {
+        error: "x".into(),
+        retryable: true,
+    };
+    assert_eq!(d.on_finished("b", failed), None);
+    assert_eq!(d.free_slots(), 3, "the claim in flight is forgotten too");
+}
+
+#[test]
+fn results_carry_the_claims_attempt() {
+    let mut d = Dispatcher::new(2, "t");
+    d.hello();
+    for (id, attempt) in [("a", 3), ("b", 2)] {
+        d.on_message(offer(id));
+        let mut job = claimed(id, JobKind::Sql);
+        job.attempt = attempt;
+        d.on_message(Inbound::ClaimResult {
+            job_id: id.into(),
+            granted: true,
+            job: Some(Box::new(job)),
+        });
+    }
+    assert!(d.reports("a"));
+    assert_eq!(
+        d.on_finished("a", succeeded()),
+        Some(Outbound::Complete {
+            job_id: "a".into(),
+            attempt: 3,
+            result_json: "{}".into(),
+        })
+    );
+    let failed = JobOutcome::Failed {
+        error: "x".into(),
+        retryable: true,
+    };
+    assert!(matches!(
+        d.on_finished("b", failed),
+        Some(Outbound::Fail { attempt: 2, .. })
+    ));
+    assert!(!d.reports("a"), "finished jobs report nothing more");
 }
 
 #[derive(Default)]
@@ -237,6 +362,21 @@ async fn sql_errors_name_the_category_and_retry_only_transient_ones() {
         fail: Some(WorkerErrorKind::CommitConflict),
     };
     let out = executor(conflict, Arc::default())
+        .execute(&claimed("a", JobKind::Sql), no_cancel(), &NoProgress)
+        .await;
+    assert!(matches!(
+        out,
+        JobOutcome::Failed {
+            retryable: true,
+            ..
+        }
+    ));
+    // A commit DuckDB could not complete (TransactionContext Error) uses the
+    // job's remaining attempts instead of failing it at attempt 1.
+    let transient = FakeWorker {
+        fail: Some(WorkerErrorKind::Transient),
+    };
+    let out = executor(transient, Arc::default())
         .execute(&claimed("a", JobKind::Sql), no_cancel(), &NoProgress)
         .await;
     assert!(matches!(

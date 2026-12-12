@@ -2,21 +2,24 @@
 //! serving engine at a pinned snapshot by a `serve_copy` job; data tokens let
 //! a browser call the query gateway directly (data_paths.dashboard_query).
 
+use crate::domain::data_plane::PlaneUrls;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::catalogs::PageRequest;
+use super::Core;
 use super::jobs::{DEFAULT_MAX_ATTEMPTS, enqueue};
-use super::paging::PageCursor;
-use super::{AppError, AppResult, Core, Missing, resolve};
 use crate::domain::token::data_token_expiry;
-use crate::domain::{
-    AuthzKind, DataTokenClaims, JobKind, Mart, Name, Principal, Table, TableFullName,
-};
+use crate::domain::{DataTokenClaims, JobKind, Mart};
 use crate::ports::UnitOfWork;
+use lake_catalog::application::resolve;
+use lake_catalog::domain::{Table, TableFullName};
+use lake_kernel::application::PageRequest;
+use lake_kernel::application::paging::PageCursor;
+use lake_kernel::application::{AppError, AppResult, Missing};
+use lake_kernel::domain::{AuthzKind, Name, Principal};
 
 pub const MAX_MARTS: usize = 1000;
 
@@ -33,6 +36,8 @@ pub struct DataToken {
     pub token: String,
     pub expires_at: DateTime<Utc>,
     pub gateway_url: String,
+    /// The AI gateway's URL; None when the account has no ai product.
+    pub ai_gateway_url: Option<String>,
 }
 
 #[derive(Clone)]
@@ -162,13 +167,38 @@ impl ServingService {
         // resolvePolicies reads the name behind the token's id from here.
         let mut uow = self.core.begin(p.tenant).await?;
         uow.principals().record(p.id(), &p.name).await?;
+        let plane = uow.workspaces().by_id(p.tenant.workspace_id).await?;
         uow.commit().await?;
-        let claims = DataTokenClaims::new(p.id(), p.tenant.workspace_id, expires_at.timestamp());
+        let urls = self.plane_urls(plane.and_then(|w| w.data_plane_id)).await?;
+        // The gateway checks in the caller's own store (ADR-024).
+        let account = super::tenancy::load(&self.core, p.tenant.account_id).await?;
+        let ai_gateway = account.has_product(crate::domain::Product::Ai);
+        let store = account.fga_store.ok_or_else(|| {
+            lake_kernel::application::AppError::internal("the account has no authorization store")
+        })?;
+        let claims = DataTokenClaims::new(p.id(), p.tenant.workspace_id, expires_at.timestamp())
+            .in_account(p.tenant.account_id, &store);
+        let settings = &self.core.deps.settings;
         Ok(DataToken {
             token: self.core.deps.tokens.sign_data(&claims)?,
             expires_at,
-            gateway_url: self.core.deps.settings.gateway_url.clone(),
+            gateway_url: urls
+                .gateway_url
+                .unwrap_or_else(|| settings.gateway_url.clone()),
+            ai_gateway_url: ai_gateway.then(|| {
+                urls.ai_gateway_url
+                    .unwrap_or_else(|| settings.ai_gateway_url.clone())
+            }),
         })
+    }
+
+    /// The gateway URLs of the plane a workspace runs on (None: defaults).
+    async fn plane_urls(&self, plane: Option<Uuid>) -> AppResult<PlaneUrls> {
+        let Some(id) = plane else {
+            return Ok(PlaneUrls::default());
+        };
+        let plane = self.core.deps.tenancy.planes.get(id).await?;
+        Ok(plane.map(|pl| pl.urls).unwrap_or_default())
     }
 
     async fn queue_copy(

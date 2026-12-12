@@ -69,3 +69,19 @@ export async function fetchAllPages<T>(
   } while (token);
   return items;
 }
+
+/**
+ * Every resource of a SCIM list, page by page: startIndex is 1-based and the
+ * server may return fewer than `count`, so stop at totalResults or an empty page.
+ */
+export async function fetchAllScim<T>(fetchPage: (startIndex: number) => Promise<{ Resources?: T[]; totalResults?: number }>): Promise<T[]> {
+  const items: T[] = [];
+  // Bounded, so a server that ignores startIndex cannot loop the console.
+  for (let pages = 0; pages < 100; pages++) {
+    const page = await fetchPage(items.length + 1);
+    const resources = page.Resources ?? [];
+    items.push(...resources);
+    if (resources.length === 0 || items.length >= (page.totalResults ?? items.length)) break;
+  }
+  return items;
+}

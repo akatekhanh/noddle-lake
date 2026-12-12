@@ -8,6 +8,8 @@ type Props = {
   selected: string[];
   onChange: (next: string[]) => void;
   error?: string | null;
+  /** Offer only these privileges (e.g. the system catalog's grantable list). */
+  only?: readonly string[];
 };
 
 /**
@@ -15,8 +17,8 @@ type Props = {
  * the privileges it covers; MANAGE and the EXTERNAL USE privileges stay
  * separate because ALL PRIVILEGES never includes them.
  */
-export function PrivilegeChecklist({ type, selected, onChange, error }: Props) {
-  const rules = privilegesFor(type);
+export function PrivilegeChecklist({ type, selected, onChange, error, only }: Props) {
+  const rules = privilegesFor(type).filter((rule) => !only || only.includes(rule.name));
   const all = selected.includes("ALL PRIVILEGES");
   const covered = coveredByAll(type);
 
@@ -39,7 +41,7 @@ export function PrivilegeChecklist({ type, selected, onChange, error }: Props) {
               <label className="flex items-start gap-2 py-0.5 text-[13px]" title={rule.note ?? undefined}>
                 <input
                   type="checkbox"
-                  className="mt-0.5 accent-ochre"
+                  className="mt-0.5 accent-accent"
                   checked={selected.includes(rule.name) || subsumed}
                   disabled={subsumed}
                   onChange={(event) => toggle(rule.name, event.target.checked)}

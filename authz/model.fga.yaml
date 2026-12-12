@@ -237,8 +237,17 @@ tests:
         object: catalog:c
         assertions: { can_browse: true, can_use_catalog: false, can_manage: false }
       - user: user:browser
+        object: catalog:c
+        assertions: { can_read_metadata: true }
+      - user: user:browser
+        object: schema:s
+        assertions: { can_read_metadata: true, can_use_schema: false, can_create_table: false }
+      - user: user:browser
         object: table:t
-        assertions: { can_select: false }
+        assertions: { can_read_metadata: true, can_select: false, can_modify: false, can_manage: false }
+      - user: user:browser
+        object: table:t2
+        assertions: { can_read_metadata: true, can_select: false }
 
   - name: metastore admin manages everything but reads nothing
     tuples:
@@ -445,6 +454,55 @@ tests:
         assertions:
           can_view: [job:ja]
 
+  - name: workflow ladder; CAN_MANAGE_RUN runs and cancels but does not edit (AC-WF-03)
+    tuples:
+      - { user: account:wfacc, relation: account, object: workspace:wfw }
+      - { user: workspace:wfw, relation: workspace, object: workflow:wf }
+      - { user: user:wfowner, relation: owner, object: workflow:wf }
+      - { user: user:wfmanage, relation: g_can_manage, object: workflow:wf }
+      - { user: user:wfrun, relation: g_can_manage_run, object: workflow:wf }
+      - { user: user:wfview, relation: g_can_view, object: workflow:wf }
+      - { user: group:wfwatchers#member, relation: g_can_view, object: workflow:wf }
+      - { user: user:wfwendy, relation: member, object: group:wfwatchers }
+      - { user: user:wfadmin, relation: admin, object: workspace:wfw }
+      # A task job of the workflow, owned by the workflow's owner.
+      - { user: workflow:wf, relation: workflow, object: job:wfj }
+      - { user: user:wfowner, relation: owner, object: job:wfj }
+    check:
+      - user: user:wfowner
+        object: workflow:wf
+        assertions: { owner: true, can_manage: true, can_manage_run: true, can_view: true }
+      - user: user:wfmanage
+        object: workflow:wf
+        assertions: { owner: false, can_manage: true, can_manage_run: true, can_view: true }
+      - user: user:wfrun
+        object: workflow:wf
+        assertions: { owner: false, can_manage: false, can_manage_run: true, can_view: true }
+      - user: user:wfview
+        object: workflow:wf
+        assertions: { can_manage: false, can_manage_run: false, can_view: true }
+      - user: user:wfwendy
+        object: workflow:wf
+        assertions: { can_manage_run: false, can_view: true }
+      - user: user:wfadmin
+        object: workflow:wf
+        assertions: { owner: false, can_manage: true, can_view: true }
+      - user: user:wfstranger
+        object: workflow:wf
+        assertions: { can_view: false }
+      - user: user:wfrun
+        object: job:wfj
+        assertions: { owner: false, can_manage: false, can_manage_run: true, can_view: true }
+      - user: user:wfmanage
+        object: job:wfj
+        assertions: { can_manage: true }
+      - user: user:wfview
+        object: job:wfj
+        assertions: { can_manage_run: false, can_view: true }
+      - user: user:wfstranger
+        object: job:wfj
+        assertions: { can_view: false }
+
   - name: list objects follows the same rules (AC-LIST-01 at the model level)
     tuples:
       - { user: user:lister, relation: g_use_catalog, object: catalog:c }
@@ -640,3 +698,329 @@ tests:
       - user: user:downer
         object: database_instance:d2
         assertions: { can_own: false, can_manage: false, can_use: false }
+
+  - name: compute ladder CAN_USE < CAN_MONITOR < CAN_MANAGE < IS_OWNER, workspace admins manage, default compute for members (workspace_objects compute)
+    tuples:
+      - { user: workspace:wc, relation: workspace, object: compute:c }
+      - { user: user:cowner, relation: owner, object: compute:c }
+      - { user: user:cmanage, relation: g_can_manage, object: compute:c }
+      - { user: user:cmonitor, relation: g_can_monitor, object: compute:c }
+      - { user: group:cusers#member, relation: g_can_use, object: compute:c }
+      - { user: user:cgina, relation: member, object: group:cusers }
+      - { user: user:cadmin, relation: admin, object: workspace:wc }
+      - { user: user:cplain, relation: member, object: workspace:wc }
+      - { user: user:cowner, relation: member, object: workspace:wc }
+      - { user: user:cmanage, relation: member, object: workspace:wc }
+      - { user: user:cmonitor, relation: member, object: workspace:wc }
+      - { user: user:cgina, relation: member, object: workspace:wc }
+      - { user: user:cowner, relation: caller, object: workspace:wc }
+      - { user: user:cmanage, relation: caller, object: workspace:wc }
+      - { user: user:cmonitor, relation: caller, object: workspace:wc }
+      - { user: user:cgina, relation: caller, object: workspace:wc }
+      - { user: user:cadmin, relation: caller, object: workspace:wc }
+      - { user: user:cplain, relation: caller, object: workspace:wc }
+      # The workspace's default compute: every member may use it.
+      - { user: workspace:wc, relation: workspace, object: compute:default }
+      - { user: workspace:wc#member, relation: g_can_use, object: compute:default }
+      # A compute of another workspace: owning it is not enough from wc.
+      - { user: workspace:wo, relation: workspace, object: compute:c2 }
+      - { user: user:cowner, relation: owner, object: compute:c2 }
+    check:
+      - user: user:cowner
+        object: compute:c
+        assertions: { can_own: true, can_manage: true, can_monitor: true, can_use: true }
+      - user: user:cmanage
+        object: compute:c
+        assertions: { can_own: false, can_manage: true, can_monitor: true, can_use: true }
+      - user: user:cmonitor
+        object: compute:c
+        assertions: { can_own: false, can_manage: false, can_monitor: true, can_use: true }
+      - user: user:cgina
+        object: compute:c
+        assertions: { can_manage: false, can_monitor: false, can_use: true }
+      - user: user:cadmin
+        object: compute:c
+        assertions: { can_own: false, can_manage: true, can_use: true }
+      - user: user:cplain
+        object: compute:c
+        assertions: { can_use: false }
+      - user: user:cplain
+        object: compute:default
+        assertions: { can_own: false, can_manage: false, can_monitor: false, can_use: true }
+      - user: user:cadmin
+        object: compute:default
+        assertions: { can_manage: true }
+      - user: user:cowner
+        object: compute:c2
+        assertions: { can_own: false, can_manage: false, can_use: false }
+
+  - name: serving endpoint ladder CAN_VIEW < CAN_QUERY < CAN_MANAGE, creator and workspace admins manage, own workspace only (workspace_objects serving_endpoint)
+    tuples:
+      - { user: workspace:wai, relation: workspace, object: serving_endpoint:e }
+      - { user: user:screator, relation: owner, object: serving_endpoint:e }
+      - { user: user:squery, relation: g_can_query, object: serving_endpoint:e }
+      - { user: group:sviewers#member, relation: g_can_view, object: serving_endpoint:e }
+      - { user: user:sviewer, relation: member, object: group:sviewers }
+      - { user: user:sadmin, relation: admin, object: workspace:wai }
+      - { user: user:screator, relation: member, object: workspace:wai }
+      - { user: user:squery, relation: member, object: workspace:wai }
+      - { user: user:sviewer, relation: member, object: workspace:wai }
+      - { user: user:splain, relation: member, object: workspace:wai }
+      - { user: user:screator, relation: caller, object: workspace:wai }
+      - { user: user:squery, relation: caller, object: workspace:wai }
+      - { user: user:sviewer, relation: caller, object: workspace:wai }
+      - { user: user:sadmin, relation: caller, object: workspace:wai }
+      - { user: user:splain, relation: caller, object: workspace:wai }
+      # An endpoint of another workspace: owning it is not enough from wai.
+      - { user: workspace:wother, relation: workspace, object: serving_endpoint:e2 }
+      - { user: user:screator, relation: owner, object: serving_endpoint:e2 }
+    check:
+      - user: user:screator
+        object: serving_endpoint:e
+        assertions: { can_manage: true, can_query: true, can_view: true }
+      - user: user:squery
+        object: serving_endpoint:e
+        assertions: { can_manage: false, can_query: true, can_view: true }
+      - user: user:sviewer
+        object: serving_endpoint:e
+        assertions: { can_manage: false, can_query: false, can_view: true }
+      - user: user:sadmin
+        object: serving_endpoint:e
+        assertions: { can_manage: true, can_query: true }
+      - user: user:splain
+        object: serving_endpoint:e
+        assertions: { can_manage: false, can_query: false, can_view: false }
+      - user: user:screator
+        object: serving_endpoint:e2
+        assertions: { can_manage: false, can_query: false, can_view: false }
+
+  - name: vector search endpoint ladder CAN_USE < CAN_MANAGE, creator and workspace admins manage (workspace_objects vector_search_endpoint)
+    tuples:
+      - { user: workspace:wai, relation: workspace, object: vector_search_endpoint:v }
+      - { user: user:vcreator, relation: owner, object: vector_search_endpoint:v }
+      - { user: user:vuser, relation: g_can_use, object: vector_search_endpoint:v }
+      - { user: user:vadmin, relation: admin, object: workspace:wai }
+      - { user: user:vcreator, relation: member, object: workspace:wai }
+      - { user: user:vuser, relation: member, object: workspace:wai }
+      - { user: user:vplain, relation: member, object: workspace:wai }
+      - { user: user:vcreator, relation: caller, object: workspace:wai }
+      - { user: user:vuser, relation: caller, object: workspace:wai }
+      - { user: user:vadmin, relation: caller, object: workspace:wai }
+      - { user: user:vplain, relation: caller, object: workspace:wai }
+    check:
+      - user: user:vcreator
+        object: vector_search_endpoint:v
+        assertions: { can_manage: true, can_use: true }
+      - user: user:vuser
+        object: vector_search_endpoint:v
+        assertions: { can_manage: false, can_use: true }
+      - user: user:vadmin
+        object: vector_search_endpoint:v
+        assertions: { can_manage: true, can_use: true }
+      - user: user:vplain
+        object: vector_search_endpoint:v
+        assertions: { can_manage: false, can_use: false }
+
+  # Phase 9 (AC-UC-01, AC-UC-02, AC-ID-01): the rest of the UC privilege
+  # model, identity roles and the new workspace objects.
+  - name: READ METADATA on the metastore reaches every object's metadata but no data (AC-UC-02)
+    tuples:
+      - { user: schema:s, relation: parent, object: volume:v }
+      - { user: schema:s, relation: parent, object: function:f }
+      - { user: schema:s, relation: parent, object: registered_model:rm }
+      - { user: metastore:m, relation: parent, object: storage_credential:sc }
+      - { user: metastore:m, relation: parent, object: external_location:el }
+      - { user: metastore:m, relation: parent, object: connection:cn }
+      - { user: metastore:m, relation: parent, object: service_credential:svc }
+      - { user: user:rmeta, relation: g_read_metadata, object: metastore:m }
+      - { user: user:rmeta, relation: caller, object: workspace:w }
+    check:
+      - user: user:rmeta
+        object: catalog:c
+        assertions: { can_browse: true, can_read_metadata: true, can_use_catalog: false }
+      - user: user:rmeta
+        object: schema:s
+        assertions: { can_read_metadata: true, can_use_schema: false }
+      - user: user:rmeta
+        object: table:t
+        assertions: { can_read_metadata: true, can_select: false }
+      - user: user:rmeta
+        object: volume:v
+        assertions: { can_read_metadata: true, can_read_volume: false }
+      - user: user:rmeta
+        object: function:f
+        assertions: { can_read_metadata: true, can_execute: false }
+      - user: user:rmeta
+        object: registered_model:rm
+        assertions: { can_read_metadata: true, can_execute: false }
+      - user: user:rmeta
+        object: storage_credential:sc
+        assertions: { can_read_metadata: true, can_read_files: false }
+      - user: user:rmeta
+        object: external_location:el
+        assertions: { can_read_metadata: true, can_read_files: false }
+      - user: user:rmeta
+        object: connection:cn
+        assertions: { can_read_metadata: true, can_use_connection: false }
+      - user: user:rmeta
+        object: service_credential:svc
+        assertions: { can_read_metadata: true, can_access: false }
+
+  - name: ALL PRIVILEGES never includes MANAGE, READ METADATA or EXTERNAL USE (AC-UC-02)
+    tuples:
+      - { user: schema:s, relation: parent, object: volume:v }
+      - { user: metastore:m, relation: parent, object: external_location:el }
+      - { user: user:all9, relation: g_all, object: volume:v }
+      - { user: user:all9, relation: g_all, object: external_location:el }
+      - { user: user:all9, relation: caller, object: workspace:w }
+    check:
+      - user: user:all9
+        object: volume:v
+        assertions: { can_read_metadata: false, can_manage: false, can_read_volume: false }
+      - user: user:all9
+        object: external_location:el
+        assertions: { can_read_files: true, can_manage: false, can_external_use_location: false }
+
+  - name: an owner holds everything on its object except EXTERNAL USE (AC-UC-02)
+    tuples:
+      - { user: schema:s, relation: parent, object: volume:v }
+      - { user: schema:s, relation: parent, object: registered_model:rm }
+      - { user: metastore:m, relation: parent, object: external_location:el }
+      - { user: user:own9, relation: owner, object: volume:v }
+      - { user: user:own9, relation: owner, object: registered_model:rm }
+      - { user: user:own9, relation: owner, object: external_location:el }
+      - { user: user:own9, relation: g_use_catalog, object: catalog:c }
+      - { user: user:own9, relation: g_use_schema, object: schema:s }
+      - { user: user:own9, relation: caller, object: workspace:w }
+    check:
+      - user: user:own9
+        object: volume:v
+        assertions: { can_read_volume: true, can_write_volume: true, can_manage: true, can_apply_tag: true, can_read_metadata: true }
+      - user: user:own9
+        object: registered_model:rm
+        assertions: { can_execute: true, can_create_model_version: true, can_manage: true }
+      - user: user:own9
+        object: external_location:el
+        assertions: { can_read_files: true, can_write_files: true, can_create_external_volume: true, can_manage: true, can_external_use_location: false }
+      - user: user:own9
+        object: schema:s
+        assertions: { can_external_use_schema: false }
+
+  - name: creating phase-9 objects needs the create privilege and usage on the ancestors (AC-UC-01)
+    tuples:
+      - { user: metastore:m, relation: parent, object: storage_credential:sc }
+      - { user: user:cv_bare, relation: g_create_volume, object: schema:s }
+      - { user: user:cv_ok, relation: g_create_volume, object: schema:s }
+      - { user: user:cv_ok, relation: g_use_schema, object: schema:s }
+      - { user: user:cv_ok, relation: g_use_catalog, object: catalog:c }
+      - { user: user:cf_cat, relation: g_create_function, object: catalog:c }
+      - { user: user:cf_cat, relation: g_use_catalog, object: catalog:c }
+      - { user: user:cf_cat, relation: g_use_schema, object: catalog:c }
+      - { user: user:msc, relation: g_create_storage_credential, object: metastore:m }
+      - { user: user:madm9, relation: admin, object: metastore:m }
+      - { user: user:cv_bare, relation: caller, object: workspace:w }
+      - { user: user:cv_ok, relation: caller, object: workspace:w }
+      - { user: user:cf_cat, relation: caller, object: workspace:w }
+      - { user: user:msc, relation: caller, object: workspace:w }
+      - { user: user:madm9, relation: caller, object: workspace:w }
+    check:
+      - user: user:cv_bare
+        object: schema:s
+        assertions: { can_create_volume: false }
+      - user: user:cv_ok
+        object: schema:s
+        assertions: { can_create_volume: true, can_create_function: false }
+      - user: user:cf_cat
+        object: schema:s2
+        assertions: { can_create_function: true, can_create_volume: false }
+      - user: user:msc
+        object: metastore:m
+        assertions: { can_create_storage_credential: true, can_create_external_location: false, can_create_service_credential: false }
+      - user: user:madm9
+        object: metastore:m
+        assertions: { can_create_connection: true, can_create_service_credential: true }
+      - user: user:madm9
+        object: storage_credential:sc
+        assertions: { can_manage: true, can_read_metadata: true, can_read_files: false }
+
+  - name: group and service principal roles are not ladders; account admins manage them (AC-ID-01)
+    tuples:
+      - { user: user:acc_admin, relation: admin, object: account:acct9 }
+      - { user: account:acct9, relation: account, object: group:g9 }
+      - { user: user:gmgr, relation: manager, object: group:g9 }
+      - { user: user:gmem, relation: member, object: group:g9 }
+      - { user: user:gas, relation: assumer, object: group:g9 }
+      - { user: account:acct9, relation: account, object: service_principal:sp9 }
+      - { user: user:spm, relation: manager, object: service_principal:sp9 }
+      - { user: user:spu, relation: sp_user, object: service_principal:sp9 }
+    check:
+      - user: user:acc_admin
+        object: group:g9
+        assertions: { can_group_manager: true, can_group_assumer: false }
+      - user: user:gmgr
+        object: group:g9
+        assertions: { can_group_manager: true, can_group_assumer: false }
+      - user: user:gmem
+        object: group:g9
+        assertions: { can_group_manager: false, can_group_assumer: true }
+      - user: user:gas
+        object: group:g9
+        assertions: { can_group_assumer: true }
+      - user: user:acc_admin
+        object: service_principal:sp9
+        assertions: { can_service_principal_manager: true, can_service_principal_user: false }
+      - user: user:spm
+        object: service_principal:sp9
+        assertions: { can_service_principal_manager: true, can_service_principal_user: false }
+      - user: user:spu
+        object: service_principal:sp9
+        assertions: { can_service_principal_manager: false, can_service_principal_user: true }
+
+  - name: compute policies, secret scopes and the tokens object (workspace_objects, AC-PERM-01)
+    tuples:
+      - { user: user:wsa9, relation: admin, object: workspace:w }
+      - { user: workspace:w, relation: workspace, object: compute_policy:cp }
+      - { user: user:cpu, relation: g_can_use, object: compute_policy:cp }
+      - { user: workspace:w, relation: workspace, object: secret_scope:ss }
+      - { user: user:sso, relation: owner, object: secret_scope:ss }
+      - { user: user:ssr, relation: g_read, object: secret_scope:ss }
+      - { user: user:ssw, relation: g_write, object: secret_scope:ss }
+      - { user: workspace:w, relation: workspace, object: tokens:w }
+      - { user: user:tku, relation: g_can_use, object: tokens:w }
+      - { user: user:wsa9, relation: caller, object: workspace:w }
+      - { user: user:cpu, relation: caller, object: workspace:w }
+      - { user: user:sso, relation: caller, object: workspace:w }
+      - { user: user:ssr, relation: caller, object: workspace:w }
+      - { user: user:ssw, relation: caller, object: workspace:w }
+      - { user: user:tku, relation: caller, object: workspace:w }
+    check:
+      - user: user:wsa9
+        object: compute_policy:cp
+        assertions: { can_use: true }
+      - user: user:cpu
+        object: compute_policy:cp
+        assertions: { can_use: true }
+      - user: user:a
+        object: compute_policy:cp
+        assertions: { can_use: false }
+      - user: user:sso
+        object: secret_scope:ss
+        assertions: { can_manage: true, can_write: true, can_read: true }
+      - user: user:ssw
+        object: secret_scope:ss
+        assertions: { can_manage: false, can_write: true, can_read: true }
+      - user: user:ssr
+        object: secret_scope:ss
+        assertions: { can_manage: false, can_write: false, can_read: true }
+      - user: user:wsa9
+        object: secret_scope:ss
+        assertions: { can_manage: true }
+      - user: user:tku
+        object: tokens:w
+        assertions: { can_use: true, can_manage: false }
+      - user: user:wsa9
+        object: tokens:w
+        assertions: { can_use: true, can_manage: true }
+      - user: user:a
+        object: tokens:w
+        assertions: { can_use: false }

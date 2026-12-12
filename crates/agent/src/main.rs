@@ -5,21 +5,25 @@
 //! its workers attach, and serves the metastore's metadata relay. It never
 //! listens on a non-loopback address.
 
+use lake_agent::adapters::ai_gateway::AiGateway;
+use lake_agent::adapters::backups::{DirBackups, S3Backups};
 use lake_agent::adapters::clickhouse::ClickHouse;
 use lake_agent::adapters::control::runtime::AgentRuntime;
 use lake_agent::adapters::control::tls::TlsMaterial;
 use lake_agent::adapters::faults::{ExitAfterLakeCommit, SlowBackfill};
 use lake_agent::adapters::metastore::Metastore;
+use lake_agent::adapters::payload_spool::PayloadDir;
 use lake_agent::adapters::proxy::grant::GrantVerifier;
 use lake_agent::adapters::proxy::{CatalogProxy, listen};
 use lake_agent::adapters::secrets::ReaderPasswords;
+use lake_agent::adapters::statement_log::StatementLogDir;
 use lake_agent::adapters::storage::s3::S3Files;
 use lake_agent::adapters::storage::sts::StsMinter;
 use lake_agent::adapters::worker::ProcessWorker;
 use lake_agent::application::dispatcher::Dispatcher;
 use lake_agent::application::executor::JobExecutor;
 use lake_agent::config::{AgentConfig, HybridConfig};
-use lake_agent::ports::MetadataFiles;
+use lake_agent::ports::{BackupStore, MetadataFiles};
 use lake_oltp::adapters::StaticServer;
 use std::sync::Arc;
 
@@ -42,6 +46,15 @@ async fn start_hybrid(config: &AgentConfig, hybrid: &HybridConfig) -> anyhow::Re
     })
 }
 
+/// Backups go to the data plane's bucket when the agent holds its storage
+/// identity (hybrid), to LAKE_OLTP_BACKUP_DIR otherwise.
+fn backup_store(config: &AgentConfig) -> Arc<dyn BackupStore> {
+    match &config.hybrid {
+        Some(h) => Arc::new(S3Backups(S3Files::new(h.storage.clone()))),
+        None => Arc::new(DirBackups::new(config.backup_dir.clone())),
+    }
+}
+
 fn executor(config: &AgentConfig, catalog_base: &str) -> anyhow::Result<JobExecutor> {
     let http = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(300))
@@ -56,15 +69,31 @@ fn executor(config: &AgentConfig, catalog_base: &str) -> anyhow::Result<JobExecu
         config.clickhouse.clone(),
         ReaderPasswords::new(config.serving_secret_dir.clone()),
     );
-    let tables = Metastore::new(http, &config.metastore_url);
+    let tables = Metastore::new(http.clone(), &config.metastore_url);
+    // vector_sync is always offered: vector-column indexes need no gateway,
+    // and an unreachable gateway fails a text index retryably.
+    let embedder = AiGateway::new(http, &config.ai_gateway_url);
     let mut executor = JobExecutor::new(
         Arc::new(worker),
         Arc::new(serving),
         Arc::new(tables),
         config.work_root.clone(),
-    );
+    )
+    .with_embedder(Arc::new(embedder));
+    if let Some(dir) = config.payload_dir.clone() {
+        executor = executor.with_spool(Arc::new(PayloadDir::new(dir)));
+    }
+    // The statement log: read by query.history exports, written with the
+    // statements of sql jobs (AC-INS-01).
+    let statement_log = Arc::new(StatementLogDir::new(config.history_dir.clone()));
+    executor = executor
+        .with_archive(statement_log.clone())
+        .with_journal(statement_log);
     if let Some(oltp) = config.oltp.clone() {
-        executor = executor.with_oltp(Arc::new(StaticServer::new(oltp)));
+        let server = Arc::new(StaticServer::new(oltp));
+        executor = executor
+            .with_oltp(server.clone())
+            .with_daily(server, backup_store(config));
     }
     match config.test_fault.as_deref() {
         Some("exit_after_lake_commit") => {

@@ -485,7 +485,7 @@ function renderDeploymentModes() {
   );
   const body = [
     `The deployment mode decides where each plane runs; the code is the same in every mode (P-DEPLOY-01). ${code('ours')} means our cloud account, ${code('customer')} the customer's.`,
-    '![Deployment modes: where the control, governance and data planes run in SaaS, hybrid and BYOC](/diagrams/deployment-modes.svg)',
+    '![Deployment modes: where the control and data planes run in SaaS, hybrid and BYOC](/diagrams/deployment-modes.svg)',
     '## Modes',
     offerings,
     '## Component placement',
@@ -520,7 +520,7 @@ function renderGlossary() {
   const sm = spec.state_machine;
   const body = [
     'Terms used across these docs, taken from the contracts.',
-    '![Architecture: control, governance and data planes and their components](/diagrams/architecture.svg)',
+    '![Architecture: the control and data planes and their components](/diagrams/architecture.svg)',
     '## Planes',
     table(
       ['Plane', 'Holds'],

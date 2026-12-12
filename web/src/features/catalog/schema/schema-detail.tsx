@@ -8,22 +8,25 @@ import { formatTimestamp } from "@/lib/format";
 import { fullName } from "../paths";
 import { useCatalogHref } from "../use-catalog-href";
 import { useSchema } from "../queries";
+import { SYSTEM_GRANTABLE, SystemCatalogNote, SystemChip, useIsSystemCatalog } from "../system/system-catalog";
 import { DetailsList } from "../shared/details-list";
 import { QueryFailure } from "../shared/query-state";
 import { useDetailTab } from "../shared/use-detail-tab";
+import { FunctionsList, ModelsList, VolumesList } from "../objects/object-lists";
 import { TablesList } from "./tables-list";
 
-const TABS = ["tables", "details", "permissions"] as const;
+const TABS = ["tables", "volumes", "functions", "models", "details", "permissions"] as const;
 
 export function SchemaDetail({ catalog, schema }: { catalog: string; schema: string }) {
   const info = useSchema(catalog, schema);
   const [tab, setTab] = useDetailTab(TABS, "tables");
   const name = fullName(catalog, schema);
   const catalogHref = useCatalogHref();
+  const system = useIsSystemCatalog(catalog);
   const eyebrow = (
     <>
       Schema in{" "}
-      <Link href={catalogHref(catalog)} className="underline decoration-parchment underline-offset-2 hover:decoration-ochre">
+      <Link href={catalogHref(catalog)} className="underline decoration-border underline-offset-2 hover:decoration-accent">
         {catalog}
       </Link>
     </>
@@ -48,26 +51,42 @@ export function SchemaDetail({ catalog, schema }: { catalog: string; schema: str
         description={data?.comment}
         facts={
           data ? (
-            <span>
-              Owner <span className="font-medium text-ink">{data.owner}</span>
-            </span>
+            <>
+              <span>
+                Owner <span className="font-medium text-ink">{data.owner}</span>
+              </span>
+              {system ? <SystemChip /> : null}
+            </>
           ) : (
             <Skeleton className="h-4 w-32" />
           )
         }
       />
+      {system ? <SystemCatalogNote /> : null}
       <Tabs
         aria-label="Schema sections"
         value={tab}
         onValueChange={setTab}
         items={[
           { value: "tables", label: "Tables" },
+          { value: "volumes", label: "Volumes" },
+          { value: "functions", label: "Functions" },
+          { value: "models", label: "Models" },
           { value: "details", label: "Details" },
           { value: "permissions", label: "Permissions" },
         ]}
       >
         <TabPanel value="tables">
           <TablesList catalog={catalog} schema={schema} />
+        </TabPanel>
+        <TabPanel value="volumes">
+          <VolumesList catalog={catalog} schema={schema} />
+        </TabPanel>
+        <TabPanel value="functions">
+          <FunctionsList catalog={catalog} schema={schema} />
+        </TabPanel>
+        <TabPanel value="models">
+          <ModelsList catalog={catalog} schema={schema} />
         </TabPanel>
         <TabPanel value="details">
           {data ? (
@@ -86,7 +105,7 @@ export function SchemaDetail({ catalog, schema }: { catalog: string; schema: str
           )}
         </TabPanel>
         <TabPanel value="permissions">
-          <PermissionsPanel type="schema" fullName={name} owner={data?.owner} />
+          <PermissionsPanel type="schema" fullName={name} owner={data?.owner} grantable={system ? SYSTEM_GRANTABLE : undefined} />
         </TabPanel>
       </Tabs>
     </>

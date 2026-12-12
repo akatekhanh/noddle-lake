@@ -89,7 +89,11 @@ use std::sync::Arc;
 async fn no_connected_agent_is_an_internal_error() {
     let relay = AgentRelay::new(Duration::from_secs(1));
     let err = relay
-        .write("s3://lake/x/metadata/1.metadata.json", created_metadata())
+        .write(
+            Tenant::dev(),
+            "s3://lake/x/metadata/1.metadata.json",
+            created_metadata(),
+        )
         .await;
     assert!(matches!(err, Err(AppError::Internal(_))));
 }
@@ -100,9 +104,18 @@ async fn relays_only_iceberg_table_metadata_without_statistics() {
     let relay = Arc::new(AgentRelay::new(Duration::from_secs(5)));
     let seen = agent(&relay, succeed);
     let location = "s3://lake/metastore/a/b/t/metadata/00001.metadata.json";
-    relay.write(location, created_metadata()).await.unwrap();
-    relay.write(location, committed_metadata()).await.unwrap();
-    assert_eq!(relay.read(location).await.unwrap(), b"{}".to_vec());
+    relay
+        .write(Tenant::dev(), location, created_metadata())
+        .await
+        .unwrap();
+    relay
+        .write(Tenant::dev(), location, committed_metadata())
+        .await
+        .unwrap();
+    assert_eq!(
+        relay.read(Tenant::dev(), location).await.unwrap(),
+        b"{}".to_vec()
+    );
 
     let relayed = seen.lock().unwrap().clone();
     assert_eq!(relayed.len(), 3);
@@ -130,7 +143,9 @@ async fn refuses_manifests_and_statistics_before_sending() {
         serde_json::to_vec(&manifest).unwrap(),
         b"Obj\x01avro".to_vec(),
     ] {
-        let refused = relay.write("s3://lake/x/m.json", content).await;
+        let refused = relay
+            .write(Tenant::dev(), "s3://lake/x/m.json", content)
+            .await;
         assert!(matches!(refused, Err(AppError::Internal(_))));
     }
     assert!(seen.lock().unwrap().is_empty());
@@ -141,7 +156,11 @@ async fn a_silent_agent_times_out_and_a_closed_one_is_skipped() {
     let relay = Arc::new(AgentRelay::new(Duration::from_millis(200)));
     let _seen = agent(&relay, silent);
     let late = relay
-        .write("s3://lake/x/1.metadata.json", created_metadata())
+        .write(
+            Tenant::dev(),
+            "s3://lake/x/1.metadata.json",
+            created_metadata(),
+        )
         .await;
     assert!(matches!(late, Err(AppError::Internal(_))));
     assert!(lock(&relay.pending).is_empty());
@@ -151,7 +170,11 @@ async fn a_silent_agent_times_out_and_a_closed_one_is_skipped() {
     drop(rx);
     let seen = agent(&relay, succeed);
     relay
-        .write("s3://lake/x/2.metadata.json", created_metadata())
+        .write(
+            Tenant::dev(),
+            "s3://lake/x/2.metadata.json",
+            created_metadata(),
+        )
         .await
         .unwrap();
     assert_eq!(seen.lock().unwrap().len(), 1);

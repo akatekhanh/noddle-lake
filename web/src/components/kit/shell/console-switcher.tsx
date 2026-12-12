@@ -22,7 +22,7 @@ export function ConsoleSwitcher({ caption, current, targets, collapsed }: Props)
       <Menu.Trigger
         aria-label={`${caption}: ${current}`}
         className={cn(
-          "flex h-9 w-full items-center gap-2 rounded-md border border-parchment bg-background px-2 text-left hover:bg-parchment/60",
+          "flex h-9 w-full items-center gap-2 rounded-md border border-border bg-surface px-2 text-left hover:bg-subtle",
           collapsed && "justify-center px-0",
         )}
       >
@@ -38,10 +38,10 @@ export function ConsoleSwitcher({ caption, current, targets, collapsed }: Props)
         )}
       </Menu.Trigger>
       <Menu.Portal>
-        <Menu.Content side="top" align="start" sideOffset={6} className="z-50 max-h-80 min-w-56 overflow-y-auto rounded-md border border-parchment bg-background p-1 shadow-pop">
+        <Menu.Content side="top" align="start" sideOffset={6} className="z-50 max-h-80 min-w-56 overflow-y-auto rounded-md border border-border bg-surface p-1 shadow-pop">
           {groups.map((group, index) => (
             <Menu.Group key={group}>
-              {index > 0 ? <Menu.Separator className="my-1 h-px bg-parchment" /> : null}
+              {index > 0 ? <Menu.Separator className="my-1 h-px bg-subtle" /> : null}
               <Menu.Label className="px-2 py-1 text-[10px] tracking-wider text-muted uppercase">{group}</Menu.Label>
               {targets
                 .filter((t) => t.group === group)
@@ -49,9 +49,9 @@ export function ConsoleSwitcher({ caption, current, targets, collapsed }: Props)
                   <Menu.Item key={target.id} asChild>
                     <Link
                       href={target.href}
-                      className="flex h-7 cursor-default items-center gap-2 rounded px-2 text-[13px] text-foreground outline-none data-[highlighted]:bg-parchment"
+                      className="flex h-7 cursor-default items-center gap-2 rounded px-2 text-[13px] text-foreground outline-none data-[highlighted]:bg-subtle"
                     >
-                      <Check aria-hidden className={cn("size-3.5 text-ochre-deep", !target.current && "invisible")} />
+                      <Check aria-hidden className={cn("size-3.5 text-ink", !target.current && "invisible")} />
                       <span className="min-w-0 flex-1 truncate">{target.label}</span>
                       {target.hint ? <span className="text-[11px] text-muted">{target.hint}</span> : null}
                     </Link>

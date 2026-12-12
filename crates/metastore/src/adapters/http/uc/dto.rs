@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::domain::{Catalog, Metastore, PrivilegeAssignment, Schema, Table};
+use lake_catalog::domain::{Catalog, Metastore, Schema, Table};
+use lake_kernel::domain::PrivilegeAssignment;
 
 fn ms(t: chrono::DateTime<chrono::Utc>) -> i64 {
     t.timestamp_millis()
@@ -24,6 +25,10 @@ pub struct PageQuery {
 pub struct MetastoreSummary {
     pub metastore_id: String,
     pub name: String,
+    /// Phase 5: the metastore admin (absent on a pre-phase-5 metastore).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    pub region: Option<String>,
 }
 
 impl From<Metastore> for MetastoreSummary {
@@ -31,6 +36,8 @@ impl From<Metastore> for MetastoreSummary {
         MetastoreSummary {
             metastore_id: m.id.to_string(),
             name: m.name,
+            owner: None,
+            region: None,
         }
     }
 }
@@ -56,6 +63,8 @@ pub struct CatalogInfo {
     pub storage_location: String,
     pub isolation_mode: &'static str,
     pub browse_only: bool,
+    /// SYSTEM_CATALOG for the read-only system catalog, else MANAGED_CATALOG.
+    pub catalog_type: &'static str,
     pub created_at: i64,
     pub created_by: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -66,6 +75,11 @@ pub struct CatalogInfo {
 
 impl From<Catalog> for CatalogInfo {
     fn from(c: Catalog) -> Self {
+        let catalog_type = if lake_catalog::domain::system::is_system_catalog(&c.name) {
+            "SYSTEM_CATALOG"
+        } else {
+            "MANAGED_CATALOG"
+        };
         CatalogInfo {
             id: c.id.to_string(),
             name: c.name,
@@ -76,6 +90,7 @@ impl From<Catalog> for CatalogInfo {
             storage_root: c.storage_root,
             isolation_mode: c.isolation_mode.as_str(),
             browse_only: false,
+            catalog_type,
             created_at: ms(c.audit.created_at),
             created_by: c.audit.created_by,
             updated_at: c.audit.updated_at.map(ms),
@@ -323,10 +338,10 @@ pub struct UpdatePermissions {
 }
 
 impl UpdatePermissions {
-    pub fn into_changes(self) -> Vec<crate::application::permissions::RawChange> {
+    pub fn into_changes(self) -> Vec<lake_catalog::application::permissions::RawChange> {
         self.changes
             .into_iter()
-            .map(|c| crate::application::permissions::RawChange {
+            .map(|c| lake_catalog::application::permissions::RawChange {
                 principal: c.principal,
                 add: c.add,
                 remove: c.remove,

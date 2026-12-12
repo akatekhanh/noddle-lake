@@ -48,6 +48,8 @@ tonic-prost-build = "0.14"
 
 [dev-dependencies]
 toml = "0.8"
+# tests/system_sql_duckdb.rs: the system-export SQL on the DuckDB lake-worker bundles.
+duckdb = { version = "=1.20001.0", features = ["bundled"] }
 lake-oltp = { path = "../oltp", features = ["test-support"] }
 
 [lints]

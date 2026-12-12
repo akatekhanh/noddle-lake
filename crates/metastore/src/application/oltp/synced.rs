@@ -8,15 +8,15 @@ use super::{
     MAX_OLTP_ITEMS, OltpService, current_snapshot, instance_by_id, instance_by_name, parse_id,
     queue, queue_cleanup,
 };
-use crate::application::catalogs::PageRequest;
-use crate::application::paging::PageCursor;
-use crate::application::{AppError, AppResult, Missing, resolve};
 use crate::domain::oltp::pg_table;
-use crate::domain::{
-    AuthzKind, CleanupTarget, DatabaseInstance, JobKind, Principal, SyncMode, SyncedTable, Table,
-    TableFullName,
-};
+use crate::domain::{CleanupTarget, DatabaseInstance, JobKind, SyncMode, SyncedTable};
 use crate::ports::UnitOfWork;
+use lake_catalog::application::resolve;
+use lake_catalog::domain::{Table, TableFullName};
+use lake_kernel::application::PageRequest;
+use lake_kernel::application::paging::PageCursor;
+use lake_kernel::application::{AppError, AppResult, Missing};
+use lake_kernel::domain::{AuthzKind, Principal};
 
 #[derive(Clone, Debug)]
 pub struct CreateSyncedTable {

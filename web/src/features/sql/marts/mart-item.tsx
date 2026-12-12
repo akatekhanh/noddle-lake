@@ -25,13 +25,13 @@ export function MartItem({ mart, onQuery }: Props) {
   }, [status, stale, invalidate]);
 
   return (
-    <li className="flex items-start gap-2 border-b border-parchment px-3 py-2 last:border-b-0">
+    <li className="flex items-start gap-2 border-b border-border px-3 py-2 last:border-b-0">
       <div className="min-w-0 flex-1">
         <button
           type="button"
           onClick={() => onQuery(mart)}
           title={`Query ${mart.name}`}
-          className="block max-w-full truncate font-mono text-[13px] font-medium text-ink hover:underline hover:decoration-ochre"
+          className="block max-w-full truncate font-mono text-[13px] font-medium text-ink hover:text-accent hover:underline"
         >
           {mart.name}
         </button>

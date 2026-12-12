@@ -3,7 +3,13 @@
 //! openapi operations marked `x-served-by: query_gateway`.
 
 use super::cors::{self, CorsPolicy};
-use crate::application::query::{QueryError, QueryRequest, QueryService};
+use super::http_statements::{
+    self as statements, CANCEL, CREDENTIALS, PROFILE, STATEMENT, STATEMENTS,
+};
+use crate::application::credentials::CredentialService;
+use crate::application::query::{QueryError, QueryRequest, QueryService, UNAVAILABLE_MESSAGE};
+use crate::application::secrets::SecretService;
+use crate::application::statements::StatementService;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -14,7 +20,25 @@ use serde_json::Value;
 use std::sync::Arc;
 
 /// (method, path) of every route, paths as served (openapi path under /api).
-pub const ROUTES: &[(&str, &str)] = &[("POST", "/api/1.0/lake/query")];
+pub const ROUTES: &[(&str, &str)] = &[
+    ("POST", "/api/1.0/lake/query"),
+    ("POST", STATEMENTS),
+    ("GET", STATEMENT),
+    ("POST", CANCEL),
+    ("GET", PROFILE),
+    ("POST", CREDENTIALS),
+    ("PUT", super::http_secrets::SECRETS),
+    ("DELETE", super::http_secrets::SECRET),
+    ("PUT", super::http_secrets::CONNECTION_SECRETS),
+];
+
+/// Every use case the gateway serves.
+pub struct Services {
+    pub query: Arc<QueryService>,
+    pub statements: Arc<StatementService>,
+    pub credentials: Arc<CredentialService>,
+    pub secrets: Arc<SecretService>,
+}
 
 /// runServingQuery request body.
 #[derive(Debug, Deserialize)]
@@ -49,10 +73,13 @@ pub struct ErrorBody {
 }
 
 /// The gateway's routes behind the CORS allowlist (`cors::apply`).
-pub fn router(service: Arc<QueryService>, cors: Arc<CorsPolicy>) -> Router {
+pub fn router(services: Services, cors: Arc<CorsPolicy>) -> Router {
     Router::new()
         .route(ROUTES[0].1, post(run_query))
-        .with_state(service)
+        .with_state(services.query)
+        .merge(statements::statements(services.statements))
+        .merge(statements::credential(services.credentials))
+        .merge(super::http_secrets::secrets(services.secrets))
         .layer(axum::middleware::from_fn_with_state(cors, cors::apply))
 }
 
@@ -98,26 +125,49 @@ async fn run_query(
     }
 }
 
-fn bearer(headers: &HeaderMap) -> Option<String> {
+pub(super) fn bearer(headers: &HeaderMap) -> Option<String> {
     let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
     let token = value.strip_prefix("Bearer ")?.trim();
     (!token.is_empty()).then(|| token.to_string())
 }
 
-fn error(e: QueryError) -> Response {
+pub(super) fn error(e: QueryError) -> Response {
     let (status, error_code) = match &e {
         QueryError::Unauthenticated(_) => (StatusCode::UNAUTHORIZED, "UNAUTHENTICATED"),
         QueryError::PermissionDenied(_) => (StatusCode::FORBIDDEN, "PERMISSION_DENIED"),
         QueryError::Invalid(_) => (StatusCode::BAD_REQUEST, "INVALID_PARAMETER_VALUE"),
         QueryError::NotFound(_) => (StatusCode::NOT_FOUND, "NOT_FOUND"),
-        QueryError::Unavailable(_) => (StatusCode::SERVICE_UNAVAILABLE, "INTERNAL_ERROR"),
+        QueryError::FailedPrecondition(_) => (StatusCode::BAD_REQUEST, "FAILED_PRECONDITION"),
+        QueryError::Unavailable(_) => (StatusCode::SERVICE_UNAVAILABLE, "TEMPORARILY_UNAVAILABLE"),
     };
-    if status == StatusCode::SERVICE_UNAVAILABLE {
-        tracing::warn!("serving query failed: {e}");
-    }
+    let message = if let QueryError::Unavailable(detail) = &e {
+        tracing::warn!(%detail, "gateway call failed: dependency unavailable");
+        UNAVAILABLE_MESSAGE.to_string()
+    } else {
+        e.to_string()
+    };
     let body = ErrorBody {
         error_code,
-        message: e.to_string(),
+        message,
     };
     (status, Json(body)).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_outage_is_temporarily_unavailable_without_detail() {
+        let response = error(QueryError::Unavailable(
+            "check timed out at 10.0.0.1".into(),
+        ));
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let bytes = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error_code"], "TEMPORARILY_UNAVAILABLE");
+        assert_eq!(body["message"], UNAVAILABLE_MESSAGE);
+    }
 }

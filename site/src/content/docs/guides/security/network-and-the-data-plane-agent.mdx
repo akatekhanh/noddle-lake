@@ -57,7 +57,7 @@ In hybrid and BYOC the agent dials out on port 443. Where each side runs:
 
 ## Egress
 
-- The control and governance planes are meant to connect out only through one guarded dialler that refuses loopback, link-local, cloud metadata and private ranges unless allow-listed, and never to customer data sources (P-EGRESS-01, proposed; not built).
+- The control plane, metastore included, is meant to connect out only through one guarded dialler that refuses loopback, link-local, cloud metadata and private ranges unless allow-listed, and never to customer data sources (P-EGRESS-01, proposed; not built).
 - Job workers are meant to run in a per-job sandbox with no network except the agent's catalog proxy and the storage endpoint (ADR-020, open). Today a worker is a local process; inside it, DuckDB's external access is turned off after the catalog is attached and its configuration is locked, which narrows what SQL can reach but is not a sandbox (R-08).
 
 ## Next steps

@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
-import { adminPrincipal } from "./helpers";
+import { qaAdmin } from "./helpers";
 import { areaShot, signIn, workspaceWithSchema } from "./workloads";
+import { qa, qaShot } from "./qa";
 
 // Smoke over the real dev stack with a connected lake-agent, the query
 // gateway and ClickHouse: a SQL job creates and fills a table, a mart copies
@@ -12,8 +13,9 @@ const CREATE = [
 ].join("\n");
 
 test("a SQL job fills a table that a mart serves to the SQL area", async ({ page, request }, testInfo) => {
+  qa(testInfo, "jobs-sql-marts", "SQL job succeeds, a mart serves the table, the SQL area queries it through the gateway");
   test.setTimeout(240_000);
-  const admin = adminPrincipal();
+  const admin = qaAdmin();
   const suffix = `${testInfo.project.name}_${Date.now().toString(36)}`;
   const workspace = `ws_${suffix}`;
   const catalog = `c_${suffix}`;
@@ -75,6 +77,7 @@ test("a SQL job fills a table that a mart serves to the SQL area", async ({ page
   await expect(grid.getByRole("cell", { name: "NULL" })).toBeVisible();
   await expect(page.getByRole("status").filter({ hasText: "3 rows" })).toBeVisible();
   await areaShot(page, testInfo, "sql", "03-results");
+  await qaShot(page, testInfo, "jobs-sql-marts", grid);
 
   // Ctrl+Enter runs an edited query; a non-SELECT is refused with the gateway's reason.
   const editor = page.getByLabel("SQL", { exact: true });

@@ -18,16 +18,16 @@ type Props = {
 export function Tabs({ value, onValueChange, items, children, ...aria }: Props) {
   return (
     <RadixTabs.Root value={value} onValueChange={onValueChange} activationMode="manual">
-      <RadixTabs.List aria-label={aria["aria-label"]} className="mb-4 flex gap-4 overflow-x-auto border-b border-parchment">
+      <RadixTabs.List aria-label={aria["aria-label"]} className="mb-4 flex gap-4 overflow-x-auto border-b border-border">
         {items.map((item) => (
           <RadixTabs.Trigger
             key={item.value}
             value={item.value}
-            className="-mb-px flex h-9 items-center gap-1.5 border-b-2 border-transparent text-[13px] whitespace-nowrap text-muted hover:text-foreground data-[state=active]:border-ochre data-[state=active]:font-medium data-[state=active]:text-ink"
+            className="-mb-px flex h-9 items-center gap-1.5 border-b-2 border-transparent text-[13px] whitespace-nowrap text-muted hover:text-foreground data-[state=active]:border-accent data-[state=active]:font-medium data-[state=active]:text-ink"
           >
             {item.label}
             {item.count !== undefined ? (
-              <span className="rounded bg-parchment px-1 text-[11px] text-foreground tabular-nums">{item.count}</span>
+              <span className="rounded bg-subtle px-1 text-[11px] text-foreground tabular-nums">{item.count}</span>
             ) : null}
           </RadixTabs.Trigger>
         ))}

@@ -10,6 +10,11 @@ service AgentControl {
   // The agent opens the stream and sends Hello first. The control plane answers with
   // Welcome, then pushes JobOffer / CancelJob; the agent sends claims, progress and
   // results. The stream ending releases nothing by itself: leases expire on their own.
+  // Refusals (business-spec tenancy.data_planes, R-11): an identity (the
+  // client certificate CN) that is not registered to a data plane, or was
+  // revoked, gets status PERMISSION_DENIED; a second stream for an identity
+  // already connected gets ALREADY_EXISTS. Both are re-checked on every
+  // heartbeat; a revoke closes the stream.
   rpc Connect(stream AgentMessage) returns (stream ControlMessage);
 }
 
@@ -65,7 +70,9 @@ message LeaseRenewed {
 // A pending job the agent may claim. Offers are hints; only ClaimResult.granted counts.
 message JobOffer {
   string job_id = 1;
-  string kind = 2; // "sql", "serve_copy", "sync_table", "change_feed" or "oltp_provision"
+  string kind = 2; // "sql", "serve_copy", "sync_table", "change_feed", "oltp_provision", "oltp_state", "oltp_backup", "system_export" or "vector_sync" (offered only to agents whose Hello lists the "vector_sync" capability)
+  string compute_id = 3; // phase 6: an agent only claims jobs of computes placed on its data plane
+  string engine = 4;     // phase 6: an agent without that engine's runtime ignores the offer
 }
 
 // pending -> running (business-spec action claim_job). At most one agent wins (AC-JOB-01).
@@ -93,7 +100,57 @@ message JobSpec {
   string catalog_token = 7;
   SyncTable sync_table = 8;          // kind "sync_table"
   ChangeFeed change_feed = 9;        // kind "change_feed"
-  OltpProvision oltp_provision = 10; // kind "oltp_provision"
+  OltpProvision oltp_provision = 10; // kinds "oltp_provision", "oltp_state" and "oltp_backup"
+  SystemExport system_export = 11;   // kind "system_export"
+  // Phase 6 (business-spec compute, ADR-027): the compute the job runs on.
+  // Absent = the workspace's default DuckDB compute with today's limits.
+  ComputeSpec compute = 12;
+  VectorSyncSpec vector_sync = 13;   // kind "vector_sync" (phase 10)
+  StreamIngestSpec stream_ingest = 14; // kind "stream_ingest" (ADR-031)
+}
+
+// ADR-031 (business-spec streaming): append Kafka-protocol topics to one bronze
+// table. The agent fetches from the broker (the worker has no network) from the
+// offset after the table's last one per partition up to the high watermark seen
+// at start, and appends rows and offsets in one commit. Broker secrets come from
+// the data plane's connection secret store; they are never in this message.
+message StreamIngestSpec {
+  string connection = 1;              // KAFKA connection name
+  map<string, string> options = 2;    // the connection's non-secret options
+  repeated string topics = 3;
+  string target_table = 4;            // catalog.schema.table
+  string format = 5;                  // "raw" or "json"
+  string starting_offsets = 6;        // "earliest" or "latest"
+  uint64 max_records = 7;
+}
+
+// Phase 10 (business-spec ai.vector_search): rebuild a vector index from its
+// source table at a pinned snapshot. Text is embedded through the data plane's
+// AI gateway with data_token (the index creator's); vectors never leave the
+// data plane.
+message VectorSyncSpec {
+  string index_id = 1;
+  string source_catalog = 2;
+  string source_table = 3;        // schema.table inside source_catalog
+  int64 snapshot_id = 4;
+  string primary_key = 5;
+  string source_column = 6;       // text column, or a vector column when embedding_dimension > 0 and no endpoint
+  string index_catalog = 7;
+  string index_table = 8;
+  string embedding_endpoint = 9;  // serving endpoint name; empty for a vector column
+  uint32 embedding_dimension = 10;
+  string data_token = 11;         // short-lived; never logged
+}
+
+// The compute a job runs on. The worker applies threads and memory_gb
+// (compute.sizes); engine selects the runtime - "duckdb" today, "spark" and
+// "trino" only for managed computes once ADR-028 is decided.
+message ComputeSpec {
+  string compute_id = 1;
+  string engine = 2;          // "duckdb", "spark" or "trino"
+  string size = 3;            // compute.sizes name
+  uint32 threads = 4;
+  uint32 memory_gb = 5;
 }
 
 // Copy one lake table into the serving engine at a pinned Iceberg snapshot (ADR-007).
@@ -132,10 +189,40 @@ message ChangeFeed {
   bool backfill = 7;
 }
 
+// Merge one batch of the platform's own records into a system table
+// (business-spec system_catalog). run_as is the reserved principal "system" and
+// catalog is the system catalog. The agent creates the schema and the table when
+// missing (each its own commit, only when missing), then runs one MERGE on
+// key_columns (changed matched rows are updated, others inserted) as the batch's
+// one data commit, so a replayed batch leaves the same table. Only agents
+// whose Hello lists the "system_export" capability are offered these jobs.
+message SystemExport {
+  string table = 1;                    // <schema>.<table> inside the catalog, e.g. "access.audit"
+  repeated SystemColumn columns = 2;   // the table's columns, in order
+  repeated string key_columns = 3;     // MERGE key, a subset of columns
+  string rows_json = 4;                // JSON array of objects keyed by column name; never empty
+}
+
+// A system-table column. type is one of "string", "long", "int", "boolean" or
+// "timestamp". In rows_json: long and int are JSON integers (int fits 32 bits),
+// boolean a JSON bool, timestamp an RFC 3339 string, string a JSON string (a JSON
+// document such as request_params is serialized into one); a missing key or null
+// is NULL, and a key column is never NULL. Names match [a-z_][a-z0-9_]*.
+message SystemColumn {
+  string name = 1;
+  string type = 2;
+}
+
 // Create (or drop, when drop is set) the Postgres database behind an instance.
+// Phase 8 daily operations reuse this message: kind "oltp_state" stops
+// (drop = true: revoke CONNECT, end sessions) or starts (drop = false) the
+// database; kind "oltp_backup" dumps it to oltp-backups/<ws>/<database>/<job id>.sql
+// in the data plane's backup storage; with drop = true it deletes backup_id's
+// dump instead (retention expiry). The backup id is the dump job's id.
 message OltpProvision {
   string database = 1;
   bool drop = 2;
+  string backup_id = 3;   // kind "oltp_backup": the backup (= its dump job id) to write, or with drop = true to delete
 }
 
 // Hybrid only (architecture.yaml#components.data_plane_agent). The metastore holds no
@@ -184,12 +271,17 @@ message JobProgress {
   string job_id = 1;
   string message = 2;
   double fraction = 3;        // 0..1, or negative when unknown
+  uint32 attempt = 4;         // the claim's attempt (ClaimResult.attempt); 0 = sent by an older agent
 }
 
 // running -> succeeded
 message CompleteJob {
   string job_id = 1;
   string result_json = 2;     // small summary only; never table data (P-BOUNDARY-01)
+  // The claim's attempt. The control plane ignores a result whose attempt is not the
+  // job's current one (a stale result of an earlier claim by the same agent); 0 = an
+  // older agent, accepted while it holds the lease.
+  uint32 attempt = 3;
 }
 
 // running -> failed (or pending again while attempts remain)
@@ -197,6 +289,7 @@ message FailJob {
   string job_id = 1;
   string error = 2;           // no row values (M2 stays in the data plane)
   bool retryable = 3;
+  uint32 attempt = 4;         // as CompleteJob.attempt
 }
 
 message CancelJob {

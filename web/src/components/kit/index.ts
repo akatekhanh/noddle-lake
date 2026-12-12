@@ -27,8 +27,10 @@ export { Toolbar } from "./toolbar";
 // Console shell building blocks (shared by the account and workspace consoles).
 export { AreaPlaceholder } from "./shell/area-placeholder";
 export { BrandMark } from "./shell/brand-mark";
+export { LakeMark } from "./shell/lake-mark";
 export { ConsoleFrame } from "./shell/console-frame";
 export { ConsoleSwitcher } from "./shell/console-switcher";
 export { PageBody } from "./shell/page-body";
 export { UserMenu } from "./shell/user-menu";
+export { usePersistentValue } from "./shell/use-persistent-value";
 export { isActiveHref, navItems, type ConsoleArea, type NavItem, type SwitchTarget } from "./shell/types";

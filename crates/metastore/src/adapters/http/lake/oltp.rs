@@ -11,9 +11,9 @@ use super::super::AppState;
 use super::super::auth::Caller;
 use super::super::error::UcError;
 use super::super::uc::dto::{PermissionsList, UpdatePermissions};
-use crate::application::catalogs::PageRequest;
 use crate::application::oltp::{CreateChangeFeed, CreateInstance, CreateSyncedTable};
 use crate::domain::{ChangeFeed, DatabaseInstance, SyncedTable};
+use lake_kernel::application::PageRequest;
 
 #[derive(Deserialize)]
 pub struct CreateInstanceRequest {
@@ -59,6 +59,8 @@ pub struct InstanceDto {
     pub database: String,
     pub last_job_id: String,
     pub created_at: i64,
+    pub capacity: String,
+    pub backup_retention_days: i32,
 }
 
 impl From<DatabaseInstance> for InstanceDto {
@@ -72,6 +74,8 @@ impl From<DatabaseInstance> for InstanceDto {
             state: i.state.as_str(),
             last_job_id: i.last_job_id.to_string(),
             created_at: i.created_at.timestamp_millis(),
+            capacity: i.capacity,
+            backup_retention_days: i.backup_retention_days,
         }
     }
 }

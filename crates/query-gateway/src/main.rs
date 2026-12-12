@@ -1,13 +1,129 @@
 //! lake-query-gateway: composition root. Reads config, builds the OpenFGA,
-//! metastore and ClickHouse adapters, wires QueryService and serves HTTP.
+//! metastore, ClickHouse, DuckDB and operational Postgres adapters, wires
+//! the query, statement, credential and secret services, starts the sweep
+//! of deleted secret namespaces and serves HTTP.
 
+use lake_oltp::adapters::StaticServer;
+use lake_oltp::ports::DatabaseAdmin;
 use lake_query_gateway::adapters::clickhouse::ClickHouse;
-use lake_query_gateway::adapters::http::router;
+use lake_query_gateway::adapters::control::ControlChannel;
+use lake_query_gateway::adapters::duckdb::DuckDbEngine;
+use lake_query_gateway::adapters::history_file::HistoryFile;
+use lake_query_gateway::adapters::http::{Services, router};
 use lake_query_gateway::adapters::metastore::Metastore;
+use lake_query_gateway::adapters::oltp_logins::OltpLogins;
 use lake_query_gateway::adapters::openfga::OpenFga;
+use lake_query_gateway::adapters::secret_files::{NoSecretStore, SecretFiles, SecretKey};
+use lake_query_gateway::application::credentials::CredentialService;
+use lake_query_gateway::application::gate::TokenGate;
 use lake_query_gateway::application::query::QueryService;
+use lake_query_gateway::application::secret_sweep::SecretSweeper;
+use lake_query_gateway::application::secrets::SecretService;
+use lake_query_gateway::application::statements::{Clock, StatementDeps, StatementService};
 use lake_query_gateway::config::GatewayConfig;
+use lake_query_gateway::ports::Authorizer;
+use lake_query_gateway::ports::secrets::SecretStore;
+use lake_query_gateway::ports::warehouse::ControlPlane;
 use std::sync::Arc;
+
+fn clock() -> Clock {
+    Arc::new(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+    })
+}
+
+/// The statement and credential services.
+fn warehouse_services(
+    config: &GatewayConfig,
+    http: reqwest::Client,
+    authorizer: Arc<dyn Authorizer>,
+) -> (StatementService, CredentialService) {
+    let s = &config.statements;
+    let gate = TokenGate::new(config.data_token_key.clone())
+        .pinned_to(config.account_id)
+        .with_bootstrap_account(config.openfga_store.is_some());
+    let control: Arc<dyn ControlPlane> = Arc::new(ControlChannel::new(
+        http,
+        &config.metastore_url,
+        config.data_token_key.clone(),
+    ));
+    let engine = DuckDbEngine::new(
+        &s.catalog_url,
+        &s.storage_prefix,
+        s.extension_dir.clone(),
+        s.scratch_dir.clone(),
+    );
+    let statements = StatementService::new(StatementDeps {
+        gate: gate.clone(),
+        authorizer: authorizer.clone(),
+        control: control.clone(),
+        engine: Arc::new(engine),
+        log: Arc::new(HistoryFile::new(s.history_dir.clone())),
+        clock: clock(),
+        ttl: s.ttl,
+    });
+    let admin = s
+        .oltp
+        .clone()
+        .map(|c| Arc::new(StaticServer::new(c)) as Arc<dyn DatabaseAdmin>);
+    let logins = OltpLogins::new(admin, s.oltp_host.clone(), s.oltp_port);
+    let credentials = CredentialService::new(gate, authorizer, control, Arc::new(logins), clock());
+    (statements, credentials)
+}
+
+/// The data plane's secret store: values encrypted in the configured
+/// directory, or refused when no key file is configured.
+fn secret_store(config: &GatewayConfig) -> anyhow::Result<Option<Arc<SecretFiles>>> {
+    let Some(path) = &config.secret_key_file else {
+        tracing::warn!("LAKE_SECRET_STORE_KEY_FILE is not set: putSecret is refused");
+        return Ok(None);
+    };
+    let key = SecretKey::from_file(path)?;
+    Ok(Some(Arc::new(SecretFiles::new(
+        config.secret_dir.clone(),
+        &key,
+    ))))
+}
+
+/// The secret service over `store` (None: every call is refused).
+fn secret_service(
+    config: &GatewayConfig,
+    channel: Arc<ControlChannel>,
+    authorizer: Arc<dyn Authorizer>,
+    store: Option<Arc<SecretFiles>>,
+) -> SecretService {
+    let store: Arc<dyn SecretStore> = match store {
+        Some(files) => files,
+        None => Arc::new(NoSecretStore),
+    };
+    let gate = TokenGate::new(config.data_token_key.clone())
+        .pinned_to(config.account_id)
+        .with_bootstrap_account(config.openfga_store.is_some());
+    SecretService::new(gate, authorizer, channel, store, clock())
+}
+
+/// Sweep deleted scopes' and connections' values every
+/// LAKE_SECRET_SWEEP_SECS, when this data plane stores secrets.
+fn spawn_sweeper(config: &GatewayConfig, channel: Arc<ControlChannel>, store: Arc<SecretFiles>) {
+    if config.secret_sweep_secs == 0 {
+        return;
+    }
+    let sweeper = SecretSweeper::new(channel, store, config.account_id);
+    let every = std::time::Duration::from_secs(config.secret_sweep_secs);
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(every);
+        loop {
+            tick.tick().await;
+            match sweeper.sweep().await {
+                Ok(0) => {}
+                Ok(n) => tracing::info!(removed = n, "deleted secret namespaces swept"),
+                Err(e) => tracing::warn!("secret sweep failed: {e}"),
+            }
+        }
+    });
+}
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -20,22 +136,45 @@ async fn main() -> anyhow::Result<()> {
     let http = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(60))
         .build()?;
-    let authorizer = OpenFga::new(http.clone(), &config.openfga_url, &config.openfga_store);
+    let authorizer: Arc<dyn Authorizer> = Arc::new(OpenFga::new(
+        http.clone(),
+        &config.openfga_url,
+        config.openfga_store.as_deref(),
+    ));
     let policies = Metastore::new(http.clone(), &config.metastore_url);
     let engine = ClickHouse::new(
-        http,
+        http.clone(),
         &config.clickhouse_url,
         config.serving_secret_dir.clone(),
     );
-    let service = QueryService::new(
+    let query = QueryService::new(
         config.data_token_key.clone(),
-        Arc::new(authorizer),
+        authorizer.clone(),
         Arc::new(policies),
         Arc::new(engine),
-    );
+    )
+    .pinned_to(config.account_id)
+    .with_bootstrap_account(config.openfga_store.is_some());
+    let channel = Arc::new(ControlChannel::new(
+        http.clone(),
+        &config.metastore_url,
+        config.data_token_key.clone(),
+    ));
+    let store = secret_store(&config)?;
+    if let Some(files) = &store {
+        spawn_sweeper(&config, channel.clone(), files.clone());
+    }
+    let secrets = secret_service(&config, channel, authorizer.clone(), store);
+    let (statements, credentials) = warehouse_services(&config, http, authorizer);
+    let services = Services {
+        query: Arc::new(query),
+        statements: Arc::new(statements),
+        credentials: Arc::new(credentials),
+        secrets: Arc::new(secrets),
+    };
     let listener = tokio::net::TcpListener::bind(&config.listen).await?;
-    tracing::info!(listen = %config.listen, cors = config.cors.is_enabled(), "lake-query-gateway serving");
+    tracing::info!(listen = %config.listen, cors = config.cors.is_enabled(), account = ?config.account_id, "lake-query-gateway serving");
     let cors = Arc::new(config.cors.clone());
-    axum::serve(listener, router(Arc::new(service), cors)).await?;
+    axum::serve(listener, router(services, cors)).await?;
     Ok(())
 }

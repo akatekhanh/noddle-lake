@@ -3,13 +3,17 @@
 //! agent claim e2e jobs, so the e2e metastore never sees the dev records.
 //!
 //! The URL is LAKE_DATABASE_URL with the database name swapped, unless
-//! LAKE_E2E_DATABASE_URL names one (used as is, never created). The e2e
-//! metastore migrates the database on start; the migrations create the
+//! LAKE_E2E_DATABASE_URL names one (used as is, never created; the dev
+//! database itself is refused). The e2e metastore migrates the database
+//! on start; the migrations create the
 //! cluster-wide roles they need (lake_app, lake_scheduler) when missing and
 //! grant them to the connecting user, so nothing else is set up here.
+//!
+//! Phase 5: the byoc deployment of the e2e harness keeps its records in
+//! `metastore_byoc_e2e` the same way (LAKE_E2E_BYOC_DATABASE_URL overrides).
 
 use super::env::Env;
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use sqlx::{Connection, PgConnection};
 use std::future::Future;
 
@@ -19,43 +23,89 @@ pub const NAME: &str = "metastore_e2e";
 /// Postgres error code of CREATE DATABASE when the database exists.
 const DUPLICATE_DATABASE: &str = "42P04";
 
+/// Name of the byoc deployment's database in the e2e harness (phase 5).
+pub const BYOC_NAME: &str = "metastore_byoc_e2e";
+
 /// URL of the e2e metastore database (no value is ever printed).
 pub fn url(env: &Env) -> Result<String> {
-    if let Some(url) = env.opt("LAKE_E2E_DATABASE_URL") {
-        return Ok(url);
+    named_url(env, NAME, "LAKE_E2E_DATABASE_URL")
+}
+
+/// URL of database `name`: `override_var` when set, else LAKE_DATABASE_URL
+/// with the database name swapped.
+/// Refused when it names the dev database (guard: the console's records).
+fn named_url(env: &Env, name: &str, override_var: &str) -> Result<String> {
+    let dev = env.get("LAKE_DATABASE_URL")?;
+    let url = match env.opt(override_var) {
+        Some(url) => url,
+        None => with_database(&dev, name)?,
+    };
+    if database_name(&url) == database_name(&dev) {
+        bail!(
+            "{override_var} names the dev database (LAKE_DATABASE_URL); the e2e harness never \
+             writes into the database the console runs against"
+        );
     }
-    with_database(&env.get("LAKE_DATABASE_URL")?, NAME)
+    Ok(url)
+}
+
+/// `host:port/database` of a postgres URL (no user info, no query).
+fn database_name(url: &str) -> String {
+    let base = url.split_once('?').map_or(url, |(base, _)| base);
+    let after_scheme = base.split_once("://").map_or(base, |(_, rest)| rest);
+    let target = after_scheme
+        .rsplit_once('@')
+        .map_or(after_scheme, |(_, host)| host);
+    target
+        .trim_end_matches('/')
+        .replace("localhost", "127.0.0.1")
+}
+
+/// URL of the byoc deployment's database (not created here).
+pub fn byoc_url(env: &Env) -> Result<String> {
+    named_url(env, BYOC_NAME, "LAKE_E2E_BYOC_DATABASE_URL")
 }
 
 /// The URL of the e2e metastore database, created first when missing.
 pub fn ensure(env: &Env) -> Result<String> {
-    let url = url(env)?;
-    if env.opt("LAKE_E2E_DATABASE_URL").is_some() {
+    ensure_named(env, NAME, "LAKE_E2E_DATABASE_URL")
+}
+
+/// The URL of the byoc deployment's database (LAKE_E2E_BYOC_DATABASE_URL
+/// or `metastore_byoc_e2e`), created first when missing. Never dropped:
+/// every run's byoc account lives next to the earlier ones.
+pub fn ensure_byoc(env: &Env) -> Result<String> {
+    ensure_named(env, BYOC_NAME, "LAKE_E2E_BYOC_DATABASE_URL")
+}
+
+fn ensure_named(env: &Env, name: &'static str, override_var: &str) -> Result<String> {
+    let url = named_url(env, name, override_var)?;
+    if env.opt(override_var).is_some() {
         return Ok(url);
     }
     let dev_url = env.get("LAKE_DATABASE_URL")?;
-    run_blocking(move || async move { create_if_missing(&dev_url).await })?;
+    run_blocking(move || async move { create_if_missing(&dev_url, name).await })?;
     Ok(url)
 }
 
-async fn create_if_missing(dev_url: &str) -> Result<()> {
+async fn create_if_missing(dev_url: &str, name: &str) -> Result<()> {
     let mut conn = PgConnection::connect(dev_url)
         .await
         .context("connect to the dev metastore database (LAKE_DATABASE_URL)")?;
     let exists: bool =
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)")
-            .bind(NAME)
+            .bind(name)
             .fetch_one(&mut conn)
             .await?;
     if exists {
         return Ok(());
     }
-    let create = format!("CREATE DATABASE {NAME}");
+    let create = format!("CREATE DATABASE {name}");
     match sqlx::raw_sql(&create).execute(&mut conn).await {
         Ok(_) => Ok(()),
         // Another test binary created it in the meantime.
         Err(sqlx::Error::Database(e)) if e.code().as_deref() == Some(DUPLICATE_DATABASE) => Ok(()),
-        Err(e) => Err(e).with_context(|| format!("create database {NAME}")),
+        Err(e) => Err(e).with_context(|| format!("create database {name}")),
     }
 }
 
@@ -125,5 +175,19 @@ mod tests {
             assert_eq!(with_database(url, "x").unwrap(), swapped);
         }
         assert!(with_database("metastore", "x").is_err());
+    }
+
+    #[test]
+    fn the_dev_database_is_recognised_whatever_the_credentials() {
+        use super::database_name;
+        let dev = database_name("postgres://u:p@127.0.0.1:5442/metastore");
+        assert_eq!(
+            database_name("postgres://v:q@localhost:5442/metastore?x=1"),
+            dev
+        );
+        assert_ne!(
+            database_name("postgres://u:p@127.0.0.1:5442/metastore_e2e"),
+            dev
+        );
     }
 }

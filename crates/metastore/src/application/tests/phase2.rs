@@ -1,13 +1,14 @@
 //! Workspaces, bindings, groups, the EXTERNAL USE SCHEMA owner rule and
 //! serving over the fakes.
 
-use super::super::AppError;
-use super::super::bindings::UpdateCatalog;
-use super::super::permissions::{RawChange, SecurableRef};
 use super::super::serving::CreateMart;
 use super::fakes::{Harness, harness};
 use super::{ext, int, seed, set_snapshot};
-use crate::domain::{GroupChange, JobKind, Mart, RelationTuple, Tenant, TupleOp};
+use crate::domain::{GroupChange, JobKind, Mart};
+use lake_catalog::application::bindings::UpdateCatalog;
+use lake_catalog::application::permissions::{RawChange, SecurableRef};
+use lake_kernel::application::AppError;
+use lake_kernel::domain::{RelationTuple, Tenant, TupleOp};
 
 fn outbox(h: &Harness) -> Vec<TupleOp> {
     std::mem::take(&mut h.mem.lock().unwrap().outbox)
@@ -134,7 +135,7 @@ async fn a_workspace_creator_becomes_its_admin() {
     assert!(
         h.services
             .workspaces
-            .create(&int("admin"), "w2")
+            .create(&int("admin"), "w2", None)
             .await
             .is_err(),
         "duplicate name"

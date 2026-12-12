@@ -1,40 +1,49 @@
-//! Pure domain: value objects, entities and rules from contracts/business-spec.yaml.
+//! Pure domain of the contexts that are not the catalog (tenancy, accounts
+//! and workspaces, groups, jobs, serving, OLTP, audit, system-table export):
+//! value objects, entities and rules from contracts/business-spec.yaml.
+//! Shared types live in lake-kernel, the catalog's in lake-catalog.
 //! No I/O, no async, no framework crates (guarded by tests/test_spec.py P-LAYER-01).
 
+pub mod account_admin;
+pub mod acl_level;
+pub mod ai;
+pub mod audit;
+pub mod compute;
 pub mod data_plane;
-pub mod effective;
-pub mod error;
+pub mod gateway;
 pub mod group;
+pub mod identity;
+pub mod insights;
 pub mod job;
 pub mod job_view;
 pub mod mart;
-pub mod names;
+pub mod metastore_info;
 pub mod oltp;
-pub mod policy;
-pub mod principal;
-pub mod privilege;
-pub mod securable;
+pub mod oltp_daily;
+pub mod system_export;
+pub mod system_tables;
+pub mod tenancy;
 pub mod token;
-pub mod tuple;
+pub mod workflow;
 pub mod workspace;
+pub mod wsobjects;
 
-pub use data_plane::{ConnectedAgent, DeploymentMode};
-pub use error::DomainError;
+pub use acl_level::{AclLevel, acl_change};
+pub use audit::{AuditEvent, AuditKey, AuditQuery, Outcome};
+pub use data_plane::{
+    Admission, ConnectedAgent, DataPlane, DeploymentMode, PlaneAgent, PlaneKind, Refusal,
+};
 pub use group::{Group, GroupChange, MembershipDiff};
 pub use job::{Job, JobKind, JobStatus, NewJob};
 pub use job_view::{Held, JobKey, JobQuery, JobView};
 pub use mart::Mart;
-pub use names::{Name, PrincipalName, SchemaFullName, TableFullName};
+pub use metastore_info::{MetastoreChange, MetastoreRecord};
 pub use oltp::{
     ChangeFeed, CleanupTarget, DatabaseInstance, InstanceLevel, InstanceState, OltpCleanup,
     SyncMode, SyncedTable,
 };
-pub use policy::{CompiledPolicies, Policy, PolicyExpr, TablePolicies};
-pub use principal::{Principal, Tenant};
-pub use privilege::{AclLevel, Grant, PermissionsChange, Privilege, PrivilegeAssignment};
-pub use securable::{
-    AuthzKind, Catalog, Metastore, Schema, SecurableKind, StorageLayout, Table, TableState,
-};
-pub use token::{DataTokenClaims, JobTokenClaims};
-pub use tuple::{RelationTuple, TupleOp};
-pub use workspace::{AdminLevel, BindingType, CatalogBinding, IsolationMode, Workspace};
+pub use system_export::{ExportRange, JobRun, SourceRows};
+pub use system_tables::{SystemSource, SystemTable};
+pub use tenancy::{Account, AccountStatus, DeploymentState, Engine, Product, Quotas};
+pub use token::{AccessTokenClaims, DataTokenClaims, JobTokenClaims};
+pub use workspace::{DeploymentName, Workspace};

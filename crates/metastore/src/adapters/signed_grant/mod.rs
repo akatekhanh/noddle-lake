@@ -15,9 +15,11 @@ use prost::Message;
 use ring::signature::Ed25519KeyPair;
 
 use super::grpc::proto::StorageGrant;
-use crate::application::{AppError, AppResult};
-use crate::domain::securable::split_s3_url;
-use crate::ports::{Access, CredentialRequest, CredentialVendor, SignedGrant, VendedCredential};
+use lake_catalog::domain::securable::split_s3_url;
+use lake_catalog::ports::{
+    Access, CredentialRequest, CredentialVendor, SignedGrant, VendedCredential,
+};
+use lake_kernel::application::{AppError, AppResult};
 
 /// Scope cut (architecture.yaml rollout.phase_3): only the data plane mints
 /// storage credentials in hybrid, and it does so for platform jobs only.
@@ -107,6 +109,7 @@ mod tests {
             principal: "alice".into(),
             table_id: uuid::Uuid::nil(),
             external,
+            tenant: lake_kernel::domain::Tenant::dev(),
         }
     }
 

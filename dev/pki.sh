@@ -6,6 +6,9 @@
 # Idempotent; prints the LAKE_AGENT_SERVER_TLS_*, LAKE_AGENT_TLS_* and
 # LAKE_GRANT_SIGNING_KEY / LAKE_GRANT_PUBLIC_KEY lines.
 #   dev/pki.sh [--agents N] [--force]
+#   dev/pki.sh agent <id>    one more agent certificate agent-<id> (CN = the
+#                            agent identity a data plane registers, R-11),
+#                            re-issued with every new set; e.g. agent byoc
 # Implementation: crates/e2e/src/bin/pki.rs
 set -eu
 cd "$(dirname "$0")/.."

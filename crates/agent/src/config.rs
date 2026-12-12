@@ -94,12 +94,25 @@ pub struct AgentConfig {
     /// The OLTP Postgres server (LAKE_OLTP_*); without it the agent runs no
     /// OLTP job kinds. Stays in the data plane (P-BOUNDARY-01).
     pub oltp: Option<ServerConfig>,
+    /// Where database backups go when the agent holds no storage identity
+    /// (LAKE_OLTP_BACKUP_DIR); in hybrid they go to its bucket.
+    pub backup_dir: PathBuf,
     /// e2e only: `exit_after_lake_commit` makes the agent die between a
     /// change feed's lake commit and its slot advance.
     pub test_fault: Option<String>,
     /// Set in hybrid: the agent mints storage credentials and serves the
     /// metadata relay; workers use its catalog proxy.
     pub hybrid: Option<HybridConfig>,
+    /// The data plane's AI gateway, for vector_sync embeddings
+    /// (LAKE_AI_GATEWAY_URL; phase 10).
+    pub ai_gateway_url: String,
+    /// The AI gateway's payload log (LAKE_AI_GATEWAY_PAYLOAD_DIR), read by
+    /// ai.gateway_requests exports; None: this plane keeps none.
+    pub payload_dir: Option<PathBuf>,
+    /// The query gateway's statement log (LAKE_GATEWAY_HISTORY_DIR, the
+    /// gateway's own default), read by query.history exports and written
+    /// with the statements of sql jobs.
+    pub history_dir: PathBuf,
 }
 
 type Env<'a> = &'a dyn Fn(&str) -> Option<String>;
@@ -151,11 +164,13 @@ fn storage_identity(env: Env<'_>) -> Result<StorageIdentity, ConfigError> {
     })
 }
 
-/// None in saas (the default); the hybrid settings otherwise.
+/// None in saas (the default) and byoc (a dedicated deployment's own data
+/// plane: its metastore vends credentials, as in saas); the hybrid settings
+/// otherwise.
 fn hybrid_from_env(env: Env<'_>) -> Result<Option<HybridConfig>, ConfigError> {
     let mode = get(env, "LAKE_DEPLOYMENT_MODE").unwrap_or_else(|| "saas".into());
     match mode.as_str() {
-        "saas" => return Ok(None),
+        "saas" | "byoc" => return Ok(None),
         "hybrid" => {}
         _ => {
             return Err(ConfigError::Invalid {
@@ -213,8 +228,14 @@ impl AgentConfig {
                 key: e.key,
                 value: "<redacted>".into(),
             })?,
+            backup_dir: or("LAKE_OLTP_BACKUP_DIR", ".local/oltp-backups").into(),
             test_fault: get("LAKE_AGENT_TEST_FAULT"),
             hybrid: hybrid_from_env(env)?,
+            ai_gateway_url: or("LAKE_AI_GATEWAY_URL", "http://127.0.0.1:8487")
+                .trim_end_matches('/')
+                .to_string(),
+            payload_dir: get("LAKE_AI_GATEWAY_PAYLOAD_DIR").map(PathBuf::from),
+            history_dir: or("LAKE_GATEWAY_HISTORY_DIR", ".local/gateway/history").into(),
         })
     }
 }
@@ -252,6 +273,7 @@ mod tests {
         let c = AgentConfig::from_env(&env(&[])).unwrap();
         assert_eq!(c.control_url, "https://localhost:8490");
         assert_eq!(c.slots, 2);
+        assert_eq!(c.ai_gateway_url, "http://127.0.0.1:8487");
         assert!(!format!("{c:?}").contains("pw-value"));
         assert!(c.oltp.is_none(), "no OLTP server unless configured");
         let c = AgentConfig::from_env(&env(&[("LAKE_OLTP_PASSWORD", "oltp-secret")])).unwrap();
@@ -262,6 +284,9 @@ mod tests {
     #[test]
     fn hybrid_needs_a_key_and_storage_and_proxies_on_loopback_only() {
         assert!(AgentConfig::from_env(&env(&[])).unwrap().hybrid.is_none());
+        let byoc = AgentConfig::from_env(&env(&[("LAKE_DEPLOYMENT_MODE", "byoc")])).unwrap();
+        assert!(byoc.hybrid.is_none(), "a byoc data plane behaves like saas");
+        assert!(AgentConfig::from_env(&env(&[("LAKE_DEPLOYMENT_MODE", "cloud")])).is_err());
         const HYBRID: &[(&str, &str)] = &[
             ("LAKE_DEPLOYMENT_MODE", "hybrid"),
             ("LAKE_GRANT_PUBLIC_KEY", "grant.pem"),

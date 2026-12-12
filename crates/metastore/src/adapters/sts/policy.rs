@@ -3,9 +3,9 @@
 
 use serde_json::json;
 
-use crate::application::{AppError, AppResult};
-use crate::domain::securable::split_s3_url;
-use crate::ports::Access;
+use lake_catalog::domain::securable::split_s3_url;
+use lake_catalog::ports::Access;
+use lake_kernel::application::{AppError, AppResult};
 
 pub const MAX_POLICY_BYTES: usize = 2048;
 

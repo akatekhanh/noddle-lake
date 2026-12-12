@@ -3,6 +3,7 @@
 //! Backfill and cleanup jobs are in `backfill`.
 
 mod backfill;
+mod daily;
 
 use super::executor::JobExecutor;
 use crate::domain::job::{
@@ -290,7 +291,11 @@ fn job(kind: JobKind) -> ClaimedJob {
         oltp_provision: Some(OltpProvision {
             database: "db_1".into(),
             drop: false,
+            backup_id: String::new(),
         }),
+        system_export: None,
+        compute: None,
+        vector_sync: None,
     };
     ClaimedJob {
         job_id: "j1".into(),

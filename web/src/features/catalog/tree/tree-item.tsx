@@ -69,8 +69,8 @@ export function TreeItem({ id, level, label, icon: Icon, href, expandable, tabSt
         onClick={open}
         style={{ paddingLeft: `${(level - 1) * 14 + 4}px` }}
         className={cn(
-          "flex h-7 cursor-pointer items-center gap-1 rounded-md pr-2 text-[13px] text-foreground select-none hover:bg-parchment focus-visible:outline-2 focus-visible:-outline-offset-2",
-          selected && "bg-parchment font-medium text-ink",
+          "flex h-7 cursor-pointer items-center gap-1 rounded-md pr-2 text-[13px] select-none focus-visible:outline-2 focus-visible:-outline-offset-2",
+          selected ? "bg-accent-soft font-medium text-ink" : "text-foreground hover:bg-subtle",
         )}
       >
         {expandable ? (
@@ -89,7 +89,7 @@ export function TreeItem({ id, level, label, icon: Icon, href, expandable, tabSt
         ) : (
           <span aria-hidden className="size-5 shrink-0" />
         )}
-        <Icon aria-hidden className={cn("size-3.5 shrink-0", selected ? "text-ochre-deep" : "text-ink")} />
+        <Icon aria-hidden className={cn("size-3.5 shrink-0", selected ? "text-ink" : "text-ink")} />
         <span className="truncate">
           <Highlight text={label} match={tree.filter} />
         </span>

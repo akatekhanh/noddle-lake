@@ -5,9 +5,9 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use super::{PgUnitOfWork, db_err};
-use crate::application::AppResult;
 use crate::domain::Mart;
 use crate::ports::MartRepository;
+use lake_kernel::application::AppResult;
 
 #[derive(sqlx::FromRow)]
 struct MartRow {

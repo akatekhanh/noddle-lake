@@ -3,11 +3,12 @@
 import { Plus } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { Button, Card, DataTable, EmptyState, Toolbar, type Column } from "@/components/kit";
+import { LoadMore } from "@/components/kit/load-more";
 import { formatTimestamp, includesText } from "@/lib/format";
 import type { SchemaInfo } from "@/lib/api/types";
 import { useUrlState } from "@/lib/url-state";
 import { useCatalogHref } from "../use-catalog-href";
-import { useSchemas } from "../queries";
+import { useSchemaPages } from "../paging";
 import { QueryFailure } from "../shared/query-state";
 
 const columns: Column<SchemaInfo>[] = [
@@ -26,14 +27,14 @@ const columns: Column<SchemaInfo>[] = [
 type Props = { catalog: string; canCreate: boolean; onCreate: () => void };
 
 export function SchemasList({ catalog, canCreate, onCreate }: Props) {
-  const schemas = useSchemas(catalog);
+  const schemas = useSchemaPages(catalog);
   const router = useRouter();
   const catalogHref = useCatalogHref();
   const { get, patch } = useUrlState();
   const filter = get("q") ?? "";
-  const rows = schemas.data?.filter((s) => includesText(s.name, filter));
+  const rows = schemas.rows?.filter((s) => includesText(s.name, filter));
 
-  if (schemas.isError) {
+  if (schemas.isError && !schemas.rows) {
     return <QueryFailure error={schemas.error} onRetry={() => void schemas.refetch()} what="catalog's schemas" privilege="USE CATALOG" />;
   }
   return (
@@ -49,7 +50,10 @@ export function SchemasList({ catalog, canCreate, onCreate }: Props) {
           defaultSort={{ id: "name", desc: false }}
           empty={
             filter ? (
-              <EmptyState kind="no-matches" description={`No schema name contains "${filter}".`} />
+              <EmptyState
+                kind="no-matches"
+                description={schemas.hasMore ? `No loaded schema name contains "${filter}". Load more to search further.` : `No schema name contains "${filter}".`}
+              />
             ) : (
               <EmptyState
                 kind="no-data"
@@ -65,6 +69,14 @@ export function SchemasList({ catalog, canCreate, onCreate }: Props) {
               />
             )
           }
+        />
+        <LoadMore
+          loaded={schemas.rows?.length ?? 0}
+          noun="schemas"
+          hasMore={schemas.hasMore}
+          loading={schemas.isFetchingNextPage}
+          onLoadMore={schemas.loadMore}
+          error={schemas.isFetchNextPageError ? schemas.error : undefined}
         />
       </Card>
     </>

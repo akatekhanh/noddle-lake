@@ -1,7 +1,9 @@
 //! SCIM 2.0 subset for groups (RFC 7643/7644) under /2.0/preview/scim/v2,
-//! the path Databricks uses. Members are principal names (`value`).
+//! the path Databricks uses. Members are principal names (`value`); roles
+//! hold account_admin (`roles`).
 
 mod patch;
+pub mod roles;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -12,8 +14,10 @@ use serde_json::{Value, json};
 use super::AppState;
 use super::auth::Caller;
 use super::error::ScimError;
-use crate::application::AppError;
+use crate::application::identity::{AdminSet, AdminTarget};
 use crate::domain::Group;
+use crate::domain::account_admin::AccountAdmin;
+use lake_kernel::application::AppError;
 
 pub const GROUP_SCHEMA: &str = "urn:ietf:params:scim:schemas:core:2.0:Group";
 pub const LIST_SCHEMA: &str = "urn:ietf:params:scim:api:messages:2.0:ListResponse";
@@ -53,7 +57,7 @@ pub struct ListResponse {
 }
 
 /// The SCIM Group resource.
-pub fn resource(g: &Group) -> Value {
+pub fn resource(g: &Group, admins: &AdminSet) -> Value {
     let members: Vec<Value> = g
         .members
         .iter()
@@ -64,6 +68,7 @@ pub fn resource(g: &Group) -> Value {
         "id": g.id.to_string(),
         "displayName": g.display_name,
         "members": members,
+        "roles": roles::roles_json(admins.holds(&AccountAdmin::group(g.id))),
         "meta": {
             "resourceType": "Group",
             "created": g.created_at.to_rfc3339(),
@@ -98,12 +103,13 @@ pub async fn list_groups(
 ) -> Result<Json<ListResponse>, ScimError> {
     let name = display_name_filter(q.filter.as_deref())?;
     let all = s.services.groups.list(&p, name.as_deref()).await?;
+    let admins = s.services.identity.admin_set(&p).await?;
     let start = q.start_index.unwrap_or(1).max(1);
     let page: Vec<Value> = all
         .iter()
         .skip(start - 1)
         .take(q.count.unwrap_or(usize::MAX))
-        .map(resource)
+        .map(|g| resource(g, &admins))
         .collect();
     Ok(Json(ListResponse {
         schemas: [LIST_SCHEMA],
@@ -125,7 +131,8 @@ pub async fn create_group(
         .groups
         .create(&p, &b.display_name, members)
         .await?;
-    Ok((StatusCode::CREATED, Json(resource(&g))))
+    let admins = s.services.identity.admin_set(&p).await?;
+    Ok((StatusCode::CREATED, Json(resource(&g, &admins))))
 }
 
 pub async fn get_group(
@@ -133,7 +140,9 @@ pub async fn get_group(
     Caller(p): Caller,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ScimError> {
-    Ok(Json(resource(&s.services.groups.get(&p, &id).await?)))
+    let g = s.services.groups.get(&p, &id).await?;
+    let admins = s.services.identity.admin_set(&p).await?;
+    Ok(Json(resource(&g, &admins)))
 }
 
 pub async fn patch_group(
@@ -143,9 +152,25 @@ pub async fn patch_group(
     Json(b): Json<patch::PatchRequest>,
 ) -> Result<Json<Value>, ScimError> {
     let changes = patch::changes(&b)?;
-    Ok(Json(resource(
-        &s.services.groups.patch(&p, &id, changes).await?,
-    )))
+    let role = roles::role_change(
+        b.operations
+            .iter()
+            .map(|o| (o.op.as_str(), o.path.as_deref(), &o.value)),
+    )?;
+    // Membership first, then the role (as patchUser).
+    if !changes.is_empty() || role.is_none() {
+        s.services.groups.patch(&p, &id, changes).await?;
+    }
+    if let Some(admin) = role {
+        let target = AdminTarget::Group(&id);
+        s.services
+            .identity
+            .set_account_admin(&p, target, admin)
+            .await?;
+    }
+    let g = s.services.groups.get(&p, &id).await?;
+    let admins = s.services.identity.admin_set(&p).await?;
+    Ok(Json(resource(&g, &admins)))
 }
 
 pub async fn delete_group(

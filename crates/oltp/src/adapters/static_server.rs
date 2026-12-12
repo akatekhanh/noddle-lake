@@ -68,6 +68,16 @@ impl ServerConfig {
         Ok(Some(Self::new(options)))
     }
 
+    /// Host and port of the server.
+    pub fn endpoint(&self) -> (String, u16) {
+        (self.options.get_host().to_string(), self.options.get_port())
+    }
+
+    /// Admin options pointed at another database.
+    pub(super) fn options_for(&self, database: &str) -> PgConnectOptions {
+        self.options.clone().database(database)
+    }
+
     fn new(options: PgConnectOptions) -> Self {
         let summary = format!(
             "{}@{}:{}",
@@ -80,7 +90,7 @@ impl ServerConfig {
 }
 
 pub struct StaticServer {
-    config: ServerConfig,
+    pub(super) config: ServerConfig,
 }
 
 impl StaticServer {
@@ -88,7 +98,7 @@ impl StaticServer {
         StaticServer { config }
     }
 
-    async fn admin(&self) -> Result<PgConnection, OltpError> {
+    pub(super) async fn admin(&self) -> Result<PgConnection, OltpError> {
         PgConnection::connect_with(&self.config.options)
             .await
             .map_err(pg_error("connect to the OLTP server"))

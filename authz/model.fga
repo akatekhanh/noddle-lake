@@ -33,9 +33,17 @@ model
 
 type user
 
+# identity_objects.roles (group): not a ladder. Account admins manage
+# every group of their account (`account:<id> account group:<id>`); members
+# hold GROUP_ASSUMER implicitly.
 type group
   relations
     define member: [user, group#member]
+    define account: [account]
+    define manager: [user, group#member]
+    define assumer: [user, group#member]
+    define can_group_manager: manager or can_account_admin from account
+    define can_group_assumer: assumer or member
 
 # admin_scopes.account
 type account
@@ -61,8 +69,21 @@ type metastore
     define attached: [workspace]
     define acting: acting from attached
     define g_create_catalog: [user, group#member]
+    define g_create_storage_credential: [user, group#member]
+    define g_create_external_location: [user, group#member]
+    define g_create_connection: [user, group#member]
+    define g_create_service_credential: [user, group#member]
+    # READ METADATA on the metastore is the one metastore grant that
+    # inherits: it reaches every object's metadata, never data (AC-UC-02).
+    define g_read_metadata: [user, group#member]
+    define i_read_metadata: g_read_metadata or admin
     define can_manage: admin
     define can_create_catalog: (g_create_catalog or admin) and acting
+    define can_create_storage_credential: (g_create_storage_credential or admin) and acting
+    define can_create_external_location: (g_create_external_location or admin) and acting
+    define can_create_connection: (g_create_connection or admin) and acting
+    define can_create_service_credential: (g_create_service_credential or admin) and acting
+    define can_read_metadata: i_read_metadata and acting
 
 type catalog
   relations
@@ -84,7 +105,29 @@ type catalog
     define g_create_schema: [user, group#member]
     define g_create_table: [user, group#member]
     define g_external_use_schema: [user, group#member]
+    define g_read_metadata: [user, group#member]
+    define g_apply_tag: [user, group#member]
+    define g_execute: [user, group#member]
+    define g_read_volume: [user, group#member]
+    define g_write_volume: [user, group#member]
+    define g_create_volume: [user, group#member]
+    define g_create_function: [user, group#member]
+    define g_create_model: [user, group#member]
+    define g_create_materialized_view: [user, group#member]
+    define g_refresh: [user, group#member]
     define i_manage: g_manage or owner or admin from parent
+    # MANAGE includes READ METADATA; ALL PRIVILEGES does not (AC-UC-02).
+    # BROWSE on a catalog shows every child's metadata, never data (AC-PERM-05).
+    define i_read_metadata: g_read_metadata or g_browse or i_manage or i_read_metadata from parent
+    define i_apply_tag: g_apply_tag or g_all
+    define i_execute: g_execute or g_all
+    define i_read_volume: g_read_volume or g_all
+    define i_write_volume: g_write_volume or g_all
+    define i_create_volume: g_create_volume or g_all
+    define i_create_function: g_create_function or g_all
+    define i_create_model: g_create_model or g_all
+    define i_create_materialized_view: g_create_materialized_view or g_all
+    define i_refresh: g_refresh or g_all
     define i_use_schema: g_use_schema or g_all
     define i_select: g_select or g_all
     define i_modify: g_modify or g_all
@@ -92,7 +135,8 @@ type catalog
     define i_external_use_schema: g_external_use_schema
     define can_manage: i_manage
     define can_use_catalog: (g_use_catalog or g_all or owner) and reach
-    define can_browse: ((g_browse or g_all or owner or g_use_catalog) and reach) or i_manage
+    define can_browse: ((g_browse or g_all or owner or g_use_catalog or i_read_metadata) and reach) or i_manage
+    define can_read_metadata: (i_read_metadata and reach) or i_manage
     define can_create_schema: (g_create_schema or g_all or owner) and can_use_catalog and reach_write
 
 type schema
@@ -106,8 +150,29 @@ type schema
     define g_modify: [user, group#member]
     define g_create_table: [user, group#member]
     define g_external_use_schema: [user, group#member]
+    define g_read_metadata: [user, group#member]
+    define g_apply_tag: [user, group#member]
+    define g_execute: [user, group#member]
+    define g_read_volume: [user, group#member]
+    define g_write_volume: [user, group#member]
+    define g_create_volume: [user, group#member]
+    define g_create_function: [user, group#member]
+    define g_create_model: [user, group#member]
+    define g_create_materialized_view: [user, group#member]
+    define g_refresh: [user, group#member]
+    define reach: reach from parent
     define reach_write: reach_write from parent
     define i_manage: g_manage or owner or i_manage from parent
+    define i_read_metadata: g_read_metadata or i_manage or i_read_metadata from parent
+    define i_apply_tag: g_apply_tag or g_all or i_apply_tag from parent
+    define i_execute: g_execute or g_all or i_execute from parent
+    define i_read_volume: g_read_volume or g_all or i_read_volume from parent
+    define i_write_volume: g_write_volume or g_all or i_write_volume from parent
+    define i_create_volume: g_create_volume or g_all or i_create_volume from parent
+    define i_create_function: g_create_function or g_all or i_create_function from parent
+    define i_create_model: g_create_model or g_all or i_create_model from parent
+    define i_create_materialized_view: g_create_materialized_view or g_all or i_create_materialized_view from parent
+    define i_refresh: g_refresh or g_all or i_refresh from parent
     define i_use_schema: g_use_schema or g_all or i_use_schema from parent
     define i_select: g_select or g_all or i_select from parent
     define i_modify: g_modify or g_all or i_modify from parent
@@ -117,6 +182,11 @@ type schema
     define can_use_schema: (i_use_schema or owner) and can_use_catalog from parent
     define can_create_table: (i_create_table or owner) and can_use_schema and reach_write
     define can_external_use_schema: i_external_use_schema and can_use_schema
+    define can_read_metadata: (i_read_metadata and reach) or can_use_schema
+    define can_create_volume: (i_create_volume or owner) and can_use_schema and reach_write
+    define can_create_function: (i_create_function or owner) and can_use_schema and reach_write
+    define can_create_model: (i_create_model or owner) and can_use_schema and reach_write
+    define can_create_materialized_view: (i_create_materialized_view or owner) and can_use_schema and reach_write
 
 type table
   relations
@@ -126,15 +196,162 @@ type table
     define g_manage: [user, group#member]
     define g_select: [user, group#member]
     define g_modify: [user, group#member]
+    define g_read_metadata: [user, group#member]
+    define g_apply_tag: [user, group#member]
     define can_manage: (g_manage or owner or i_manage from parent) and reach_write from parent
+    define can_read_metadata: ((g_read_metadata or g_manage or owner or i_read_metadata from parent) and reach from parent) or can_select
     define can_select: (g_select or g_all or owner or i_select from parent) and can_use_schema from parent
     define can_modify: (g_modify or g_all or owner or i_modify from parent) and can_select and reach_write from parent
+
+# Phase-9 securables in a schema (business-spec securables): the table
+# pattern - a privilege on the object or inherited from its schema or
+# catalog, AND usage on the ancestors; the owner holds every privilege but
+# EXTERNAL USE; READ METADATA (or the object's read privilege) shows it.
+type volume
+  relations
+    define parent: [schema]
+    define owner: [user, group#member]
+    define g_all: [user, group#member]
+    define g_manage: [user, group#member]
+    define g_read_volume: [user, group#member]
+    define g_write_volume: [user, group#member]
+    define g_read_metadata: [user, group#member]
+    define g_apply_tag: [user, group#member]
+    define can_manage: (g_manage or owner or i_manage from parent) and reach_write from parent
+    define can_read_volume: (g_read_volume or g_all or owner or i_read_volume from parent) and can_use_schema from parent
+    define can_write_volume: (g_write_volume or g_all or owner or i_write_volume from parent) and can_read_volume and reach_write from parent
+    define can_apply_tag: (g_apply_tag or g_all or owner or i_apply_tag from parent) and can_use_schema from parent
+    define can_read_metadata: ((g_read_metadata or g_manage or owner or i_read_metadata from parent) and reach from parent) or can_read_volume
+
+type function
+  relations
+    define parent: [schema]
+    define owner: [user, group#member]
+    define g_all: [user, group#member]
+    define g_manage: [user, group#member]
+    define g_execute: [user, group#member]
+    define g_read_metadata: [user, group#member]
+    define can_manage: (g_manage or owner or i_manage from parent) and reach_write from parent
+    define can_execute: (g_execute or g_all or owner or i_execute from parent) and can_use_schema from parent
+    define can_read_metadata: ((g_read_metadata or g_manage or owner or i_read_metadata from parent) and reach from parent) or can_execute
+
+# Versions and aliases are part of the model, not securables.
+type registered_model
+  relations
+    define parent: [schema]
+    define owner: [user, group#member]
+    define g_all: [user, group#member]
+    define g_manage: [user, group#member]
+    define g_execute: [user, group#member]
+    define g_read_metadata: [user, group#member]
+    define g_apply_tag: [user, group#member]
+    define g_create_model_version: [user, group#member]
+    define can_manage: (g_manage or owner or i_manage from parent) and reach_write from parent
+    define can_execute: (g_execute or g_all or owner or i_execute from parent) and can_use_schema from parent
+    define can_create_model_version: (g_create_model_version or g_all or owner) and can_use_schema from parent and reach_write from parent
+    define can_apply_tag: (g_apply_tag or g_all or owner or i_apply_tag from parent) and can_use_schema from parent
+    define can_read_metadata: ((g_read_metadata or g_manage or owner or i_read_metadata from parent) and reach from parent) or can_execute
+
+# Phase-9 securables in the metastore: grants on the object only (metastore
+# grants do not inherit, READ METADATA aside); metastore admins manage
+# them; every check needs a caller acting in an attached workspace.
+type storage_credential
+  relations
+    define parent: [metastore]
+    define owner: [user, group#member]
+    define g_all: [user, group#member]
+    define g_manage: [user, group#member]
+    define g_read_files: [user, group#member]
+    define g_write_files: [user, group#member]
+    define g_create_external_table: [user, group#member]
+    define g_create_external_location: [user, group#member]
+    define g_read_metadata: [user, group#member]
+    define acting: acting from parent
+    define i_manage: g_manage or owner or admin from parent
+    define can_manage: i_manage and acting
+    define can_read_files: (g_read_files or g_all or owner) and acting
+    define can_write_files: (g_write_files or g_all or owner) and acting
+    define can_create_external_table: (g_create_external_table or g_all or owner) and acting
+    define can_create_external_location: (g_create_external_location or g_all or owner) and acting
+    define can_read_metadata: (g_read_metadata or i_manage or i_read_metadata from parent or g_read_files or g_write_files or g_create_external_table or g_create_external_location or g_all) and acting
+
+type external_location
+  relations
+    define parent: [metastore]
+    define owner: [user, group#member]
+    define g_all: [user, group#member]
+    define g_manage: [user, group#member]
+    define g_browse: [user, group#member]
+    define g_read_files: [user, group#member]
+    define g_write_files: [user, group#member]
+    define g_create_external_table: [user, group#member]
+    define g_create_external_volume: [user, group#member]
+    define g_create_managed_storage: [user, group#member]
+    define g_external_use_location: [user, group#member]
+    define g_read_metadata: [user, group#member]
+    define acting: acting from parent
+    define i_manage: g_manage or owner or admin from parent
+    define can_manage: i_manage and acting
+    define can_browse: (g_browse or g_all or owner or i_manage) and acting
+    define can_read_files: (g_read_files or g_all or owner) and acting
+    define can_write_files: (g_write_files or g_all or owner) and acting
+    define can_create_external_table: (g_create_external_table or g_all or owner) and acting
+    define can_create_external_volume: (g_create_external_volume or g_all or owner) and acting
+    define can_create_managed_storage: (g_create_managed_storage or g_all or owner) and acting
+    define can_external_use_location: g_external_use_location and acting
+    define can_read_metadata: ((g_read_metadata or i_read_metadata from parent or g_read_files or g_write_files) and acting) or can_browse
+
+# Secret options of a connection stay in the data plane (P-BOUNDARY-01).
+type connection
+  relations
+    define parent: [metastore]
+    define owner: [user, group#member]
+    define g_all: [user, group#member]
+    define g_manage: [user, group#member]
+    define g_use_connection: [user, group#member]
+    define g_create_foreign_catalog: [user, group#member]
+    define g_read_metadata: [user, group#member]
+    define acting: acting from parent
+    define i_manage: g_manage or owner or admin from parent
+    define can_manage: i_manage and acting
+    define can_use_connection: (g_use_connection or g_all or owner) and acting
+    define can_create_foreign_catalog: (g_create_foreign_catalog or g_all or owner) and acting
+    define can_read_metadata: (g_read_metadata or i_manage or i_read_metadata from parent or g_use_connection or g_create_foreign_catalog or g_all) and acting
+
+type service_credential
+  relations
+    define parent: [metastore]
+    define owner: [user, group#member]
+    define g_all: [user, group#member]
+    define g_manage: [user, group#member]
+    define g_access: [user, group#member]
+    define g_read_metadata: [user, group#member]
+    define acting: acting from parent
+    define i_manage: g_manage or owner or admin from parent
+    define can_manage: i_manage and acting
+    define can_access: (g_access or g_all or owner) and acting
+    define can_read_metadata: (g_read_metadata or i_manage or i_read_metadata from parent or g_access or g_all) and acting
 
 # workspace_objects.job: CAN_VIEW < CAN_MANAGE_RUN < CAN_MANAGE < IS_OWNER.
 # A WORKSPACE_ADMIN of the job's workspace (or an ACCOUNT_ADMIN of its
 # account) holds CAN_MANAGE on it (admin_scopes.workspace); no data access
 # follows, the job still runs as its run_as.
 type job
+  relations
+    define workspace: [workspace]
+    # A workflow task's job: the workflow's ACL reaches it (workspace_objects workflow).
+    define workflow: [workflow]
+    define owner: [user]
+    define g_can_manage: [user, group#member]
+    define g_can_manage_run: [user, group#member]
+    define g_can_view: [user, group#member]
+    define can_manage: g_can_manage or owner or can_workspace_admin from workspace or can_manage from workflow
+    define can_manage_run: g_can_manage_run or can_manage or can_manage_run from workflow
+    define can_view: g_can_view or can_manage_run or can_view from workflow
+
+# Workflows (business-spec workflows, workspace_objects workflow): the job
+# ladder; the run-as principal holds nothing by being run-as.
+type workflow
   relations
     define workspace: [workspace]
     define owner: [user]
@@ -157,3 +374,86 @@ type database_instance
     define can_own: owner and acting from workspace
     define can_manage: (g_can_manage or owner) and acting from workspace
     define can_use: (g_can_use or g_can_manage or owner) and acting from workspace
+
+# workspace_objects.compute: CAN_USE < CAN_MONITOR < CAN_MANAGE < IS_OWNER,
+# every level only from the compute's own workspace. Its WORKSPACE_ADMINs
+# manage it; a workspace's default compute is usable by every member of the
+# workspace (workspace#member g_can_use).
+type compute
+  relations
+    define workspace: [workspace]
+    define owner: [user]
+    define g_can_manage: [user, group#member]
+    define g_can_monitor: [user, group#member]
+    define g_can_use: [user, group#member, workspace#member]
+    define can_own: owner and acting from workspace
+    define can_manage: (g_can_manage or owner or can_workspace_admin from workspace) and acting from workspace
+    define can_monitor: (g_can_monitor and acting from workspace) or can_manage
+    define can_use: (g_can_use and acting from workspace) or can_monitor
+
+# workspace_objects.serving_endpoint (phase 10): CAN_VIEW < CAN_QUERY <
+# CAN_MANAGE, every level only from the endpoint's own workspace. The
+# creator is recorded as owner and manages it; WORKSPACE_ADMINs manage it.
+type serving_endpoint
+  relations
+    define workspace: [workspace]
+    define owner: [user]
+    define g_can_manage: [user, group#member]
+    define g_can_query: [user, group#member]
+    define g_can_view: [user, group#member]
+    define can_manage: (g_can_manage or owner or can_workspace_admin from workspace) and acting from workspace
+    define can_query: (g_can_query and acting from workspace) or can_manage
+    define can_view: (g_can_view and acting from workspace) or can_query
+
+# workspace_objects.vector_search_endpoint (phase 10): CAN_USE < CAN_MANAGE,
+# only from the endpoint's own workspace; creator and WORKSPACE_ADMINs manage.
+type vector_search_endpoint
+  relations
+    define workspace: [workspace]
+    define owner: [user]
+    define g_can_manage: [user, group#member]
+    define g_can_use: [user, group#member]
+    define can_manage: (g_can_manage or owner or can_workspace_admin from workspace) and acting from workspace
+    define can_use: (g_can_use and acting from workspace) or can_manage
+
+# admin_scopes.service_principal (identity_objects.roles): not a ladder.
+# Account admins manage every service principal of their account.
+type service_principal
+  relations
+    define account: [account]
+    define manager: [user, group#member]
+    define sp_user: [user, group#member]
+    define can_service_principal_manager: manager or can_account_admin from account
+    define can_service_principal_user: sp_user
+
+# workspace_objects.compute_policy: CAN_USE; only WORKSPACE_ADMINs create
+# and edit policies (they may use every one).
+type compute_policy
+  relations
+    define workspace: [workspace]
+    define g_can_use: [user, group#member, workspace#member]
+    define can_use: (g_can_use or can_workspace_admin from workspace) and acting from workspace
+
+# workspace_objects.secret_scope: READ < WRITE < MANAGE, scope-wide. The
+# creator holds MANAGE; WORKSPACE_ADMINs manage every scope.
+type secret_scope
+  relations
+    define workspace: [workspace]
+    define owner: [user]
+    define g_manage: [user, group#member]
+    define g_write: [user, group#member]
+    define g_read: [user, group#member]
+    define can_manage: (g_manage or owner or can_workspace_admin from workspace) and acting from workspace
+    define can_write: (g_write and acting from workspace) or can_manage
+    define can_read: (g_read and acting from workspace) or can_write
+
+# workspace_objects.tokens: one object per workspace (`tokens:<workspace id>`,
+# linked by `workspace:<id> workspace tokens:<id>`). CAN_USE creates and uses
+# personal access tokens; CAN_MANAGE (workspace admins) revokes anyone's.
+type tokens
+  relations
+    define workspace: [workspace]
+    define g_can_manage: [user, group#member]
+    define g_can_use: [user, group#member, workspace#member]
+    define can_manage: (g_can_manage or can_workspace_admin from workspace) and acting from workspace
+    define can_use: (g_can_use and acting from workspace) or can_manage

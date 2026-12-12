@@ -16,18 +16,24 @@ use common::agent::proto::FailJob;
 use common::agent::proto::agent_message::Body as In;
 use common::pki::Pki;
 use common::*;
-use lake_metastore::domain::Tenant;
+use lake_kernel::domain::Tenant;
 use lake_metastore::domain::oltp::database_of;
 use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection};
 use uuid::Uuid;
 
-async fn agent_server(pki: &Pki) -> Server {
-    Server::start_with(Options {
+/// A server with the agent stream and one fresh agent identity registered
+/// on the managed plane (R-11).
+async fn agent_server(pki: &Pki) -> (Server, String) {
+    let cn = format!("rv-{}", unique());
+    let srv = Server::start_with(Options {
         agent_tls: Some(pki.server_files()),
         lease_secs: Some(60),
+        managed_agents: vec![cn.clone()],
+        ..Default::default()
     })
-    .await
+    .await;
+    (srv, cn)
 }
 
 async fn db(srv: &Server) -> PgConnection {
@@ -102,13 +108,12 @@ async fn other_workspace(srv: &Server) -> Uuid {
 #[tokio::test]
 async fn a_planted_provision_job_gets_its_instances_own_database_and_never_drops() {
     let pki = Pki::new();
-    let srv = agent_server(&pki).await;
+    let (srv, cn) = agent_server(&pki).await;
     let mut conn = db(&srv).await;
     let ws = Tenant::dev().workspace_id;
     let instance = plant_instance(&mut conn, ws).await;
     let payload = json!({ "instance_id": instance.to_string(), "database": "db_review_victim", "drop": true });
     let id = plant_job(&mut conn, ws, ("oltp_provision", "pending", payload, None)).await;
-    let cn = format!("rv-{}", unique());
     let mut agent = FakeAgent::connect(srv.agent_port, &pki, &cn).await;
     agent.claim(&id.to_string()).await;
     let r = agent.claim_result().await;
@@ -120,6 +125,8 @@ async fn a_planted_provision_job_gets_its_instances_own_database_and_never_drops
         job_id: id.to_string(),
         error: "review test".into(),
         retryable: false,
+        // 0 = an agent from before attempts were reported (agent.proto).
+        attempt: 0,
     };
     agent.send(In::Fail(fail)).await;
 }
@@ -127,14 +134,14 @@ async fn a_planted_provision_job_gets_its_instances_own_database_and_never_drops
 #[tokio::test]
 async fn a_planted_job_naming_another_workspaces_instance_is_refused() {
     let pki = Pki::new();
-    let srv = agent_server(&pki).await;
+    let (srv, cn) = agent_server(&pki).await;
     let mut conn = db(&srv).await;
     let elsewhere = other_workspace(&srv).await;
     let instance = plant_instance(&mut conn, elsewhere).await;
     let payload = json!({ "instance_id": instance.to_string(), "database": database_of(instance), "drop": true });
     let ws = Tenant::dev().workspace_id;
     let id = plant_job(&mut conn, ws, ("oltp_provision", "pending", payload, None)).await;
-    let mut agent = FakeAgent::connect(srv.agent_port, &pki, &format!("rv-{}", unique())).await;
+    let mut agent = FakeAgent::connect(srv.agent_port, &pki, &cn).await;
     agent.claim(&id.to_string()).await;
     let r = agent.claim_result().await;
     assert!(!r.granted, "{r:?}");
@@ -146,11 +153,10 @@ async fn a_planted_job_naming_another_workspaces_instance_is_refused() {
 #[tokio::test]
 async fn a_completion_never_changes_a_record_of_another_workspace() {
     let pki = Pki::new();
-    let srv = agent_server(&pki).await;
+    let (srv, cn) = agent_server(&pki).await;
     let mut conn = db(&srv).await;
     let elsewhere = other_workspace(&srv).await;
     let instance = plant_instance(&mut conn, elsewhere).await;
-    let cn = format!("rv-{}", unique());
     let payload = json!({ "instance_id": instance.to_string() });
     let ws = Tenant::dev().workspace_id;
     let id = plant_job(
@@ -163,6 +169,7 @@ async fn a_completion_never_changes_a_record_of_another_workspace() {
     let done = CompleteJob {
         job_id: id.to_string(),
         result_json: "{}".into(),
+        attempt: 0,
     };
     agent.send(In::Complete(done)).await;
     let mut status = String::new();

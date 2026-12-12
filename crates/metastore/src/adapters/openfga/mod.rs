@@ -1,27 +1,39 @@
-//! OpenFGA adapter over its HTTP API (ADR-005): implements the Authorizer and
-//! TupleWriter ports. Store "noddle-lake" is found or created at startup and
-//! the model from authz/model.json is written when the latest one differs.
-//! Lists use BatchCheck, never ListObjects (R-09).
+//! OpenFGA adapter over its HTTP API (ADR-005): implements the Authorizer,
+//! TupleWriter and AuthzStores ports. Every account has its own store
+//! (ADR-024): "noddle-lake" is found or created at startup for the bootstrap
+//! account, a new account's store is created at provisioning, and each
+//! store's model from authz/model.json is written when its latest differs.
+//! Lists use BatchCheck, never ListObjects (R-09); checks and batches are
+//! in `checks`, with the per-process budget that keeps list checks from
+//! starving single checks. A call OpenFGA does not answer in time is a
+//! dependency outage (503 TEMPORARILY_UNAVAILABLE), never an internal error.
+
+#[cfg(test)]
+mod budget_tests;
+mod checks;
+mod stores;
 
 use std::collections::{HashMap, HashSet};
+use std::sync::{PoisonError, RwLock};
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use checks::{Call, LIST_PERMITS, ListBudget};
+
+use anyhow::{Context, Result};
 use async_trait::async_trait;
 use serde::Serialize;
 use serde_json::{Value, json};
+use uuid::Uuid;
 
-use crate::application::AppResult;
-use crate::domain::RelationTuple;
-use crate::ports::{Authorizer, Consistency, TupleWriter, TuplesRejected};
+use lake_kernel::application::AppResult;
+use lake_kernel::domain::RelationTuple;
+use lake_kernel::ports::{Authorizer, Consistency, NoAuthzStore, TupleWriter, TuplesRejected};
 
 pub const STORE_NAME: &str = "noddle-lake";
 pub const MODEL_JSON: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../authz/model.json"
 ));
-/// OpenFGA's default per-request BatchCheck limit.
-const BATCH_LIMIT: usize = 50;
 /// OpenFGA's default per-request tuple write limit.
 const WRITE_LIMIT: usize = 100;
 
@@ -53,219 +65,137 @@ fn consistency(c: Consistency) -> &'static str {
     }
 }
 
+/// One account's authorization store and the model checks are made against.
+#[derive(Clone, Debug)]
+pub(crate) struct Store {
+    pub(crate) id: String,
+    pub(crate) model_id: String,
+}
+
 pub struct OpenFga {
     http: reqwest::Client,
     base: String,
-    store_id: String,
-    model_id: String,
+    /// Reads `accounts.fga_store` for an account not cached yet.
+    pool: sqlx::PgPool,
+    /// The `noddle-lake` store found or created at startup: the bootstrap
+    /// account's (phases 1-4 kept their tuples there).
+    bootstrap: Store,
+    /// account id -> its store; a store never changes once provisioned.
+    stores: RwLock<HashMap<Uuid, Store>>,
     /// (type, relation) pairs the model defines.
     relations: HashSet<(String, String)>,
+    /// List checks of every caller share it; single checks never wait.
+    lists: ListBudget,
 }
 
 impl OpenFga {
-    /// Find or create the store and make sure the latest model is ours.
-    /// A Postgres advisory lock serialises store creation across processes.
+    /// Find or create the bootstrap store and make sure its latest model is
+    /// ours. A Postgres advisory lock serialises store creation across
+    /// processes.
     pub async fn connect(base: &str, pool: &sqlx::PgPool) -> Result<Self> {
+        // OpenFGA gives up on a request after its own 3 s deadline
+        // (request-timeout); these bound a hung connection, not a slow check.
         let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(10))
+            .connect_timeout(Duration::from_secs(2))
+            .timeout(Duration::from_secs(8))
             .build()?;
         let base = base.trim_end_matches('/').to_string();
         let mut conn = pool.acquire().await?;
         sqlx::query("SELECT pg_advisory_lock(hashtext('noddle-lake:fga-bootstrap'))")
             .execute(&mut *conn)
             .await?;
-        let result = Self::bootstrap(&http, &base).await;
+        let result = stores::bootstrap(&http, &base).await;
         sqlx::query("SELECT pg_advisory_unlock(hashtext('noddle-lake:fga-bootstrap'))")
             .execute(&mut *conn)
             .await?;
-        let (store_id, model_id) = result?;
+        let bootstrap = result?;
         Ok(OpenFga {
             http,
             base,
-            store_id,
-            model_id,
+            pool: pool.clone(),
+            bootstrap,
+            stores: RwLock::new(HashMap::new()),
             relations: model_relations()?,
+            lists: ListBudget::new(LIST_PERMITS),
         })
     }
 
-    async fn bootstrap(http: &reqwest::Client, base: &str) -> Result<(String, String)> {
-        let store_id = match Self::find_store(http, base).await? {
-            Some(id) => id,
-            None => Self::create_store(http, base).await?,
-        };
-        let model_id = Self::ensure_model(http, base, &store_id).await?;
-        Ok((store_id, model_id))
-    }
-
-    /// The oldest store named STORE_NAME, if any.
-    async fn find_store(http: &reqwest::Client, base: &str) -> Result<Option<String>> {
-        let stores: Value = http
-            .get(format!("{base}/stores"))
-            .query(&[("name", STORE_NAME), ("page_size", "100")])
-            .send()
-            .await
-            .context("OpenFGA unreachable")?
-            .error_for_status()?
-            .json()
-            .await?;
-        let mut found: Vec<(String, String)> = stores["stores"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|s| s["name"] == STORE_NAME)
-            .map(|s| {
-                (
-                    s["created_at"].as_str().unwrap_or("").to_string(),
-                    s["id"].as_str().unwrap_or("").to_string(),
-                )
-            })
-            .collect();
-        found.sort();
-        Ok(found.into_iter().next().map(|(_, id)| id))
-    }
-
-    async fn create_store(http: &reqwest::Client, base: &str) -> Result<String> {
-        let created: Value = http
-            .post(format!("{base}/stores"))
-            .json(&json!({ "name": STORE_NAME }))
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
-        Ok(created["id"].as_str().context("store id")?.to_string())
-    }
-
-    /// Reuse the latest model when it equals authz/model.json, else write ours.
-    async fn ensure_model(http: &reqwest::Client, base: &str, store_id: &str) -> Result<String> {
-        let ours: Value = serde_json::from_str(MODEL_JSON).context("authz/model.json")?;
-        let latest: Value = http
-            .get(format!("{base}/stores/{store_id}/authorization-models"))
-            .query(&[("page_size", "1")])
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
-        if let Some(model) = latest["authorization_models"].get(0)
-            && normalise(&model["type_definitions"]) == normalise(&ours["type_definitions"])
-            && model["schema_version"] == ours["schema_version"]
-        {
-            return Ok(model["id"].as_str().context("model id")?.to_string());
-        }
-        let written: Value = http
-            .post(format!("{base}/stores/{store_id}/authorization-models"))
-            .json(&ours)
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
-        Ok(written["authorization_model_id"]
-            .as_str()
-            .context("model id")?
-            .to_string())
-    }
-
+    /// The bootstrap store's id (the bootstrap account's store).
     pub fn store_id(&self) -> &str {
-        &self.store_id
+        &self.bootstrap.id
     }
 
     pub fn model_id(&self) -> &str {
-        &self.model_id
+        &self.bootstrap.model_id
     }
 
-    async fn check_one(
-        &self,
-        t: &RelationTuple,
-        context: &[RelationTuple],
-        c: Consistency,
-    ) -> Result<bool> {
-        let body = json!({
-            "tuple_key": key(t),
-            "contextual_tuples": contextual(context),
-            "authorization_model_id": self.model_id,
-            "consistency": consistency(c),
-        });
-        let resp = self
-            .http
-            .post(format!("{}/stores/{}/check", self.base, self.store_id))
-            .json(&body)
-            .send()
-            .await?;
-        let status = resp.status();
-        let v: Value = resp.json().await?;
-        if !status.is_success() {
-            bail!("OpenFGA check failed ({status}): {v}");
+    /// The store of `account`: cached, else read from its account row.
+    async fn store(&self, account: Uuid) -> Result<Store> {
+        if let Some(s) = self
+            .stores
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&account)
+        {
+            return Ok(s.clone());
         }
-        Ok(v["allowed"].as_bool().unwrap_or(false))
-    }
-
-    async fn check_many(
-        &self,
-        keys: &[RelationTuple],
-        context: &[RelationTuple],
-        c: Consistency,
-    ) -> Result<Vec<bool>> {
-        let mut out = Vec::with_capacity(keys.len());
-        for chunk in keys.chunks(BATCH_LIMIT) {
-            let checks: Vec<Value> = chunk
-                .iter()
-                .enumerate()
-                .map(|(i, k)| {
-                    json!({
-                        "tuple_key": key(k),
-                        "contextual_tuples": contextual(context),
-                        "correlation_id": i.to_string(),
-                    })
-                })
-                .collect();
-            let body = json!({
-                "checks": checks,
-                "authorization_model_id": self.model_id,
-                "consistency": consistency(c),
-            });
-            let resp = self
-                .http
-                .post(format!(
-                    "{}/stores/{}/batch-check",
-                    self.base, self.store_id
-                ))
-                .json(&body)
-                .send()
+        let row: Option<(Option<String>,)> =
+            sqlx::query_as("SELECT fga_store FROM accounts WHERE id = $1")
+                .bind(account)
+                .fetch_optional(&self.pool)
                 .await?;
-            let status = resp.status();
-            let v: Value = resp.json().await?;
-            if !status.is_success() {
-                bail!("OpenFGA batch-check failed ({status}): {v}");
-            }
-            let result: HashMap<String, Value> =
-                serde_json::from_value(v["result"].clone()).unwrap_or_default();
-            for i in 0..chunk.len() {
-                let r = result.get(&i.to_string());
-                if let Some(err) = r.and_then(|r| r.get("error")).filter(|e| !e.is_null()) {
-                    bail!("OpenFGA batch-check item failed: {err}");
-                }
-                out.push(r.and_then(|r| r["allowed"].as_bool()).unwrap_or(false));
-            }
+        let Some((Some(id),)) = row else {
+            return Err(NoAuthzStore(account).into());
+        };
+        let store = if id == self.bootstrap.id {
+            self.bootstrap.clone()
+        } else {
+            let model_id = stores::ensure_model(&self.http, &self.base, &id).await?;
+            Store { id, model_id }
+        };
+        self.stores
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(account, store.clone());
+        Ok(store)
+    }
+
+    /// The checks of one call in `store`.
+    fn call<'a>(
+        &'a self,
+        store: &'a Store,
+        context: &'a [RelationTuple],
+        consistency: Consistency,
+    ) -> Call<'a> {
+        Call {
+            http: &self.http,
+            base: &self.base,
+            store,
+            context,
+            consistency,
+            lists: &self.lists,
         }
-        Ok(out)
     }
 
     /// Apply writes and deletes; each request is atomic in OpenFGA. Idempotent
     /// (duplicates and missing tuples are ignored) so the relay may retry.
-    async fn write(&self, writes: &[RelationTuple], deletes: &[RelationTuple]) -> Result<()> {
+    async fn write(
+        &self,
+        store: &Store,
+        writes: &[RelationTuple],
+        deletes: &[RelationTuple],
+    ) -> Result<()> {
         if writes.len() + deletes.len() > WRITE_LIMIT {
             // Larger batches are split; each part stays idempotent.
             for w in writes.chunks(WRITE_LIMIT) {
-                Box::pin(self.write(w, &[])).await?;
+                Box::pin(self.write(store, w, &[])).await?;
             }
             for d in deletes.chunks(WRITE_LIMIT) {
-                Box::pin(self.write(&[], d)).await?;
+                Box::pin(self.write(store, &[], d)).await?;
             }
             return Ok(());
         }
-        let mut body = json!({ "authorization_model_id": self.model_id });
+        let mut body = json!({ "authorization_model_id": store.model_id });
         if !writes.is_empty() {
             let keys: Vec<_> = writes.iter().map(key).collect();
             body["writes"] = json!({ "tuple_keys": keys, "on_duplicate": "ignore" });
@@ -279,17 +209,18 @@ impl OpenFga {
         }
         let resp = self
             .http
-            .post(format!("{}/stores/{}/write", self.base, self.store_id))
+            .post(format!("{}/stores/{}/write", self.base, store.id))
             .json(&body)
             .send()
-            .await?;
+            .await
+            .map_err(|e| checks::transport("write", e))?;
         let status = resp.status();
         if !status.is_success() {
             let text = resp.text().await.unwrap_or_default();
             if is_validation_error(status, &text) {
                 return Err(TuplesRejected(text).into());
             }
-            bail!("OpenFGA write failed ({status}): {text}");
+            return Err(checks::refusal("write", status, &text));
         }
         Ok(())
     }
@@ -299,20 +230,26 @@ impl OpenFga {
 impl Authorizer for OpenFga {
     async fn check(
         &self,
+        account: Uuid,
         tuple: &RelationTuple,
         context: &[RelationTuple],
         consistency: Consistency,
     ) -> AppResult<bool> {
-        Ok(self.check_one(tuple, context, consistency).await?)
+        let store = self.store(account).await?;
+        let call = self.call(&store, context, consistency);
+        Ok(call.check(tuple).await?)
     }
 
     async fn batch_check(
         &self,
+        account: Uuid,
         tuples: &[RelationTuple],
         context: &[RelationTuple],
         consistency: Consistency,
     ) -> AppResult<Vec<bool>> {
-        Ok(self.check_many(tuples, context, consistency).await?)
+        let store = self.store(account).await?;
+        let call = self.call(&store, context, consistency);
+        Ok(call.check_many(tuples).await?)
     }
 
     fn has_relation(&self, object_type: &str, relation: &str) -> bool {
@@ -323,8 +260,14 @@ impl Authorizer for OpenFga {
 
 #[async_trait]
 impl TupleWriter for OpenFga {
-    async fn apply(&self, writes: &[RelationTuple], deletes: &[RelationTuple]) -> Result<()> {
-        self.write(writes, deletes).await
+    async fn apply(
+        &self,
+        account: Uuid,
+        writes: &[RelationTuple],
+        deletes: &[RelationTuple],
+    ) -> Result<()> {
+        let store = self.store(account).await?;
+        self.write(&store, writes, deletes).await
     }
 }
 

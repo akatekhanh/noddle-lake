@@ -350,12 +350,14 @@ async fn agents_until(srv: &Server, done: impl Fn(&[Value]) -> bool) -> Vec<Valu
 #[tokio::test]
 async fn data_planes_list_connected_agents_for_account_admins() {
     let pki = Pki::new();
+    let cn = format!("agent-{}", unique());
     let srv = Server::start_with(Options {
         agent_tls: Some(pki.server_files()),
         lease_secs: Some(30),
+        managed_agents: vec![cn.clone()],
+        ..Default::default()
     })
     .await;
-    let cn = format!("agent-{}", unique());
     let agent = FakeAgent::connect(srv.agent_port, &pki, &cn).await;
     agent.heartbeat(&[]).await;
     let mine = |l: &[Value]| l.iter().find(|a| a["agent_id"] == cn.as_str()).cloned();

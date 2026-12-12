@@ -8,8 +8,9 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::application::AppResult;
+use crate::domain::compute::lifecycle::ComputeAdmission;
 use crate::domain::{Job, JobKind, JobStatus};
+use lake_kernel::application::AppResult;
 
 /// A serve_copy job that finished: its mart now serves this snapshot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,10 +30,27 @@ pub enum Completion {
         synced_table_id: Uuid,
         snapshot_id: i64,
     },
-    /// An oltp_provision job created its instance's database.
+    /// An oltp_provision job created its instance's database, or started a
+    /// stopped one: PROVISIONING or STARTING becomes AVAILABLE.
     Provisioned { instance_id: Uuid },
+    /// A stop job (phase 8) refused and ended its database's connections:
+    /// STOPPING becomes STOPPED.
+    Stopped { instance_id: Uuid },
     /// A change_feed run applied source transactions up to this LSN.
     FeedApplied { change_feed_id: Uuid, lsn: String },
+    /// A system_export job merged its batch: the table's export cursor (of
+    /// the job's account) moves to `to_cursor`, never backwards.
+    SystemExported {
+        job_id: Uuid,
+        table: &'static str,
+        to_cursor: i64,
+    },
+    /// A vector_sync job rebuilt its index at this snapshot (phase 10).
+    VectorSynced {
+        index_id: Uuid,
+        snapshot_id: i64,
+        indexed_rows: i64,
+    },
 }
 
 /// How `lock` treats a row another transaction holds.
@@ -44,10 +62,27 @@ pub enum LockWait {
     Wait,
 }
 
+/// Where a job runs (business-spec tenancy.data_planes): its account and
+/// whether that account is active, and its workspace's data plane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Placement {
+    pub account_id: Uuid,
+    pub account_active: bool,
+    pub data_plane_id: Option<Uuid>,
+}
+
 #[async_trait]
 pub trait JobQueue: Send + Sync {
-    /// Pending jobs of these kinds with attempts left, oldest first.
-    async fn pending(&self, kinds: &[JobKind], limit: usize) -> AppResult<Vec<(Uuid, JobKind)>>;
+    /// Pending jobs of these kinds with attempts left, oldest first, of
+    /// active accounts' workspaces on data plane `plane` only (R-11).
+    async fn pending(
+        &self,
+        plane: Uuid,
+        kinds: &[JobKind],
+        limit: usize,
+    ) -> AppResult<Vec<(Uuid, JobKind)>>;
+    /// Where job `id` runs; None when it does not exist.
+    async fn placement(&self, id: Uuid) -> AppResult<Option<Placement>>;
     /// Lock one job row. None when it does not exist or, with `LockWait::Skip`,
     /// another transaction holds it - a competing claim loses (AC-JOB-01).
     async fn lock(&self, id: Uuid, wait: LockWait) -> AppResult<Option<(Job, Box<dyn JobLock>)>>;
@@ -64,4 +99,10 @@ pub trait JobQueue: Send + Sync {
 pub trait JobLock: Send {
     /// Write the job's new state (and what its success changed) and release the lock.
     async fn save(self: Box<Self>, job: &Job, effect: Option<Completion>) -> AppResult<()>;
+    /// Lock the job's compute row too and read what admission needs (its
+    /// state, size, max_workers and running jobs); None for a job on no
+    /// compute (queued before phase 6).
+    async fn compute(&mut self) -> AppResult<Option<ComputeAdmission>> {
+        Ok(None)
+    }
 }

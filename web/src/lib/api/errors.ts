@@ -11,7 +11,10 @@ const TITLES: Record<ErrorCode, string> = {
   NOT_FOUND: "Not found",
   ALREADY_EXISTS: "Already exists",
   INVALID_PARAMETER_VALUE: "Invalid value",
+  FAILED_PRECONDITION: "Not possible right now",
+  TEMPORARILY_UNAVAILABLE: "Temporarily unavailable",
   UNAUTHENTICATED: "Signed out",
+  RESOURCE_EXHAUSTED: "Quota reached",
   INTERNAL_ERROR: "Something went wrong on the server",
 };
 

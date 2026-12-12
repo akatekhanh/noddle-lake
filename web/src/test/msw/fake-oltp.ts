@@ -4,8 +4,11 @@
 // jobs API; tests move it along by editing that job.
 import { http, HttpResponse } from "msw";
 import type { ChangeFeed, CreateChangeFeed, CreateSyncedTable, DatabaseInstance, Job, PermissionsChange, SyncedTable } from "@/lib/api/types";
-import { db, seedJob } from "./fake-db";
+import type { DatabaseBackup } from "@/lib/api/endpoints/oltp";
+import { db, seedJob, type FakeDb } from "./fake-db";
 import { caller } from "./fake-metastore";
+import { FAKE_GATEWAY_URL } from "./fake-serving";
+import { checkToken } from "./fake-warehouse";
 
 const LAKE = "*/api/1.0/lake";
 const LADDER = ["CAN_USE", "CAN_MANAGE", "IS_OWNER"];
@@ -161,5 +164,91 @@ export const fakeOltpHandlers = [
     if (!db.current.changeFeeds.some((f) => f.id === params.id)) return error(404, "NOT_FOUND", "no such change feed");
     db.current.changeFeeds = db.current.changeFeeds.filter((f) => f.id !== params.id);
     return HttpResponse.json({ cleanup_job_id: queue("change_feed").id });
+  }),
+];
+
+// Phase 8 (openapi "Phase 8"): stop / start with capacity, backups, and
+// short-lived Postgres logins from the fake query gateway. Kept apart from
+// the handlers above; state hangs off db.current like the rest.
+export type FakeOltpDailyState = {
+  backups: Record<string, DatabaseBackup[]>;
+  /** setDatabaseInstanceState bodies by instance name, in order. */
+  stateChanges: { name: string; state: string; capacity?: string }[];
+  /** Logins issued, in order (instance name and expiry). */
+  credentials: { name: string; expires_at: number }[];
+  /** Lifetime of a new login. */
+  credentialTtlMs: number;
+};
+
+const dailyStates = new WeakMap<FakeDb, FakeOltpDailyState>();
+
+export function oltpDailyState(): FakeOltpDailyState {
+  let state = dailyStates.get(db.current);
+  if (!state) {
+    state = { backups: {}, stateChanges: [], credentials: [], credentialTtlMs: 3_600_000 };
+    dailyStates.set(db.current, state);
+  }
+  return state;
+}
+
+export function seedBackup(instance: string, extra: Partial<DatabaseBackup> = {}): DatabaseBackup {
+  const backup: DatabaseBackup = {
+    backup_id: crypto.randomUUID(),
+    state: "succeeded",
+    kind: "scheduled",
+    size_bytes: 5 * 1024 * 1024,
+    created_at: Date.UTC(2026, 11, 1),
+    expires_at: Date.UTC(2026, 11, 8),
+    ...extra,
+  };
+  (oltpDailyState().backups[instance] ??= []).push(backup);
+  return backup;
+}
+
+export const fakeOltpDailyHandlers = [
+  http.post(`${LAKE}/database-instances/:name/state`, async ({ params, request }) => {
+    const name = String(params.name);
+    const instance = instanceNamed(name);
+    if (!instance) return error(404, "NOT_FOUND", "no such instance");
+    if (!holds(name, "CAN_MANAGE")) return error(403, "PERMISSION_DENIED", "you need CAN_MANAGE");
+    const body = (await request.json()) as { state: "running" | "stopped"; capacity?: DatabaseInstance["capacity"] };
+    oltpDailyState().stateChanges.push({ name, ...body });
+    const next: DatabaseInstance = instance;
+    next.state = body.state === "stopped" ? "STOPPED" : "AVAILABLE";
+    if (body.state === "running" && body.capacity) next.capacity = body.capacity;
+    return HttpResponse.json(next);
+  }),
+  http.get(`${LAKE}/database-instances/:name/backups`, ({ params }) => {
+    const name = String(params.name);
+    if (!instanceNamed(name)) return error(404, "NOT_FOUND", "no such instance");
+    if (!holds(name, "CAN_USE")) return error(403, "PERMISSION_DENIED", "you need CAN_USE");
+    const backups = [...(oltpDailyState().backups[name] ?? [])].sort((a, b) => b.created_at - a.created_at);
+    return HttpResponse.json({ backups });
+  }),
+  http.post(`${LAKE}/database-instances/:name/backups`, ({ params }) => {
+    const name = String(params.name);
+    if (!instanceNamed(name)) return error(404, "NOT_FOUND", "no such instance");
+    if (!holds(name, "CAN_MANAGE")) return error(403, "PERMISSION_DENIED", "you need CAN_MANAGE");
+    const backup = seedBackup(name, { kind: "manual", state: "running", size_bytes: null, created_at: Date.now(), expires_at: null });
+    return HttpResponse.json(backup);
+  }),
+  http.post(`${FAKE_GATEWAY_URL}/api/1.0/lake/database-instances/:name/credentials`, ({ params, request }) => {
+    const refused = checkToken(request);
+    if (refused) return refused;
+    const name = String(params.name);
+    const instance = instanceNamed(name);
+    if (!instance) return error(404, "NOT_FOUND", "no such instance");
+    if (!holds(name, "CAN_USE")) return error(403, "PERMISSION_DENIED", "you need CAN_USE");
+    if ((instance.state as string) === "STOPPED") return error(400, "INVALID_PARAMETER_VALUE", "the instance is stopped");
+    const expires_at = Date.now() + oltpDailyState().credentialTtlMs;
+    oltpDailyState().credentials.push({ name, expires_at });
+    return HttpResponse.json({
+      host: "pg.data-plane.test",
+      port: 5432,
+      database: instance.database,
+      username: `lake_${caller.principal}`,
+      password: `pw-${oltpDailyState().credentials.length}`,
+      expires_at,
+    });
   }),
 ];

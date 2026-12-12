@@ -7,7 +7,7 @@
 mod common;
 
 use common::*;
-use lake_metastore::domain::Tenant;
+use lake_kernel::domain::Tenant;
 use sqlx::{Connection, Executor, PgConnection};
 
 async fn count_as(conn: &mut PgConnection, account: Option<String>) -> i64 {

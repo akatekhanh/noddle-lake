@@ -2,9 +2,14 @@
 //! their own modules.
 
 pub mod account;
+pub mod ai;
+pub mod audit;
+pub mod compute;
+pub mod daily;
 pub mod oltp;
 pub mod policies;
 pub mod serving;
+pub mod workflows;
 pub mod workspaces;
 
 use axum::Json;
@@ -17,9 +22,9 @@ use super::AppState;
 use super::auth::Caller;
 use super::error::UcError;
 use super::uc::dto::{PermissionsList, UpdatePermissions};
-use crate::application::catalogs::PageRequest;
 use crate::application::jobs::{ListJobs, SubmitJob};
 use crate::domain::JobView;
+use lake_kernel::application::PageRequest;
 
 #[derive(Deserialize)]
 pub struct SubmitJobRequest {
@@ -27,6 +32,8 @@ pub struct SubmitJobRequest {
     pub max_attempts: Option<i32>,
     #[serde(default)]
     pub payload: Value,
+    /// The compute to run on (phase 6); the workspace's default when absent.
+    pub compute_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -122,7 +129,8 @@ pub async fn submit_job(
         max_attempts: b.max_attempts,
         payload: b.payload,
     };
-    let job = s.services.jobs.submit(&p, req).await?;
+    let on = b.compute_id.as_deref().filter(|c| !c.is_empty());
+    let job = s.services.jobs.submit_on(&p, req, on).await?;
     Ok((StatusCode::ACCEPTED, Json(job.into())))
 }
 

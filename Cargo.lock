@@ -2260,6 +2260,7 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "chrono",
+ "duckdb",
  "hex",
  "hmac",
  "http-body-util",
@@ -2285,10 +2286,53 @@ dependencies = [
 ]
 
 [[package]]
+name = "lake-ai-gateway"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "hmac",
+ "lake-query-gateway",
+ "regex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "sha2 0.10.9",
+ "thiserror",
+ "tokio",
+ "tokio-stream",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "lake-catalog"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "chrono",
+ "iceberg",
+ "lake-kernel",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "sqlparser",
+ "thiserror",
+ "uuid",
+]
+
+[[package]]
 name = "lake-e2e"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "axum",
  "base64 0.22.1",
  "chrono",
  "hex",
@@ -2305,6 +2349,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "lake-kernel"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "base64 0.22.1",
+ "chrono",
+ "thiserror",
+ "uuid",
+]
+
+[[package]]
 name = "lake-metastore"
 version = "0.1.0"
 dependencies = [
@@ -2316,6 +2372,9 @@ dependencies = [
  "hex",
  "hmac",
  "iceberg",
+ "jiff 0.2.46",
+ "lake-catalog",
+ "lake-kernel",
  "prost",
  "rcgen",
  "reqwest",
@@ -2343,6 +2402,7 @@ name = "lake-oltp"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "futures-core",
  "serde_json",
  "sqlx",
  "thiserror",
@@ -2354,11 +2414,16 @@ dependencies = [
 name = "lake-query-gateway"
 version = "0.1.0"
 dependencies = [
+ "aes-gcm",
  "anyhow",
  "async-trait",
  "axum",
  "base64 0.22.1",
+ "chrono",
+ "duckdb",
  "hmac",
+ "lake-oltp",
+ "lake-worker",
  "reqwest",
  "serde",
  "serde_json",

@@ -1,0 +1,26 @@
+[package]
+name = "lake-catalog"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Unity Catalog context of the governance plane: securables, privileges, policies, credential scoping, Iceberg semantics and catalog_access."
+
+[dependencies]
+lake-kernel = { path = "../kernel" }
+anyhow.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+async-trait = "0.1"
+iceberg = "0.11"
+# Policy expressions are parsed into a tree when set (policy_layer).
+sqlparser = "0.59"
+
+[dev-dependencies]
+serde_yaml.workspace = true
+
+[lints]
+workspace = true

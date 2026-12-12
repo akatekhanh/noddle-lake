@@ -1,10 +1,13 @@
 //! Test harness: runs the real metastore binary against the dev stack
 //! (dev/compose.yaml) on a free loopback port, one process per test.
 //! Settings come from the environment, falling back to the repo's .env.
+//! The servers keep their records in the tests' own database (`database`),
+//! never the dev database the console runs against.
 
 #![allow(dead_code)]
 
 pub mod agent;
+pub mod database;
 pub mod pki;
 
 use std::collections::HashMap;
@@ -97,6 +100,8 @@ fn server_vars(
         ),
         ("LAKE_GATEWAY_URL".into(), GATEWAY_URL.into()),
         ("LAKE_LIST_SCAN_BUDGET".into(), "4".into()),
+        // Only the system-table tests export (Options::system_export_secs).
+        ("LAKE_SYSTEM_EXPORT_INTERVAL_SECS".into(), "0".into()),
         ("RUST_LOG".into(), "warn".into()),
     ]
 }
@@ -105,11 +110,14 @@ pub fn stack_env() -> StackEnv {
     let env = dotenv();
     let pg_password = setting(&env, "LAKE_PG_PASSWORD", "");
     let pg_port = setting(&env, "LAKE_PG_PORT", "5442");
-    let database_url = setting(
+    let dev_url = setting(
         &env,
         "LAKE_DATABASE_URL",
         &format!("postgres://lake:{pg_password}@127.0.0.1:{pg_port}/metastore"),
     );
+    let explicit = setting(&env, "LAKE_TEST_DATABASE_URL", "");
+    let database_url = database::url(&dev_url, Some(explicit));
+    database::ensure(&database_url);
     let s3_endpoint = setting(
         &env,
         "LAKE_S3_ENDPOINT",
@@ -163,7 +171,15 @@ pub struct Options {
     /// Serve the agent stream with these PEM files (cert, key, ca).
     pub agent_tls: Option<(String, String, String)>,
     pub lease_secs: Option<u32>,
+    /// LAKE_SYSTEM_EXPORT_INTERVAL_SECS (default 0: no export).
+    pub system_export_secs: Option<u64>,
+    /// Agent identities seeded on the managed data plane besides
+    /// FIXED_AGENTS (phase 5, R-11: unregistered agents are refused).
+    pub managed_agents: Vec<String>,
 }
+
+/// Agent identities every test server registers on the managed plane.
+pub const FIXED_AGENTS: &[&str] = &["agent-a", "agent-b"];
 
 impl Server {
     pub async fn start() -> Server {
@@ -201,6 +217,12 @@ impl Server {
         }
         if let Some(l) = opts.lease_secs {
             cmd.env("LAKE_AGENT_LEASE_SECS", l.to_string());
+        }
+        let mut agents: Vec<String> = FIXED_AGENTS.iter().map(|a| a.to_string()).collect();
+        agents.extend(opts.managed_agents.iter().cloned());
+        cmd.env("LAKE_MANAGED_AGENTS", agents.join(","));
+        if let Some(secs) = opts.system_export_secs {
+            cmd.env("LAKE_SYSTEM_EXPORT_INTERVAL_SECS", secs.to_string());
         }
         let mut child = cmd.spawn().expect("start lake-metastore");
         let server_base = format!("http://127.0.0.1:{port}/api");
@@ -415,4 +437,14 @@ pub fn ext(who: &str) -> String {
 
 pub fn tables_path(catalog: &str, schema: &str) -> String {
     format!("/2.1/unity-catalog/iceberg/v1/catalogs/{catalog}/namespaces/{schema}/tables")
+}
+
+/// The UC path of table `t` in schema `s` of catalog `c`.
+pub fn table_path(c: &str, t: &str) -> String {
+    format!("/2.1/unity-catalog/tables/{c}.s.{t}")
+}
+
+/// The Iceberg REST path of table `t` in schema `s` of catalog `c`.
+pub fn ice_table(c: &str, t: &str) -> String {
+    format!("{}/{t}", tables_path(c, "s"))
 }

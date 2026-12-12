@@ -49,7 +49,7 @@ The statement is parsed, checked, and re-rendered from its syntax tree, so the S
 
 ## In the console
 
-The **SQL** area of the workspace console runs queries over marts through the query gateway, with the same data token flow as above, and shows the rows in a data table you can copy. Pick a mart in the marts pane to start from a `SELECT` on it. Lake tables are not queried here; use DuckDB or a SQL job. See [SQL in the tour](/get-started/tour-of-the-web-console/#sql).
+The **SQL** area of the workspace console is a [SQL editor](/guides/data-warehousing/sql-editor/): it runs read-only statements over lake tables on a SQL warehouse, or queries over marts through the query gateway, with the same data token flow as above. Pick a mart in the marts pane to start from a `SELECT` on it. See [SQL in the tour](/get-started/tour-of-the-web-console/#sql).
 
 ## Next steps
 

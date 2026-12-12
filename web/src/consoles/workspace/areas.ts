@@ -1,4 +1,4 @@
-import { Briefcase, Database, DatabaseZap, Library, Settings2 } from "lucide-react";
+import { Boxes, Briefcase, Database, DatabaseZap, Library, MessageSquareText, Network, Search, Server, Settings2, Table2 } from "lucide-react";
 import type { ConsoleArea } from "@/components/kit";
 import { contract } from "@/generated/contract";
 
@@ -12,13 +12,31 @@ import { contract } from "@/generated/contract";
 //   3. put its code in src/features/<id>/ (queries.ts for keys and hooks)
 //      and its calls in src/lib/api/endpoints/<id>.ts. Requests made under
 //      /w/<workspace>/ carry that workspace automatically.
-export type WorkspaceAreaId = "catalog" | "jobs" | "sql" | "oltp" | "settings";
+export type WorkspaceAreaId =
+  | "catalog"
+  | "jobs"
+  | "sql"
+  | "oltp"
+  | "settings"
+  | "models"
+  | "serving"
+  | "ai_gateway"
+  | "vector_search"
+  | "features"
+  | "playground";
 
 export const WORKSPACE_AREAS: ConsoleArea<WorkspaceAreaId>[] = [
   { id: "catalog", label: "Catalog", path: "catalog", icon: Library, group: "Data", layout: "full-bleed", ready: true },
   { id: "sql", label: "SQL", path: "sql", icon: Database, group: "Data", layout: "full-bleed", ready: true },
   { id: "jobs", label: "Jobs", path: "jobs", icon: Briefcase, group: "Workloads", layout: "padded", ready: true },
   { id: "oltp", label: "Databases", path: "oltp", icon: DatabaseZap, group: "Workloads", layout: "padded", ready: true },
+  // Phase 10: the AI product's areas (business-spec ai).
+  { id: "models", label: "Models", path: "models", icon: Boxes, group: "AI", layout: "padded", ready: true },
+  { id: "serving", label: "Model serving", path: "serving", icon: Server, group: "AI", layout: "padded", ready: true },
+  { id: "ai_gateway", label: "AI gateway", path: "ai-gateway", icon: Network, group: "AI", layout: "padded", ready: true },
+  { id: "vector_search", label: "Vector search", path: "vector-search", icon: Search, group: "AI", layout: "padded", ready: true },
+  { id: "features", label: "Feature tables", path: "features", icon: Table2, group: "AI", layout: "padded", ready: true },
+  { id: "playground", label: "Playground", path: "playground", icon: MessageSquareText, group: "AI", layout: "padded", ready: true },
   { id: "settings", label: "Settings", path: "settings", icon: Settings2, group: "Workspace", layout: "padded", ready: true },
 ];
 

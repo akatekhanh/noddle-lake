@@ -139,7 +139,7 @@ async fn a_revoke_deletes_the_users_tuple_after_a_same_name_group_appears() {
     let group = Uuid::new_v4();
     sqlx::query("INSERT INTO groups (id, account_id, display_name) VALUES ($1, $2, $3)")
         .bind(group)
-        .bind(lake_metastore::domain::Tenant::dev().account_id)
+        .bind(lake_kernel::domain::Tenant::dev().account_id)
         .bind(&u)
         .execute(&mut conn)
         .await
@@ -191,13 +191,18 @@ async fn a_poisoned_outbox_batch_is_dead_lettered_and_later_batches_apply() {
     let srv = Server::start().await;
     let mut conn = db(&srv).await;
     // A fresh account, so the shared dev account's queue is never involved.
+    // It borrows the dev account's authorization store (ADR-024: every
+    // account's tuples go to its own store; the objects here are unique).
     let account = Uuid::new_v4();
-    sqlx::query("INSERT INTO accounts (id, name) VALUES ($1, $2)")
-        .bind(account)
-        .bind(format!("review-outbox-{}", unique()))
-        .execute(&mut conn)
-        .await
-        .unwrap();
+    sqlx::query(
+        "INSERT INTO accounts (id, name, fga_store) SELECT $1, $2, fga_store FROM accounts WHERE id = $3",
+    )
+    .bind(account)
+    .bind(format!("review-outbox-{}", unique()))
+    .bind(lake_kernel::domain::Tenant::dev().account_id)
+    .execute(&mut conn)
+    .await
+    .unwrap();
     let object = format!("catalog:{}", Uuid::new_v4());
     let user = format!("user:{}", Uuid::new_v4());
     enqueue(&mut conn, account, ("write", "user:a b", &object)).await;

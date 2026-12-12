@@ -4,12 +4,17 @@ use async_trait::async_trait;
 use uuid::Uuid;
 
 use super::MemUow;
-use crate::application::{AppError, AppResult};
-use crate::domain::{
-    AclLevel, BindingType, Catalog, CatalogBinding, Grant, Job, JobQuery, Metastore, Schema,
-    SecurableKind, Table, TableState,
+use crate::domain::{AclLevel, Job, JobQuery};
+use crate::ports::JobRepository;
+use lake_catalog::domain::{
+    BindingType, Catalog, CatalogBinding, Metastore, Schema, SecurableKind, Table, TableState,
 };
-use crate::ports::*;
+use lake_catalog::ports::{
+    CatalogRepository, GrantRepository, NewGrant, PointerSwap, TableRepository,
+};
+use lake_kernel::application::{AppError, AppResult};
+use lake_kernel::domain::Grant;
+use lake_kernel::ports::StoredSubject;
 
 pub(super) fn page<T: Clone>(
     items: impl Iterator<Item = T>,
@@ -31,9 +36,6 @@ pub(super) fn dup() -> AppError {
 
 #[async_trait]
 impl CatalogRepository for MemUow {
-    async fn ensure_account(&mut self, _name: &str) -> AppResult<()> {
-        Ok(())
-    }
     async fn metastore(&mut self) -> AppResult<Option<Metastore>> {
         Ok(self.work.metastore.clone())
     }

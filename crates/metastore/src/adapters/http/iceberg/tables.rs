@@ -11,8 +11,8 @@ use super::dto::{
     CommitTableRequest, CommitTableResponse, CommitTransactionRequest, CreateTableRequest,
     LoadTableResult,
 };
-use crate::application::AppError;
-use crate::application::iceberg::{NamespacePath, TableChange, TablePath};
+use lake_catalog::application::iceberg::{NamespacePath, TableChange, TablePath};
+use lake_kernel::application::AppError;
 
 fn table_path((catalog, namespace, table): (String, String, String)) -> TablePath {
     TablePath {

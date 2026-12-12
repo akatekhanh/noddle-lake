@@ -1,17 +1,43 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback } from "react";
 import { useWorkspaceRoute } from "@/consoles/workspace/workspace-context";
 import { catalogKeys } from "@/features/catalog/queries";
 import { listSchemas, listTables } from "@/lib/api/endpoints/catalog";
+import type { Compute } from "@/lib/api/endpoints/compute";
 import { createMart, listMarts, refreshMart } from "@/lib/api/endpoints/serving";
-import { NO_SIGN_IN_REDIRECT, refreshAfterWrite } from "@/lib/api/query-client";
+import { listWarehouses } from "@/lib/api/endpoints/warehouse";
+import { pollWhile } from "@/lib/api/polling";
+import { refreshAfterWrite } from "@/lib/api/query-client";
 import type { CreateMart, Mart } from "@/lib/api/types";
-import { runServingQuery } from "@/lib/gateway/run-query";
 
 // Query keys and hooks of the SQL area. Mart copy jobs show up under Jobs
 // through listJobs.
 export const sqlKeys = {
   marts: (ws: string) => ["serving", ws, "marts"] as const,
+  warehouses: (ws: string) => ["sql", ws, "warehouses"] as const,
 };
+
+/** A warehouse whose state changes on its own soon (polled while shown). */
+export function isWarehouseTransitioning(warehouse: Compute): boolean {
+  return warehouse.state === "starting" || warehouse.state === "stopping";
+}
+
+/** SQL warehouses the caller can use; polled while one starts or stops. */
+export function useWarehouses() {
+  const { workspace } = useWorkspaceRoute();
+  return useQuery({
+    queryKey: sqlKeys.warehouses(workspace.id),
+    queryFn: listWarehouses,
+    ...pollWhile<Compute[]>((data) => Boolean(data?.some(isWarehouseTransitioning))),
+  });
+}
+
+/** Re-reads warehouse states (a statement may have started a stopped warehouse). */
+export function useInvalidateWarehouses() {
+  const { workspace } = useWorkspaceRoute();
+  const client = useQueryClient();
+  return useCallback(() => void client.invalidateQueries({ queryKey: sqlKeys.warehouses(workspace.id) }), [client, workspace.id]);
+}
 
 export function useMarts() {
   const { workspace } = useWorkspaceRoute();
@@ -42,15 +68,6 @@ export function useInvalidateMarts() {
   const { workspace } = useWorkspaceRoute();
   const client = useQueryClient();
   return () => client.invalidateQueries({ queryKey: sqlKeys.marts(workspace.id) });
-}
-
-/** Runs SQL on the query gateway; its 401 concerns the data token, not the session. */
-export function useRunQuery() {
-  const { workspace } = useWorkspaceRoute();
-  return useMutation({
-    mutationFn: (sql: string) => runServingQuery(workspace.name, sql),
-    meta: NO_SIGN_IN_REDIRECT,
-  });
 }
 
 // Lazy catalog listings for the source-table picker (shared cache with the catalog area).

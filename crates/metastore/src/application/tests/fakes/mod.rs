@@ -1,10 +1,19 @@
 //! In-memory fakes of every port, for fast service tests with no stack.
 
+mod account_admins;
+mod ai;
+mod compute;
+mod daily;
+mod identity;
 mod more;
+mod objects;
 mod oltp;
 mod policies;
 mod ports;
 mod repos;
+mod system;
+mod tenancy;
+mod workflows;
 
 use std::sync::{Arc, Mutex};
 
@@ -12,16 +21,32 @@ use async_trait::async_trait;
 use chrono::Utc;
 use uuid::Uuid;
 
-use crate::application::{AppResult, Deps, Services, Settings};
-use crate::domain::{
-    AclLevel, AdminLevel, Catalog, CatalogBinding, Grant, Group, Job, Mart, Metastore, Policy,
-    Schema, SecurableKind, Table, Tenant, TupleOp, Workspace,
+use crate::application::{Deps, Services, Settings, TenancyPorts, TenancySettings};
+use crate::domain::{AclLevel, Group, Job, Mart, Workspace};
+use crate::ports::{
+    GroupRepository, JobRepository, MartRepository, OltpRepository, UnitOfWork, UnitOfWorkFactory,
+    WorkspaceRepository,
 };
-use crate::ports::*;
+pub use compute::MemFleet;
+pub use daily::MemOltpFleet;
+use lake_catalog::domain::{
+    Catalog, CatalogBinding, Metastore, Policy, Schema, SecurableKind, Table,
+};
+use lake_catalog::ports::{
+    CatalogRepository, CatalogUnitOfWork, GrantRepository, PolicyRepository, TableRepository,
+};
+use lake_kernel::application::AppResult;
+use lake_kernel::domain::{AdminLevel, Grant, Tenant, TupleOp};
+use lake_kernel::ports::{
+    Clock, GroupDirectory, PrincipalRepository, TupleOutbox, WorkspaceDirectory,
+};
 pub use ports::{
     Call, FakeAgents, FakeTokens, FakeVendor, FixedClock, MemFiles, MemQueue, NoopRelay,
     RecordingAuthorizer, SeqIds,
 };
+pub use system::{MemAudit, MemSystem};
+pub use tenancy::MemTenancy;
+pub use workflows::{MemWorkflowSchedule, UtcOnly};
 
 #[derive(Clone, Default)]
 pub struct Mem {
@@ -50,17 +75,34 @@ pub struct Mem {
     /// (instance, principal, level, stored subject)
     pub instance_acl: Vec<(Uuid, String, crate::domain::InstanceLevel, String)>,
     pub cleanups: Vec<crate::domain::OltpCleanup>,
+    /// Audit events in recording order (cursor = position + 1).
+    pub audit: Vec<crate::domain::AuditEvent>,
+    /// (system table, export cursor, last exported at)
+    pub system_exports: Vec<(String, i64, chrono::DateTime<Utc>)>,
+    /// Computes, their ACL rows, job placements and timelines.
+    pub compute: compute::Computes,
+    /// Metastore rows described by provisioning or updateMetastore.
+    pub metastore_records: Vec<crate::domain::MetastoreRecord>,
+    /// Workflows, their ACL rows, schedules and runs.
+    pub workflows: workflows::Workflows,
+    /// Query history and database backups (migration 0012).
+    pub daily: daily::Daily,
+    /// Phase-9 securables, model versions and identities (0015, 0016).
+    pub phase9: objects::Phase9,
+    /// Serving endpoints, vector search and feature tables (0017).
+    pub ai: ai::Ai,
 }
 
 pub struct MemUowFactory(pub Arc<Mutex<Mem>>);
 
 #[async_trait]
 impl UnitOfWorkFactory for MemUowFactory {
-    async fn begin(&self, _tenant: Tenant) -> AppResult<Box<dyn UnitOfWork>> {
+    async fn begin(&self, tenant: Tenant) -> AppResult<Box<dyn UnitOfWork>> {
         let work = self.0.lock().unwrap().clone();
         Ok(Box::new(MemUow {
             shared: self.0.clone(),
             work,
+            tenant,
         }))
     }
 }
@@ -69,10 +111,31 @@ impl UnitOfWorkFactory for MemUowFactory {
 pub struct MemUow {
     shared: Arc<Mutex<Mem>>,
     work: Mem,
+    /// The tenant the unit of work is bound to (computes are scoped by it).
+    tenant: Tenant,
 }
 
 #[async_trait]
-impl UnitOfWork for MemUow {
+impl lake_kernel::ports::UnitOfWork for MemUow {
+    fn outbox(&mut self) -> &mut dyn TupleOutbox {
+        self
+    }
+    fn directory(&mut self) -> &mut dyn GroupDirectory {
+        self
+    }
+    fn principals(&mut self) -> &mut dyn PrincipalRepository {
+        self
+    }
+    fn tenancy(&mut self) -> &mut dyn WorkspaceDirectory {
+        self
+    }
+    async fn commit(self: Box<Self>) -> AppResult<()> {
+        *self.shared.lock().unwrap() = self.work;
+        Ok(())
+    }
+}
+
+impl CatalogUnitOfWork for MemUow {
     fn catalogs(&mut self) -> &mut dyn CatalogRepository {
         self
     }
@@ -82,6 +145,15 @@ impl UnitOfWork for MemUow {
     fn grants(&mut self) -> &mut dyn GrantRepository {
         self
     }
+    fn policies(&mut self) -> &mut dyn PolicyRepository {
+        self
+    }
+    fn objects(&mut self) -> &mut dyn lake_catalog::ports::ObjectRepository {
+        self
+    }
+}
+
+impl UnitOfWork for MemUow {
     fn jobs(&mut self) -> &mut dyn JobRepository {
         self
     }
@@ -94,21 +166,35 @@ impl UnitOfWork for MemUow {
     fn marts(&mut self) -> &mut dyn MartRepository {
         self
     }
-    fn policies(&mut self) -> &mut dyn PolicyRepository {
-        self
-    }
-    fn principals(&mut self) -> &mut dyn PrincipalRepository {
-        self
-    }
     fn oltp(&mut self) -> &mut dyn OltpRepository {
         self
     }
-    fn outbox(&mut self) -> &mut dyn TupleOutbox {
+    fn computes(&mut self) -> &mut dyn crate::ports::ComputeRepository {
         self
     }
-    async fn commit(self: Box<Self>) -> AppResult<()> {
-        *self.shared.lock().unwrap() = self.work;
-        Ok(())
+    fn metastores(&mut self) -> &mut dyn crate::ports::MetastoreRepository {
+        self
+    }
+    fn workflows(&mut self) -> &mut dyn crate::ports::WorkflowRepository {
+        self
+    }
+    fn query_history(&mut self) -> &mut dyn crate::ports::QueryHistoryRepository {
+        self
+    }
+    fn oltp_daily(&mut self) -> &mut dyn crate::ports::OltpDailyRepository {
+        self
+    }
+    fn identity(&mut self) -> &mut dyn crate::ports::IdentityRepository {
+        self
+    }
+    fn workspace_objects(&mut self) -> &mut dyn crate::ports::WorkspaceObjectRepository {
+        self
+    }
+    fn ai(&mut self) -> &mut dyn crate::ports::AiRepository {
+        self
+    }
+    fn account_admins(&mut self) -> &mut dyn crate::ports::AccountAdminRepository {
+        self
     }
 }
 
@@ -126,6 +212,53 @@ pub struct Harness {
     pub mem: Arc<Mutex<Mem>>,
     pub clock: Arc<FixedClock>,
     pub agents: Arc<FakeAgents>,
+    pub tenancy: Arc<MemTenancy>,
+}
+
+/// The dev account (the bootstrap one) and the managed plane with the
+/// fakes' agent names.
+fn seed_tenancy(t: &MemTenancy, now: chrono::DateTime<Utc>) {
+    use crate::domain::data_plane::managed_plane_id;
+    use crate::domain::{
+        Account, AccountStatus, DataPlane, PlaneAgent, PlaneKind, Product, Quotas,
+    };
+    let dev = Tenant::dev();
+    let mut reg = t.reg.lock().unwrap();
+    reg.accounts.push((
+        Account {
+            id: dev.account_id,
+            name: "dev".into(),
+            display_name: None,
+            status: AccountStatus::Active,
+            suspended_at: None,
+            mode: crate::domain::DeploymentMode::Saas,
+            region: None,
+            first_admin: Some("admin".into()),
+            quotas: Quotas::BOOTSTRAP,
+            products: Product::ALL.to_vec(),
+            engines: vec![],
+            fga_store: Some("store-dev".into()),
+            default_workspace_id: Some(dev.workspace_id),
+            created_at: now,
+            deployment: None,
+        },
+        None,
+    ));
+    reg.planes.push(DataPlane {
+        id: managed_plane_id(),
+        account_id: None,
+        name: "managed".into(),
+        kind: PlaneKind::Managed,
+        urls: crate::domain::data_plane::PlaneUrls::default(),
+        agents: ["agent-a", "agent-b", "a"]
+            .iter()
+            .map(|i| PlaneAgent {
+                identity: (*i).into(),
+                added_at: now,
+                revoked_at: None,
+            })
+            .collect(),
+    });
 }
 
 pub fn harness() -> Harness {
@@ -133,6 +266,8 @@ pub fn harness() -> Harness {
     let authz = Arc::new(RecordingAuthorizer::default());
     let clock = Arc::new(FixedClock(Mutex::new(Utc::now())));
     let agents = Arc::new(FakeAgents::default());
+    let tenancy = Arc::new(MemTenancy::new(mem.clone()));
+    seed_tenancy(&tenancy, clock.now());
     let services = Services::new(Deps {
         uow: Arc::new(MemUowFactory(mem.clone())),
         relay: Arc::new(NoopRelay),
@@ -144,14 +279,37 @@ pub fn harness() -> Harness {
         clock: clock.clone(),
         ids: Arc::new(SeqIds(Mutex::new(0))),
         agents: agents.clone(),
+        audit: Arc::new(MemAudit(mem.clone())),
+        compute: Arc::new(MemFleet(mem.clone())),
+        oltp_fleet: Arc::new(MemOltpFleet(mem.clone())),
+        workflow_schedule: Arc::new(MemWorkflowSchedule(mem.clone())),
+        ai_fleet: Arc::new(ai::MemAiFleet(mem.clone())),
+        secret_tombstones: Arc::new(identity::MemTombstones(mem.clone())),
+        zones: Arc::new(UtcOnly),
+        system: Arc::new(MemSystem(mem.clone())),
+        tenancy: TenancyPorts {
+            accounts: tenancy.clone(),
+            planes: tenancy.clone(),
+            stores: tenancy.clone(),
+        },
         settings: Settings {
             bucket: "lake".into(),
             list_scan_budget: 3,
             fresh_window_secs: 10,
             gateway_url: "http://gateway.invalid".into(),
+            ai_gateway_url: "http://ai-gateway.invalid".into(),
             lease_secs: 30,
             job_token_ttl_secs: 600,
             deployment_mode: crate::domain::DeploymentMode::Saas,
+            system_export_interval_secs: 0,
+            audit_retention_days: 90,
+            public_url: "http://lake.invalid".into(),
+            tenancy: TenancySettings {
+                platform_admins: vec!["root".into()],
+                bootstrap: Tenant::dev(),
+                hosts_hybrid: true,
+                version: "0.0.0-test".into(),
+            },
         },
     });
     Harness {
@@ -160,5 +318,6 @@ pub fn harness() -> Harness {
         mem,
         clock,
         agents,
+        tenancy,
     }
 }

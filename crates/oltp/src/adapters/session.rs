@@ -167,15 +167,27 @@ impl PgSession {
         }
     }
 
+    /// Replication slots are server-wide while each instance (and so each
+    /// account) has its own database: a slot of this name in another
+    /// database is never used, advanced or dropped from here.
     async fn ensure_slot(&mut self, feed: &FeedSource) -> Result<(), OltpError> {
-        let found: Option<i32> =
-            sqlx::query_scalar("SELECT 1 FROM pg_replication_slots WHERE slot_name = $1")
-                .bind(&feed.slot)
-                .fetch_optional(&mut self.conn)
-                .await
-                .map_err(pg_error("look up the replication slot"))?;
-        if found.is_some() {
-            return Ok(());
+        let here: Option<bool> = sqlx::query_scalar(
+            "SELECT database IS NOT DISTINCT FROM current_database() \
+             FROM pg_replication_slots WHERE slot_name = $1",
+        )
+        .bind(&feed.slot)
+        .fetch_optional(&mut self.conn)
+        .await
+        .map_err(pg_error("look up the replication slot"))?;
+        match here {
+            Some(true) => return Ok(()),
+            Some(false) => {
+                return Err(OltpError::Refused(format!(
+                    "replication slot {} belongs to another database",
+                    feed.slot
+                )));
+            }
+            None => {}
         }
         let created = sqlx::query("SELECT pg_create_logical_replication_slot($1, 'pgoutput')")
             .bind(&feed.slot)
@@ -309,7 +321,7 @@ impl OltpSession for PgSession {
         self.lock_feed(feed).await?;
         sqlx::query(
             "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots \
-             WHERE slot_name = $1",
+             WHERE slot_name = $1 AND database = current_database()",
         )
         .bind(&feed.slot)
         .execute(&mut self.conn)

@@ -30,7 +30,7 @@ export function StateFilter({ value, counts, onChange }: Props) {
             onClick={() => onChange(option.state)}
             className={cn(
               "inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium",
-              active ? "border-ink bg-ink text-background" : "border-parchment bg-background text-foreground hover:bg-parchment/60",
+              active ? "border-accent bg-accent text-surface" : "border-border bg-surface text-foreground hover:bg-subtle",
             )}
           >
             {Icon ? <Icon aria-hidden className="size-3.5" /> : null}

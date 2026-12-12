@@ -9,19 +9,26 @@ import { defineConfig, devices } from "@playwright/test";
 const BASE_URL = process.env.E2E_BASE_URL ?? "http://localhost:3470";
 export default defineConfig({
   testDir: "./e2e",
-  outputDir: "./test-results/artifacts",
+  // Provisions the QA tenant every spec creates its fixtures in (e2e/tenant.ts), never the dev account.
+  globalSetup: "./e2e/global-setup.ts",
+  // E2E_OUTPUT_DIR keeps concurrent runs from wiping each other's artifacts.
+  outputDir: process.env.E2E_OUTPUT_DIR ?? "./test-results/artifacts",
   fullyParallel: false,
   workers: 1,
   retries: 0,
   reporter: [["list"]],
   timeout: 60_000,
+  // next dev compiles routes on first hit; under a shared, loaded dev stack 5 s is too tight.
+  expect: { timeout: 15_000 },
   use: {
     baseURL: BASE_URL,
     trace: "retain-on-failure",
+    screenshot: "only-on-failure",
   },
   projects: [
     { name: "desktop", use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } } },
-    { name: "mobile", use: { ...devices["Pixel 7"] } },
+    // iPhone 13 viewport (390x844) emulated in chromium.
+    { name: "mobile", use: { ...devices["iPhone 13"], defaultBrowserType: "chromium" } },
   ],
   webServer: process.env.E2E_BASE_URL
     ? undefined

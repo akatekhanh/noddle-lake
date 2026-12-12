@@ -1,4 +1,5 @@
 import { fetchAllPages, http, unwrap } from "../client";
+import type { components, paths } from "../schema";
 import type {
   ChangeFeed,
   CreateChangeFeed,
@@ -8,6 +9,7 @@ import type {
   PermissionsList,
   SyncedTable,
 } from "../types";
+import { gatewayRequest } from "@/lib/gateway/request";
 
 // Operational Postgres of the calling workspace: database instances, synced
 // tables (lake -> Postgres), change feeds (Postgres -> lake) and the
@@ -84,4 +86,53 @@ export async function refreshChangeFeed(id: string): Promise<ChangeFeed> {
 /** Returns the id of the job that drops the replication slot and publication. */
 export async function deleteChangeFeed(id: string): Promise<string> {
   return unwrap(await http().DELETE("/1.0/lake/change-feeds/{id}", { params: { path: { id } } })).cleanup_job_id;
+}
+
+// Phase 8: stop / start, backups, and
+// short-lived Postgres logins. The login comes from the data plane's query
+// gateway with a data token (generateDatabaseCredential), never from the
+// control plane, and is never cached or stored by the console.
+
+export type DatabaseBackup = components["schemas"]["DatabaseBackup"];
+export type SetInstanceState = paths["/1.0/lake/database-instances/{name}/state"]["post"]["requestBody"]["content"]["application/json"];
+export type InstanceCapacity = NonNullable<SetInstanceState["capacity"]>;
+export type DatabaseCredential =
+  paths["/1.0/lake/database-instances/{name}/credentials"]["post"]["responses"]["200"]["content"]["application/json"];
+
+export const INSTANCE_CAPACITIES: readonly InstanceCapacity[] = ["CU_1", "CU_2", "CU_4", "CU_8"];
+
+/**
+ * Whether an instance is stopped. DatabaseInstance.state lists only
+ * PROVISIONING and AVAILABLE although setDatabaseInstanceState stops an
+ * instance (a contract gap); a server that reports STOPPED is read as stopped.
+ */
+export function isInstanceStopped(instance: DatabaseInstance): boolean {
+  return (instance.state as string) === "STOPPED";
+}
+
+/** Capacity of the instance when the server reports one (not in DatabaseInstance yet). */
+export function instanceCapacity(instance: DatabaseInstance): string | null {
+  const capacity = (instance as DatabaseInstance & { capacity?: unknown }).capacity;
+  return typeof capacity === "string" ? capacity : null;
+}
+
+/** CAN_MANAGE: stops or starts the instance; `capacity` resizes it on start. */
+export async function setDatabaseInstanceState(name: string, body: SetInstanceState): Promise<DatabaseInstance> {
+  return unwrap(await http().POST("/1.0/lake/database-instances/{name}/state", { params: { path: { name } }, body }));
+}
+
+export async function listDatabaseBackups(name: string): Promise<DatabaseBackup[]> {
+  return unwrap(await http().GET("/1.0/lake/database-instances/{name}/backups", { params: { path: { name } } })).backups;
+}
+
+/** CAN_MANAGE: takes a backup now; returns it running. */
+export async function createDatabaseBackup(name: string): Promise<DatabaseBackup> {
+  return unwrap(await http().POST("/1.0/lake/database-instances/{name}/backups", { params: { path: { name } } }));
+}
+
+/** A Postgres login valid for at most an hour, issued by the data plane (CAN_USE). */
+export function generateDatabaseCredential(workspace: string, name: string): Promise<DatabaseCredential> {
+  return gatewayRequest<DatabaseCredential>(workspace, `/1.0/lake/database-instances/${encodeURIComponent(name)}/credentials`, {
+    method: "POST",
+  });
 }

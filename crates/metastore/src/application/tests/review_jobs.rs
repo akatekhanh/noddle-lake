@@ -7,12 +7,13 @@ use chrono::Utc;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::super::AppError;
 use super::super::jobs::SubmitJob;
 use super::fakes::{Harness, harness};
 use super::{int, seed};
 use crate::domain::oltp::database_of;
-use crate::domain::{InstanceState, Job, JobKind, JobStatus, NewJob, Tenant};
+use crate::domain::{InstanceState, Job, JobKind, JobStatus, NewJob};
+use lake_kernel::application::AppError;
+use lake_kernel::domain::Tenant;
 
 /// A job written straight into the store, as if its row had been tampered with.
 fn plant(h: &Harness, kind: JobKind, payload: Value) -> String {
@@ -82,7 +83,12 @@ async fn a_planted_provision_job_gets_its_instances_own_database_and_never_drops
     let payload =
         json!({ "instance_id": db1.id.to_string(), "database": db2.database(), "drop": true });
     let id = plant(&h, JobKind::OltpProvision, payload);
-    let claim = h.services.scheduler.claim("agent-a", &id).await.unwrap();
+    let claim = h
+        .services
+        .scheduler
+        .claim("agent-a", super::managed(), &id)
+        .await
+        .unwrap();
     let spec = claim.spec.unwrap().oltp_provision.unwrap();
     assert_eq!(
         (spec.database.as_str(), spec.drop),
@@ -112,7 +118,12 @@ async fn a_planted_sync_job_copies_only_what_its_synced_table_names() {
         "database": "db_victim", "target_table": "public.victim", "drop": true,
     });
     let id = plant(&h, JobKind::SyncTable, payload);
-    let claim = h.services.scheduler.claim("agent-a", &id).await.unwrap();
+    let claim = h
+        .services
+        .scheduler
+        .claim("agent-a", super::managed(), &id)
+        .await
+        .unwrap();
     let spec = claim.spec.unwrap();
     assert_eq!(spec.catalog, "c");
     let sync = spec.sync_table.unwrap();
@@ -142,7 +153,12 @@ async fn a_job_naming_another_workspaces_record_is_refused() {
     let payload =
         json!({ "instance_id": db1.id.to_string(), "database": db1.database(), "drop": true });
     let id = plant(&h, JobKind::OltpProvision, payload);
-    let claim = h.services.scheduler.claim("agent-a", &id).await.unwrap();
+    let claim = h
+        .services
+        .scheduler
+        .claim("agent-a", super::managed(), &id)
+        .await
+        .unwrap();
     assert!(!claim.granted);
     let failed = job(&h, &id);
     assert_eq!(failed.status, JobStatus::Failed);
@@ -175,7 +191,7 @@ async fn a_cleanup_drops_what_its_record_names_whatever_the_payload_says() {
     let claim = h
         .services
         .scheduler
-        .claim("agent-a", &cleanup.to_string())
+        .claim("agent-a", super::managed(), &cleanup.to_string())
         .await
         .unwrap();
     let spec = claim.spec.unwrap().sync_table.unwrap();
@@ -196,14 +212,19 @@ async fn a_completion_never_changes_a_record_of_another_workspace() {
         .unwrap();
     let id = db1.last_job_id.to_string();
     let s = &h.services.scheduler;
-    assert!(s.claim("agent-a", &id).await.unwrap().granted);
+    assert!(
+        s.claim("agent-a", super::managed(), &id)
+            .await
+            .unwrap()
+            .granted
+    );
     // Move the instance away while its job runs.
     for i in &mut h.mem.lock().unwrap().instances {
         if i.id == db1.id {
             i.workspace_id = Uuid::new_v4();
         }
     }
-    assert!(s.complete("agent-a", &id, "{}").await.unwrap());
+    assert!(s.complete("agent-a", &id, 0, "{}").await.unwrap());
     let mem = h.mem.lock().unwrap();
     let i = mem.instances.iter().find(|i| i.id == db1.id).unwrap();
     assert_eq!(i.state, InstanceState::Provisioning);

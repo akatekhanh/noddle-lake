@@ -1,10 +1,8 @@
-//! Workspaces, admin scopes and catalog bindings (business-spec admin_scopes,
-//! workspace_binding).
+//! Workspaces of the account (business-spec admin_scopes.workspace).
 
 use chrono::{DateTime, Utc};
+use lake_kernel::domain::DomainError;
 use uuid::Uuid;
-
-use super::DomainError;
 
 /// A workspace of the account. Principals act only in workspaces they are a
 /// MEMBER of; the calling workspace travels in the token.
@@ -12,8 +10,15 @@ use super::DomainError;
 pub struct Workspace {
     pub id: Uuid,
     pub name: String,
+    /// Platform-unique DNS label of the workspace host
+    /// `<deployment_name>.<domain>` (architecture.yaml#web_app.hosts); set
+    /// at creation, never changed.
+    pub deployment_name: String,
     pub created_at: DateTime<Utc>,
     pub created_by: String,
+    /// The data plane its jobs run on (business-spec tenancy.data_planes);
+    /// None for a hybrid account's default workspace before its first plane.
+    pub data_plane_id: Option<Uuid>,
 }
 
 impl Workspace {
@@ -22,140 +27,79 @@ impl Workspace {
     pub const DEFAULT_NAME: &'static str = "default";
 }
 
-/// Levels of the admin_scopes ladders (account and workspace).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum AdminLevel {
-    AccountAdmin,
-    Member,
-    WorkspaceAdmin,
-}
+/// A workspace's deployment name: a DNS label of 3 to 40 lowercase letters,
+/// digits and hyphens (no hyphen first or last) that is not one of the
+/// reserved first labels of the console hosts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeploymentName(String);
 
-impl AdminLevel {
-    pub const ALL: [AdminLevel; 3] = [
-        AdminLevel::AccountAdmin,
-        AdminLevel::Member,
-        AdminLevel::WorkspaceAdmin,
-    ];
+impl DeploymentName {
+    /// First labels the console hosts use themselves (web_app.hosts.rules).
+    pub const RESERVED: [&'static str; 7] =
+        ["platform", "admin", "www", "api", "auth", "static", "docs"];
+    const MIN_LEN: usize = 3;
+    const MAX_LEN: usize = 40;
+    /// The default keeps this much of the workspace name.
+    const PREFIX_LEN: usize = 32;
+    const SUFFIX_LEN: usize = 6;
+    const ALPHABET: &'static [u8; 36] = b"abcdefghijklmnopqrstuvwxyz0123456789";
 
-    pub fn name(self) -> &'static str {
-        match self {
-            AdminLevel::AccountAdmin => "ACCOUNT_ADMIN",
-            AdminLevel::Member => "MEMBER",
-            AdminLevel::WorkspaceAdmin => "WORKSPACE_ADMIN",
-        }
-    }
-
+    /// A requested deployment name (createWorkspace `deployment_name`).
     pub fn parse(raw: &str) -> Result<Self, DomainError> {
-        let norm = raw.trim().replace(' ', "_").to_ascii_uppercase();
-        AdminLevel::ALL
-            .into_iter()
-            .find(|l| l.name() == norm)
-            .ok_or_else(|| DomainError::UnknownAclLevel(raw.to_string()))
-    }
-
-    /// The scope type the level belongs to (`account` or `workspace`).
-    pub fn scope(self) -> &'static str {
-        match self {
-            AdminLevel::AccountAdmin => "account",
-            AdminLevel::Member | AdminLevel::WorkspaceAdmin => "workspace",
-        }
-    }
-
-    /// Effective relation the API checks.
-    pub fn check_relation(self) -> String {
-        format!("can_{}", self.name().to_ascii_lowercase())
-    }
-
-    /// Stored relation a membership row writes (`member`, `admin`).
-    pub fn grant_relation(self) -> &'static str {
-        match self {
-            AdminLevel::Member => "member",
-            AdminLevel::AccountAdmin | AdminLevel::WorkspaceAdmin => "admin",
-        }
-    }
-
-    /// Workspace roles a member list may carry.
-    pub fn parse_workspace_role(raw: &str) -> Result<Self, DomainError> {
-        let level = Self::parse(raw)?;
-        if level.scope() != "workspace" {
+        let label_ok = (Self::MIN_LEN..=Self::MAX_LEN).contains(&raw.len())
+            && raw
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            && !raw.starts_with('-')
+            && !raw.ends_with('-');
+        if !label_ok {
             return Err(DomainError::Invalid(format!(
-                "{} is not a workspace role",
-                level.name()
+                "deployment_name {raw:?} must be 3 to 40 lowercase letters, digits or hyphens, \
+                 not starting or ending with a hyphen"
             )));
         }
-        Ok(level)
-    }
-}
-
-/// business-spec workspace_binding.isolation_modes
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum IsolationMode {
-    Open,
-    Isolated,
-}
-
-impl IsolationMode {
-    /// UC spelling.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            IsolationMode::Open => "OPEN",
-            IsolationMode::Isolated => "ISOLATED",
+        if Self::RESERVED.contains(&raw) {
+            return Err(DomainError::Invalid(format!(
+                "deployment_name {raw:?} is reserved"
+            )));
         }
+        Ok(DeploymentName(raw.to_string()))
     }
 
-    pub fn parse(raw: &str) -> Result<Self, DomainError> {
-        match raw.trim().to_ascii_uppercase().as_str() {
-            "OPEN" => Ok(IsolationMode::Open),
-            "ISOLATED" => Ok(IsolationMode::Isolated),
-            _ => Err(DomainError::Invalid(format!(
-                "unknown isolation_mode {raw:?} (OPEN or ISOLATED)"
-            ))),
-        }
-    }
-}
-
-/// business-spec workspace_binding.binding_types
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BindingType {
-    ReadWrite,
-    ReadOnly,
-}
-
-impl BindingType {
-    /// Wire spelling (Databricks bindings API).
-    pub fn as_str(self) -> &'static str {
-        match self {
-            BindingType::ReadWrite => "BINDING_TYPE_READ_WRITE",
-            BindingType::ReadOnly => "BINDING_TYPE_READ_ONLY",
-        }
-    }
-
-    /// Accepts `read_write`, `READ_WRITE` and `BINDING_TYPE_READ_WRITE` (same for read_only).
-    pub fn parse(raw: &str) -> Result<Self, DomainError> {
-        let norm = raw.trim().to_ascii_uppercase();
-        match norm.strip_prefix("BINDING_TYPE_").unwrap_or(&norm) {
-            "READ_WRITE" => Ok(BindingType::ReadWrite),
-            "READ_ONLY" => Ok(BindingType::ReadOnly),
-            _ => Err(DomainError::Invalid(format!(
-                "unknown binding_type {raw:?} (read_write or read_only)"
-            ))),
-        }
+    /// The default for workspace `name`: lowercased, `_` (and any other
+    /// character a DNS label cannot hold) as `-`, cut to 32, then `-` and
+    /// six lowercase letters or digits taken from `random`.
+    pub fn default_for(name: &str, random: &[u8]) -> Self {
+        let mapped: String = name
+            .to_lowercase()
+            .chars()
+            .map(|c| {
+                if c.is_ascii_lowercase() || c.is_ascii_digit() {
+                    c
+                } else {
+                    '-'
+                }
+            })
+            .take(Self::PREFIX_LEN)
+            .collect();
+        let prefix = mapped.trim_matches('-');
+        let prefix = if prefix.is_empty() { "ws" } else { prefix };
+        let suffix: String = (0..Self::SUFFIX_LEN)
+            .map(|i| {
+                let b = random.get(i).copied().unwrap_or(0);
+                char::from(Self::ALPHABET[usize::from(b) % Self::ALPHABET.len()])
+            })
+            .collect();
+        DeploymentName(format!("{prefix}-{suffix}"))
     }
 
-    /// The catalog relation a binding writes.
-    pub fn relation(self) -> &'static str {
-        match self {
-            BindingType::ReadWrite => "bound_rw",
-            BindingType::ReadOnly => "bound_ro",
-        }
+    pub fn as_str(&self) -> &str {
+        &self.0
     }
-}
 
-/// One workspace a catalog is bound to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CatalogBinding {
-    pub workspace_id: Uuid,
-    pub binding_type: BindingType,
+    pub fn into_string(self) -> String {
+        self.0
+    }
 }
 
 #[cfg(test)]
@@ -163,32 +107,52 @@ mod tests {
     use super::*;
 
     #[test]
-    fn levels_map_to_model_relations() {
-        assert_eq!(AdminLevel::Member.check_relation(), "can_member");
-        assert_eq!(
-            AdminLevel::WorkspaceAdmin.check_relation(),
-            "can_workspace_admin"
-        );
-        assert_eq!(
-            AdminLevel::AccountAdmin.check_relation(),
-            "can_account_admin"
-        );
-        assert!(AdminLevel::parse_workspace_role("ACCOUNT_ADMIN").is_err());
-        assert_eq!(
-            AdminLevel::parse_workspace_role("member").unwrap(),
-            AdminLevel::Member
-        );
+    fn parse_accepts_dns_labels_only() {
+        for ok in ["abc", "analytics-x7k2qp", "a1-b2", &"a".repeat(40)] {
+            assert!(DeploymentName::parse(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "ab",
+            &"a".repeat(41),
+            "-abc",
+            "abc-",
+            "Abc",
+            "a_b",
+            "a.b",
+            "a b",
+            "",
+        ] {
+            assert!(DeploymentName::parse(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
-    fn binding_types_accept_every_spelling() {
-        for raw in ["read_only", "READ_ONLY", "BINDING_TYPE_READ_ONLY"] {
-            assert_eq!(BindingType::parse(raw).unwrap(), BindingType::ReadOnly);
+    fn parse_refuses_reserved_labels() {
+        for reserved in DeploymentName::RESERVED {
+            let err = DeploymentName::parse(reserved).unwrap_err().to_string();
+            assert!(err.contains("reserved"), "{err}");
         }
-        assert!(BindingType::parse("write").is_err());
-        assert_eq!(
-            IsolationMode::parse("isolated").unwrap(),
-            IsolationMode::Isolated
-        );
+    }
+
+    #[test]
+    fn default_follows_the_rule_and_is_a_valid_label() {
+        let random = [0u8, 1, 25, 26, 35, 36];
+        let d = DeploymentName::default_for("Sales_EU", &random);
+        assert_eq!(d.as_str(), "sales-eu-abz09a");
+        let long = DeploymentName::default_for(&"x".repeat(80), &random);
+        assert_eq!(long.as_str().len(), 32 + 7);
+        assert!(DeploymentName::parse(long.as_str()).is_ok());
+        let odd = DeploymentName::default_for("_ Café.2 _", &random);
+        assert!(DeploymentName::parse(odd.as_str()).is_ok(), "{odd:?}");
+        let empty = DeploymentName::default_for("___", &random);
+        assert_eq!(empty.as_str(), "ws-abz09a");
+        let short = DeploymentName::default_for("a", &random);
+        assert!(DeploymentName::parse(short.as_str()).is_ok());
+    }
+
+    #[test]
+    fn default_is_never_reserved() {
+        let d = DeploymentName::default_for("admin", &[7; 6]);
+        assert!(DeploymentName::parse(d.as_str()).is_ok());
     }
 }

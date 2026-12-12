@@ -1,13 +1,15 @@
 import { expect, test } from "@playwright/test";
-import { adminPrincipal, openNav } from "./helpers";
+import { qaAdmin, openNav } from "./helpers";
 import { areaShot, lake, signIn, workspaceWithTable } from "./admin-setup";
+import { qa, qaShot } from "./qa";
 
 // Smoke over the real dev stack with a connected lake-agent: the account
 // console (workspaces with counts, members, groups, data planes), then a
 // workspace's databases (instance, synced table), settings and Explain
 // access. Runs once per project (desktop, mobile).
 test("account admin manages workspaces, groups and sees the data plane", async ({ page, request }, testInfo) => {
-  const admin = adminPrincipal();
+  qa(testInfo, "account-workspaces-groups", "workspace members, a new group with a member, connected agents");
+  const admin = qaAdmin();
   const suffix = `${testInfo.project.name}_${Date.now().toString(36)}`;
   const workspace = `wa_${suffix}`;
   const group = `g_${suffix}`;
@@ -35,6 +37,7 @@ test("account admin manages workspaces, groups and sees the data plane", async (
   await openNav(page, testInfo);
   await page.getByRole("link", { name: "Identity" }).last().click();
   await expect(page.getByRole("heading", { name: "Identity", level: 1 })).toBeVisible();
+  await page.getByRole("tab", { name: "Groups" }).click();
   await page.getByRole("button", { name: "Create group" }).click();
   await page.getByLabel("Name").fill(group);
   await page.getByRole("button", { name: "Create", exact: true }).click();
@@ -53,11 +56,13 @@ test("account admin manages workspaces, groups and sees the data plane", async (
   await expect(page.getByRole("heading", { name: "Data planes", level: 1 })).toBeVisible();
   await expect(page.getByRole("table", { name: "Connected agents" }).getByRole("row").nth(1)).toBeVisible();
   await areaShot(page, testInfo, "account", "04-data-planes");
+  await qaShot(page, testInfo, "account-workspaces-groups", page.getByRole("table", { name: "Connected agents" }));
 });
 
 test("a workspace syncs a lake table into a database instance and explains access", async ({ page, request }, testInfo) => {
+  qa(testInfo, "oltp-synced-table", "database instance provisions, a lake table syncs into it, explain access");
   test.setTimeout(300_000);
-  const admin = adminPrincipal();
+  const admin = qaAdmin();
   const suffix = `${testInfo.project.name}_${Date.now().toString(36)}`;
   const workspace = `wo_${suffix}`;
   const catalog = `c_${suffix}`;
@@ -92,6 +97,7 @@ test("a workspace syncs a lake table into a database instance and explains acces
   await expect(synced.getByText("Synced", { exact: true })).toBeVisible({ timeout: 120_000 });
   await expect(synced.getByText(/Holds snapshot/)).toBeVisible();
   await areaShot(page, testInfo, "oltp", "04-synced");
+  await qaShot(page, testInfo, "oltp-synced-table", synced);
   await panel.getByRole("tab", { name: "Permissions" }).click();
   await expect(panel.getByText("IS_OWNER").first()).toBeVisible();
   await areaShot(page, testInfo, "oltp", "05-permissions");

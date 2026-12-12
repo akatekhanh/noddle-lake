@@ -2,22 +2,31 @@
 //! adds a running metastore and hands out API clients and workers.
 
 pub mod agent;
+pub mod audit;
 pub mod build;
+pub mod byoc;
+pub mod contract_ops;
 pub mod database;
 pub mod env;
 pub mod gateway;
 pub mod keys;
+pub mod leaks;
 pub mod metastore;
 pub mod oltp_cleanup;
+pub mod phase5;
+pub mod plane;
 pub mod process;
+pub mod site;
 pub mod sockets;
+pub mod system;
+pub mod tenancy;
 pub mod worker;
 
 use crate::clients::clickhouse::ClickHouseAdmin;
 use crate::clients::metastore::Api;
 use crate::clients::s3::Client;
 use crate::clients::sigv4::Creds;
-pub use agent::AgentProcess;
+pub use agent::{AgentProcess, AgentSpec, AgentTarget, Plane};
 use anyhow::Result;
 pub use env::Env;
 pub use worker::{Worker, WorkerOutput};
@@ -31,10 +40,20 @@ pub fn principal_id(name: &str) -> uuid::Uuid {
 }
 
 /// Tests in one binary that start agents run one at a time: every agent
-/// connected to the metastore is offered every pending job.
+/// of a data plane is offered every pending job of that plane, and one
+/// identity holds one stream at a time.
 pub async fn exclusive() -> tokio::sync::MutexGuard<'static, ()> {
     static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     LOCK.lock().await
+}
+
+/// The first non-empty name of a comma-separated list.
+fn first_of(list: &str) -> String {
+    list.split(',')
+        .map(str::trim)
+        .find(|name| !name.is_empty())
+        .unwrap_or_default()
+        .to_string()
 }
 
 /// A name unique to this run, for securables and object prefixes.
@@ -116,9 +135,27 @@ impl Stack {
         Api::new(&self.base, &format!("devjob:{name}"))
     }
 
+    /// Name of the first metastore admin (LAKE_METASTORE_ADMINS).
+    pub fn admin_name(&self) -> String {
+        first_of(&self.storage.env.or("LAKE_METASTORE_ADMINS", "admin"))
+    }
+
     pub fn admin(&self) -> Api {
-        let admins = self.storage.env.or("LAKE_METASTORE_ADMINS", "admin");
-        self.user(admins.split(',').next().unwrap_or("admin").trim())
+        self.user(&self.admin_name())
+    }
+
+    /// Name of the first account admin: LAKE_ACCOUNT_ADMINS, which defaults
+    /// to the metastore admins (the metastore's own rule).
+    pub fn account_admin_name(&self) -> String {
+        match self.storage.env.opt("LAKE_ACCOUNT_ADMINS") {
+            Some(list) if !first_of(&list).is_empty() => first_of(&list),
+            _ => self.admin_name(),
+        }
+    }
+
+    /// `dev:<first account admin>`.
+    pub fn account_admin(&self) -> Api {
+        self.user(&self.account_admin_name())
     }
 
     /// ClickHouse as the dev stack's admin (reads only).

@@ -1,12 +1,14 @@
 import type { APIRequestContext, Page, TestInfo } from "@playwright/test";
 import { METASTORE } from "./helpers";
+import { qaToken, signInQa } from "./tenant";
 
 // Setup for the jobs and SQL smoke: a fresh workspace with a catalog and a
-// schema, made straight through the metastore API as an account admin.
+// schema, made straight through the metastore API as an account admin of the
+// QA tenant (tenant.ts).
 export async function api(request: APIRequestContext, principal: string, workspace: string | null, method: "POST" | "GET", path: string, data?: unknown) {
   const response = await request.fetch(`${METASTORE}/api${path}`, {
     method,
-    headers: { authorization: `Bearer dev:${principal}${workspace ? `@${workspace}` : ""}` },
+    headers: { authorization: `Bearer ${qaToken(principal, workspace)}` },
     data,
   });
   if (!response.ok()) throw new Error(`${method} ${path} failed: ${response.status()} ${await response.text()}`);
@@ -20,10 +22,7 @@ export async function workspaceWithSchema(request: APIRequestContext, admin: str
 }
 
 export async function signIn(page: Page, principal: string) {
-  await page.goto("/sign-in");
-  await page.getByLabel("Principal name").fill(principal);
-  await page.getByRole("button", { name: "Sign in" }).click();
-  await page.waitForURL((url) => !url.pathname.startsWith("/sign-in"));
+  await signInQa(page, principal);
 }
 
 /** Screenshot named <area>-<project>-<step>.png (areas: jobs, sql). */

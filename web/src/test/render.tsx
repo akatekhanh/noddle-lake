@@ -14,6 +14,8 @@ type Options = {
   url?: string;
   params?: Record<string, string>;
   principal?: string;
+  /** Account of the session (null: the dev bootstrap account). */
+  account?: string | null;
   /** Workspace of the route; null renders outside the workspace console. */
   workspace?: WorkspaceRef | null;
   onUnauthenticated?: () => void;
@@ -30,7 +32,7 @@ export function renderWithProviders(ui: ReactElement, options: Options = {}) {
   const result = render(
     <QueryClientProvider client={client}>
       <ToastProvider>
-        <SessionProvider session={{ principal: options.principal ?? "ann" }}>
+        <SessionProvider session={{ principal: options.principal ?? "ann", account: options.account ?? null }}>
           <Tooltip.Provider>{route(ui)}</Tooltip.Provider>
         </SessionProvider>
       </ToastProvider>

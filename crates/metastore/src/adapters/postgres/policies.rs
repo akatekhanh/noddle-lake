@@ -9,9 +9,10 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::{PgUnitOfWork, db_err};
-use crate::application::{AppError, AppResult};
-use crate::domain::{Policy, PolicyExpr, TablePolicies};
-use crate::ports::{PolicyRepository, PrincipalRepository};
+use lake_catalog::domain::{Policy, PolicyExpr, TablePolicies};
+use lake_catalog::ports::PolicyRepository;
+use lake_kernel::application::{AppError, AppResult};
+use lake_kernel::ports::PrincipalRepository;
 
 type PolicyRow = (String, Value, String, DateTime<Utc>);
 

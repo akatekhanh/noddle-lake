@@ -2,13 +2,14 @@
 //! the cleanup jobs of deleted synced tables and feeds, and when a feed run
 //! backfills (AC-OLTP-04).
 
-use super::super::AppError;
 use super::super::oltp::CreateChangeFeed;
-use super::super::permissions::RawChange;
 use super::fakes::{Harness, harness};
 use super::{int, seed};
-use crate::domain::tuple::{object, user};
-use crate::domain::{AuthzKind, JobKind, JobStatus, RelationTuple, TupleOp};
+use crate::domain::{JobKind, JobStatus};
+use lake_catalog::application::permissions::RawChange;
+use lake_kernel::application::AppError;
+use lake_kernel::domain::tuple::{object, user};
+use lake_kernel::domain::{AuthzKind, RelationTuple, TupleOp};
 
 fn change(principal: &str, add: &[&str], remove: &[&str]) -> Vec<RawChange> {
     let owned = |v: &[&str]| v.iter().map(|s| s.to_string()).collect();
@@ -97,18 +98,28 @@ async fn deleting_a_synced_table_queues_its_drop_and_strands_its_pending_copy() 
 
     // The copy queued before the delete cannot recreate the table.
     let copy = synced.last_job_id.to_string();
-    assert!(!s.scheduler.claim("a", &copy).await.unwrap().granted);
+    assert!(
+        !s.scheduler
+            .claim("a", super::managed(), &copy)
+            .await
+            .unwrap()
+            .granted
+    );
     let failed = job_of(&h, synced.last_job_id);
     assert_eq!(failed.status, JobStatus::Failed);
     assert!(failed.error.unwrap().contains("deleted"));
 
-    let claim = s.scheduler.claim("a", &cleanup.to_string()).await.unwrap();
+    let claim = s
+        .scheduler
+        .claim("a", super::managed(), &cleanup.to_string())
+        .await
+        .unwrap();
     let spec = claim.spec.unwrap().sync_table.unwrap();
     assert!(spec.drop);
     assert_eq!(spec.target_table, synced.target_table);
     assert!(
         s.scheduler
-            .complete("a", &cleanup.to_string(), "{}")
+            .complete("a", &cleanup.to_string(), 0, "{}")
             .await
             .unwrap()
     );
@@ -141,31 +152,42 @@ async fn a_new_feed_backfills_until_a_run_succeeds_and_a_deleted_feed_drops_its_
     // A refresh queued before the first run succeeds backfills too.
     let early = s.oltp.refresh_feed(&admin, &id).await.unwrap();
     for job in [feed.last_job_id, early.last_job_id] {
-        let claim = s.scheduler.claim("a", &job.to_string()).await.unwrap();
+        let claim = s
+            .scheduler
+            .claim("a", super::managed(), &job.to_string())
+            .await
+            .unwrap();
         let spec = claim.spec.unwrap().change_feed.unwrap();
         assert!(spec.backfill && !spec.drop, "{spec:?}");
         let done = r#"{"lsn":"0/0"}"#;
         assert!(
             s.scheduler
-                .complete("a", &job.to_string(), done)
+                .complete("a", &job.to_string(), 0, done)
                 .await
                 .unwrap()
         );
     }
     let later = s.oltp.refresh_feed(&admin, &id).await.unwrap();
-    let claim = s.scheduler.claim("a", &later.last_job_id.to_string()).await;
+    let claim = s
+        .scheduler
+        .claim("a", super::managed(), &later.last_job_id.to_string())
+        .await;
     let spec = claim.unwrap().spec.unwrap().change_feed.unwrap();
     assert!(!spec.backfill, "applied once: no more backfill");
 
     let cleanup = s.oltp.delete_feed(&admin, &id).await.unwrap();
-    let claim = s.scheduler.claim("a", &cleanup.to_string()).await.unwrap();
+    let claim = s
+        .scheduler
+        .claim("a", super::managed(), &cleanup.to_string())
+        .await
+        .unwrap();
     let spec = claim.spec.unwrap().change_feed.unwrap();
     assert!(spec.drop && !spec.backfill);
     assert_eq!(spec.slot_name, feed.slot_name());
     let result = r#"{"lsn":"0/99"}"#;
     assert!(
         s.scheduler
-            .complete("a", &cleanup.to_string(), result)
+            .complete("a", &cleanup.to_string(), 0, result)
             .await
             .unwrap()
     );

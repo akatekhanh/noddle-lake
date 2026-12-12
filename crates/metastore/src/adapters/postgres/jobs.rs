@@ -6,9 +6,10 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::{PgUnitOfWork, db_err};
-use crate::application::{AppError, AppResult};
 use crate::domain::{AclLevel, Job, JobKind, JobQuery, JobStatus};
-use crate::ports::{JobRepository, StoredSubject};
+use crate::ports::JobRepository;
+use lake_kernel::application::{AppError, AppResult};
+use lake_kernel::ports::StoredSubject;
 
 pub(super) const JOB_COLS: &str = "id, workspace_id, kind, status, owner, run_as, payload, attempt, max_attempts, \
      claimed_by, lease_expires_at, error, result, created_at, finished_at";

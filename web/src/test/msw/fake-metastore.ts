@@ -3,10 +3,12 @@
 import { http, HttpResponse } from "msw";
 import type { PermissionsChange, TablePolicies, UpdateWorkspaceBindings } from "@/lib/api/types";
 import { db, emptyDb } from "./fake-db";
+import { platformCaller, workspaceCreateRefusal } from "./fake-tenancy";
 
 export function resetFakeMetastore() {
   db.current = emptyDb();
   caller.principal = "ann";
+  platformCaller.principal = "staff";
 }
 
 const UC = "*/api/2.1/unity-catalog";
@@ -35,9 +37,14 @@ export const fakeMetastoreHandlers = [
     return undefined;
   }),
   http.post(`${LAKE}/workspaces`, async ({ request }) => {
-    const { name } = (await request.json()) as { name: string };
+    const body = (await request.json()) as { name: string; data_plane_id?: string };
+    const { name } = body;
+    db.current.workspaceCreates.push(body);
+    const refusal = workspaceCreateRefusal(body);
+    if (refusal) return error(refusal.status, refusal.code, refusal.message);
     if (db.current.workspaces.some((w) => w.name === name)) return error(409, "ALREADY_EXISTS", `workspace ${name} exists`);
-    const workspace = { id: crypto.randomUUID(), name, created_at: 3, created_by: caller.principal };
+    db.current.workspacesCreatedLast24h += 1;
+    const workspace = { id: crypto.randomUUID(), name, deployment_name: `${name.toLowerCase().replaceAll("_", "-")}-test01`, created_at: 3, created_by: caller.principal };
     db.current.workspaces.push(workspace);
     db.current.members[workspace.id] = [{ principal: caller.principal, roles: ["WORKSPACE_ADMIN"] }];
     return HttpResponse.json(workspace);

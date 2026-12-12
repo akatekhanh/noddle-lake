@@ -84,6 +84,13 @@ impl SessionBuilder {
         self
     }
 
+    /// The job's compute limits (`threads`, `memory_limit`).
+    pub fn limits(mut self, threads: Option<u32>, memory_limit: Option<String>) -> Self {
+        self.paths.threads = threads;
+        self.paths.memory_limit = memory_limit;
+        self
+    }
+
     pub fn steps(&self) -> Vec<Step> {
         plan::plan(&self.policy(), &self.spec, &self.paths)
     }

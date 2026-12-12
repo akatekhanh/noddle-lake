@@ -13,6 +13,8 @@ const KIND_LABELS: Record<JobKind, string> = {
   sync_table: "Synced table",
   change_feed: "Change feed",
   oltp_provision: "Database provisioning",
+  system_export: "System table export",
+  vector_sync: "Vector index sync",
 };
 
 export const JOB_STATES: JobStatus[] = ["pending", "running", "succeeded", "failed", "cancelled"];
@@ -56,6 +58,7 @@ export function holdsAtLeast(job: Pick<Job, "caller_level">, wanted: Level): boo
 export function runSummary(job: Pick<Job, "kind" | "payload">): string | null {
   const { sql, target_table: target, source_table: source } = job.payload;
   if (sql) return firstLine(sql);
+  if (job.kind === "system_export" && job.payload.system_table) return `${job.payload.catalog ?? "system"}.${job.payload.system_table}`;
   if (job.kind === "serve_copy" && target) return source ? `${source} -> mart ${target}` : `mart ${target}`;
   if (target && source) return `${source} -> ${target}`;
   return null;

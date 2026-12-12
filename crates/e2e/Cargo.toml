@@ -34,5 +34,9 @@ time = "0.3"
 serde_yaml.workspace = true
 sqlx.workspace = true
 
+[dev-dependencies]
+# The fake OpenAI-compatible provider of the phase-10 tests.
+axum = "0.8"
+
 [lints]
 workspace = true

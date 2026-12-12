@@ -2,13 +2,14 @@
 //! compiles per principal from the directory and sees every change, and
 //! storage credentials follow the inert rule.
 
-use super::super::AppError;
-use super::super::credentials::TableOperation;
-use super::super::policies::{EXTERNAL_DENIED, NOT_INERT_DENIED};
 use super::fakes::{Harness, harness};
 use super::{ext, int, path, seed};
-use crate::domain::principal::principal_id;
-use crate::domain::{PolicyExpr, Tenant};
+use lake_catalog::application::credentials::TableOperation;
+use lake_catalog::application::policies::{EXTERNAL_DENIED, NOT_INERT_DENIED};
+use lake_catalog::domain::PolicyExpr;
+use lake_kernel::application::AppError;
+use lake_kernel::domain::Tenant;
+use lake_kernel::domain::principal::principal_id;
 
 fn table_id(h: &Harness, name: &str) -> String {
     let mem = h.mem.lock().unwrap();

@@ -9,7 +9,7 @@ export default function NotFound() {
         title="Page not found"
         description="This address does not match any console page."
         action={
-          <Link href="/catalog" className="text-[13px] font-medium text-ink underline decoration-ochre underline-offset-4">
+          <Link href="/catalog" className="text-[13px] font-medium text-accent underline decoration-accent/40 underline-offset-4 hover:decoration-accent">
             Go to the catalog
           </Link>
         }

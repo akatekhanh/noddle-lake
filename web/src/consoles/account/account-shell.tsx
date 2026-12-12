@@ -41,7 +41,7 @@ function AccountGate({ children }: { children: ReactNode }) {
           title="The account console is for account admins"
           description="Your work happens in your workspaces."
           action={
-            <Link href="/" className="text-[13px] font-medium text-ink underline decoration-ochre underline-offset-4">
+            <Link href="/" className="text-[13px] font-medium text-accent underline decoration-accent/40 underline-offset-4 hover:decoration-accent">
               Go to my workspaces
             </Link>
           }
@@ -56,7 +56,7 @@ function AccountGate({ children }: { children: ReactNode }) {
 }
 
 function AccountFooter({ collapsed }: { collapsed: boolean }) {
-  const { principal } = useSession();
+  const { principal, account } = useSession();
   const me = useCurrentPrincipal();
   const targets: SwitchTarget[] = [
     { id: "account", label: "Account console", href: ACCOUNT_ROOT, current: true, group: "Account" },
@@ -72,7 +72,7 @@ function AccountFooter({ collapsed }: { collapsed: boolean }) {
   return (
     <>
       <ConsoleSwitcher caption="Console" current="Account" targets={targets} collapsed={collapsed} />
-      <UserMenu principal={principal} collapsed={collapsed} onSignOut={() => void endSession()} />
+      <UserMenu principal={principal} context={account ? `Account ${account}` : undefined} collapsed={collapsed} onSignOut={() => void endSession()} />
     </>
   );
 }

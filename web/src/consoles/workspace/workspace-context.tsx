@@ -21,3 +21,8 @@ export function useWorkspaceRoute(): WorkspaceRoute {
   if (!route) throw new Error("useWorkspaceRoute must be used inside the workspace console");
   return route;
 }
+
+/** The route's workspace, or null outside the workspace console (shared components used by both consoles). */
+export function useOptionalWorkspaceRoute(): WorkspaceRoute | null {
+  return useContext(WorkspaceContext);
+}

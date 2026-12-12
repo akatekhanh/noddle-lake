@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <!-- Noddle Lake mark (P-UI-01): tile, surface glyph (a layer line over two
+       calm waves - a lakehouse), ember dot in the Noddle family spot. Keep in
+       sync with web/src/app/icon.svg and web/src/components/kit/shell/lake-mark.tsx. -->
+  <rect width="32" height="32" rx="9" fill="#211E19"/>
+  <g fill="none" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M8.5 9H16"/>
+    <path d="M7 15.5c3-2.8 6-2.8 9 0s6 2.8 9 0"/>
+    <path d="M7 22c3-2.8 6-2.8 9 0s6 2.8 9 0"/>
+  </g>
+  <circle cx="24" cy="8" r="3.6" fill="#EA580C" stroke="#211E19" stroke-width="1.6"/>
+</svg>

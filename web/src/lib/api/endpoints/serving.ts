@@ -1,3 +1,4 @@
+import { WORKSPACE_HEADER } from "@/lib/session/dev-token";
 import { fetchAllPages, http, unwrap } from "../client";
 import type { CreateMart, DataToken, Mart } from "../types";
 
@@ -19,6 +20,12 @@ export async function refreshMart(id: string): Promise<Mart> {
   return unwrap(await http().POST("/1.0/lake/serving/marts/{id}/refresh", { params: { path: { id } } }));
 }
 
-export async function createDataToken(): Promise<DataToken> {
-  return unwrap(await http().POST("/1.0/lake/data-tokens", { body: {} }));
+/**
+ * A data token bound to the caller and the calling workspace: the route's,
+ * or `workspaceName` for calls made outside the workspace console (the
+ * account console storing a connection's secrets in one workspace's data plane).
+ */
+export async function createDataToken(workspaceName?: string): Promise<DataToken> {
+  const init = workspaceName ? { headers: { [WORKSPACE_HEADER]: workspaceName } } : {};
+  return unwrap(await http().POST("/1.0/lake/data-tokens", { body: {}, ...init }));
 }

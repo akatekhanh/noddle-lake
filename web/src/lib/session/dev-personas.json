@@ -1,0 +1,191 @@
+{
+  "_comment": "Development sign-in personas, one list for every console zone. Read by the sign-in pickers (dev-personas.ts) and by dev/seed-personas.sh, which creates what each persona needs through the public API. account null = the dev bootstrap account. setup.kind: config = comes from .env (never created), user / service_principal = created in the dev account, tenant = a new platform account with this persona as first admin. signIn false = not a console sign-in (OAuth client credentials). checks = representative calls that dev/seed-personas.sh --check runs: expect is an HTTP status, or PERMISSION_DENIED (HTTP 403, or a statement that failed with that code); {workspace_id} and {warehouse_id} are filled in.",
+  "fixtures": {
+    "workspace": "analytics",
+    "catalog": "demo",
+    "schemas": ["sales", "ml"],
+    "table": "sales.orders",
+    "warehouse": "analytics-wh",
+    "groups": [
+      {
+        "name": "data-engineers",
+        "entitlements": ["WORKSPACE_ACCESS", "SQL_ACCESS", "ALLOW_COMPUTE_CREATE"],
+        "grants": [
+          {
+            "on": "catalog",
+            "name": "demo",
+            "privileges": ["USE CATALOG", "USE SCHEMA", "CREATE SCHEMA", "CREATE TABLE", "SELECT", "MODIFY"]
+          }
+        ],
+        "computes": [
+          { "name": "default", "level": "CAN_MANAGE" },
+          { "name": "analytics-wh", "level": "CAN_MANAGE" }
+        ]
+      },
+      {
+        "name": "analysts",
+        "entitlements": ["SQL_ACCESS", "CONSUMER_ACCESS"],
+        "grants": [
+          { "on": "catalog", "name": "demo", "privileges": ["USE CATALOG"] },
+          { "on": "schema", "name": "demo.sales", "privileges": ["USE SCHEMA", "SELECT"] }
+        ],
+        "computes": [{ "name": "analytics-wh", "level": "CAN_USE" }]
+      }
+    ]
+  },
+  "personas": [
+    {
+      "zone": "platform",
+      "principal": "platform",
+      "account": null,
+      "role": "Platform admin",
+      "can": "Creates, suspends and reactivates accounts; sees no account data.",
+      "note": "First name in LAKE_PLATFORM_ADMINS.",
+      "setup": { "kind": "config" },
+      "checks": [{ "label": "listAccounts", "method": "GET", "path": "/api/1.0/platform/accounts?max_results=1", "expect": 200 }]
+    },
+    {
+      "zone": "account",
+      "principal": "admin",
+      "account": null,
+      "role": "Account and metastore admin",
+      "can": "Manages workspaces, identities and every grant; no data access by default.",
+      "note": "First name in LAKE_METASTORE_ADMINS.",
+      "setup": { "kind": "config" },
+      "checks": [{ "label": "listAccountWorkspaces", "method": "GET", "path": "/api/1.0/lake/account/workspaces", "expect": 200 }]
+    },
+    {
+      "zone": "account",
+      "principal": "ops-admin",
+      "account": null,
+      "role": "Account admin",
+      "can": "Manages workspaces, groups and assignments; not a metastore admin.",
+      "note": "Account admin only once listed in LAKE_ACCOUNT_ADMINS.",
+      "setup": { "kind": "user", "accountAdmin": true },
+      "checks": [{ "label": "listAccountWorkspaces", "method": "GET", "path": "/api/1.0/lake/account/workspaces", "expect": 200 }]
+    },
+    {
+      "zone": "account",
+      "principal": "outsider",
+      "account": null,
+      "role": "Account user, no assignment",
+      "can": "Only the default workspace; refused in analytics.",
+      "setup": { "kind": "user" },
+      "checks": [
+        { "label": "getCurrentPrincipal (default workspace)", "method": "GET", "path": "/api/1.0/lake/me", "expect": 200 },
+        { "label": "getCurrentPrincipal in analytics", "method": "GET", "path": "/api/1.0/lake/me", "workspace": "analytics", "expect": 403 }
+      ]
+    },
+    {
+      "zone": "account",
+      "principal": "acme-admin",
+      "account": "acme",
+      "role": "Account admin, tenant acme",
+      "can": "First admin of a second saas tenant; sees nothing of the dev account.",
+      "setup": { "kind": "tenant", "deployment_mode": "saas" },
+      "checks": [
+        { "label": "listAccountWorkspaces", "method": "GET", "path": "/api/1.0/lake/account/workspaces", "expect": 200 },
+        { "label": "getCatalog demo (other tenant)", "method": "GET", "path": "/api/2.1/unity-catalog/catalogs/demo", "expect": 404 }
+      ]
+    },
+    {
+      "zone": "workspace",
+      "principal": "ws-admin",
+      "account": null,
+      "workspace": "analytics",
+      "role": "Workspace admin",
+      "can": "Manages members, entitlements and every job and compute in analytics; no data access.",
+      "setup": { "kind": "user", "entitlements": ["WORKSPACE_ADMIN"] },
+      "checks": [
+        { "label": "listWorkspaceAssignments", "method": "GET", "path": "/api/1.0/lake/workspaces/{workspace_id}/assignments", "expect": 200 },
+        { "label": "executeStatement (no data access)", "sql": "SELECT count(*) AS n FROM demo.sales.orders", "expect": "PERMISSION_DENIED" }
+      ]
+    },
+    {
+      "zone": "workspace",
+      "principal": "data-engineer",
+      "account": null,
+      "workspace": "analytics",
+      "role": "Data engineer (data-engineers)",
+      "can": "Creates schemas, tables, workflows and computes; reads and writes demo; manages the computes.",
+      "setup": { "kind": "user", "groups": ["data-engineers"] },
+      "checks": [
+        { "label": "listWorkflows", "method": "GET", "path": "/api/1.0/lake/workflows", "expect": 200 },
+        { "label": "executeStatement SELECT demo.sales.orders", "sql": "SELECT count(*) AS n FROM demo.sales.orders", "expect": 200 }
+      ]
+    },
+    {
+      "zone": "workspace",
+      "principal": "analyst",
+      "account": null,
+      "workspace": "analytics",
+      "role": "Analyst (analysts)",
+      "can": "Runs SQL on analytics-wh and reads demo.sales; no authoring of jobs or workflows.",
+      "setup": { "kind": "user", "groups": ["analysts"] },
+      "checks": [
+        { "label": "executeStatement SELECT demo.sales.orders", "sql": "SELECT count(*) AS n FROM demo.sales.orders", "expect": 200 },
+        { "label": "listWorkflows (no WORKSPACE_ACCESS)", "method": "GET", "path": "/api/1.0/lake/workflows", "expect": 403 }
+      ]
+    },
+    {
+      "zone": "workspace",
+      "principal": "viewer",
+      "account": null,
+      "workspace": "analytics",
+      "role": "Viewer",
+      "can": "Browses the demo catalog's metadata and opens the SQL editor; every table read is refused.",
+      "setup": {
+        "kind": "user",
+        "entitlements": ["SQL_ACCESS", "CONSUMER_ACCESS"],
+        "grants": [{ "on": "catalog", "name": "demo", "privileges": ["BROWSE"] }],
+        "computes": [{ "name": "analytics-wh", "level": "CAN_USE" }]
+      },
+      "checks": [
+        { "label": "getCatalog demo", "method": "GET", "path": "/api/2.1/unity-catalog/catalogs/demo", "expect": 200 },
+        { "label": "executeStatement SELECT demo.sales.orders", "sql": "SELECT count(*) AS n FROM demo.sales.orders", "expect": "PERMISSION_DENIED" },
+        { "label": "listWorkflows (no WORKSPACE_ACCESS)", "method": "GET", "path": "/api/1.0/lake/workflows", "expect": 403 }
+      ]
+    },
+    {
+      "zone": "workspace",
+      "principal": "ai-dev",
+      "account": null,
+      "workspace": "analytics",
+      "role": "AI developer",
+      "can": "Registers models and functions in demo.ml and creates serving endpoints.",
+      "setup": {
+        "kind": "user",
+        "entitlements": ["WORKSPACE_ACCESS", "CONSUMER_ACCESS"],
+        "grants": [
+          { "on": "catalog", "name": "demo", "privileges": ["USE CATALOG"] },
+          { "on": "schema", "name": "demo.ml", "privileges": ["USE SCHEMA", "CREATE MODEL", "CREATE FUNCTION", "EXECUTE"] }
+        ]
+      },
+      "checks": [
+        { "label": "listServingEndpoints", "method": "GET", "path": "/api/1.0/lake/serving-endpoints", "expect": 200 },
+        { "label": "getSchema demo.ml", "method": "GET", "path": "/api/2.1/unity-catalog/schemas/demo.ml", "expect": 200 }
+      ]
+    },
+    {
+      "zone": "workspace",
+      "principal": "sp-etl",
+      "account": null,
+      "workspace": "analytics",
+      "role": "Service principal",
+      "can": "Runs ETL jobs: reads and writes demo.sales on the default compute; data-engineers may run as it.",
+      "note": "OAuth client credentials only; the secret is in .local/dev-personas/sp-etl.secret.",
+      "signIn": false,
+      "setup": {
+        "kind": "service_principal",
+        "entitlements": ["WORKSPACE_ACCESS"],
+        "servicePrincipalUsers": ["groups/data-engineers"],
+        "grants": [
+          { "on": "catalog", "name": "demo", "privileges": ["USE CATALOG"] },
+          { "on": "schema", "name": "demo.sales", "privileges": ["USE SCHEMA", "SELECT", "MODIFY"] }
+        ],
+        "computes": [{ "name": "default", "level": "CAN_USE" }]
+      },
+      "checks": [{ "label": "OAuth token, then getCurrentPrincipal", "oauth": true, "method": "GET", "path": "/api/1.0/lake/me", "expect": 200 }]
+    }
+  ]
+}

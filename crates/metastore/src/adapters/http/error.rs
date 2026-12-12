@@ -7,7 +7,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
-use crate::application::{AppError, Missing};
+use lake_kernel::application::{AppError, Missing, UNAVAILABLE_MESSAGE};
 
 fn status(e: &AppError) -> StatusCode {
     match e {
@@ -15,19 +15,31 @@ fn status(e: &AppError) -> StatusCode {
         AppError::PermissionDenied(_) => StatusCode::FORBIDDEN,
         AppError::NotFound(..) => StatusCode::NOT_FOUND,
         AppError::AlreadyExists(_) | AppError::CommitConflict(_) => StatusCode::CONFLICT,
-        AppError::InvalidParameter(_) => StatusCode::BAD_REQUEST,
+        AppError::InvalidParameter(_) | AppError::FailedPrecondition(_) => StatusCode::BAD_REQUEST,
+        AppError::ResourceExhausted(_) => StatusCode::TOO_MANY_REQUESTS,
+        AppError::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
         AppError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
 
 fn message(e: &AppError) -> String {
     match e {
-        AppError::Internal(err) => {
-            tracing::error!(error = ?err, "internal error");
-            "internal error".to_string()
-        }
+        AppError::Internal(err) => internal_message(err),
+        AppError::Unavailable(err) => unavailable_message(err),
         other => other.to_string(),
     }
+}
+
+/// Details of an internal error go to the log only.
+fn internal_message(err: &anyhow::Error) -> String {
+    tracing::error!(error = ?err, "internal error");
+    "internal error".to_string()
+}
+
+/// Details of a dependency outage go to the log only (business-spec errors).
+fn unavailable_message(err: &anyhow::Error) -> String {
+    tracing::warn!(error = ?err, "dependency unavailable");
+    UNAVAILABLE_MESSAGE.to_string()
 }
 
 /// UC-surface error.
@@ -48,6 +60,9 @@ impl IntoResponse for UcError {
             AppError::NotFound(..) => "NOT_FOUND",
             AppError::AlreadyExists(_) | AppError::CommitConflict(_) => "ALREADY_EXISTS",
             AppError::InvalidParameter(_) => "INVALID_PARAMETER_VALUE",
+            AppError::FailedPrecondition(_) => "FAILED_PRECONDITION",
+            AppError::ResourceExhausted(_) => "RESOURCE_EXHAUSTED",
+            AppError::Unavailable(_) => "TEMPORARILY_UNAVAILABLE",
             AppError::Internal(_) => "INTERNAL_ERROR",
         };
         let body = json!({ "error_code": code, "message": message(&self.0) });
@@ -76,7 +91,12 @@ impl IntoResponse for IcebergError {
             AppError::NotFound(..) => "NotFoundException",
             AppError::AlreadyExists(_) => "AlreadyExistsException",
             AppError::CommitConflict(_) => "CommitFailedException",
-            AppError::InvalidParameter(_) => "BadRequestException",
+            AppError::InvalidParameter(_) | AppError::FailedPrecondition(_) => {
+                "BadRequestException"
+            }
+            AppError::ResourceExhausted(_) => "TooManyRequestsException",
+            // Iceberg REST: 503 ServiceUnavailableException, retry later.
+            AppError::Unavailable(_) => "ServiceUnavailableException",
             AppError::Internal(_) => "ServerErrorException",
         };
         let status = status(&self.0);
@@ -131,5 +151,35 @@ impl IntoResponse for ScimError {
             body["scimType"] = json!(t);
         }
         (status, Json(body)).into_response()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lake_kernel::application::DependencyUnavailable;
+    use serde_json::Value;
+
+    async fn body(r: Response) -> (StatusCode, Value) {
+        let status = r.status();
+        let bytes = axum::body::to_bytes(r.into_body(), 4096).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    #[tokio::test]
+    async fn an_authorization_timeout_is_temporarily_unavailable_on_every_surface() {
+        let outage = || AppError::from(DependencyUnavailable::error("OpenFGA check: deadline"));
+        let (status, uc) = body(UcError(outage()).into_response()).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(uc["error_code"], "TEMPORARILY_UNAVAILABLE");
+        assert_eq!(uc["message"], UNAVAILABLE_MESSAGE);
+        let (status, ice) = body(IcebergError(outage()).into_response()).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(ice["error"]["type"], "ServiceUnavailableException");
+        let (status, scim) = body(ScimError(outage()).into_response()).await;
+        assert_eq!(
+            (status, &scim["status"]),
+            (StatusCode::SERVICE_UNAVAILABLE, &"503".into())
+        );
     }
 }

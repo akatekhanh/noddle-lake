@@ -54,9 +54,53 @@ ports() {
   AGENT_PORT=$(setting LAKE_AGENT_PORT 8490)
   PROXY_PORT=$(setting LAKE_AGENT_CATALOG_PROXY 8492)
   GATEWAY_PORT=$(setting LAKE_GATEWAY_PORT 8485)
+  AI_GATEWAY_PORT=$(setting LAKE_AI_GATEWAY_PORT 8487)
   WEB_PORT=3470
+  # Where the web console and the gateway listen (the browser calls both):
+  # 127.0.0.1, or 0.0.0.0 to open them to other machines.
+  DEV_BIND=$(setting LAKE_DEV_BIND_HOST 127.0.0.1)
   META_URL="http://127.0.0.1:$META_PORT"
   GATEWAY_URL_="http://127.0.0.1:$GATEWAY_PORT"
+  AI_GATEWAY_URL_="http://127.0.0.1:$AI_GATEWAY_PORT"
+  # dev/up.sh --byoc: one dedicated deployment (its own metastore, agent
+  # stream and gateway) beside the main stack, which is its platform plane.
+  BYOC_META_PORT=$(setting LAKE_BYOC_METASTORE_PORT 8580)
+  BYOC_AGENT_PORT=$(setting LAKE_BYOC_AGENT_PORT 8590)
+  BYOC_GATEWAY_PORT=$(setting LAKE_BYOC_GATEWAY_PORT 8585)
+  BYOC_META_URL="http://127.0.0.1:$BYOC_META_PORT"
+  BYOC_GATEWAY_URL_="http://127.0.0.1:$BYOC_GATEWAY_PORT"
+}
+
+# The byoc deployment's state in .local/run/: the platform account id, the
+# deployment token createAccount showed once (chmod 600, never printed), its
+# own token keys, and a marker that dev/up.sh --byoc started it.
+BYOC_ACCOUNT_FILE="$RUN_DIR/byoc-account-id"
+BYOC_TOKEN_FILE="$RUN_DIR/byoc-deployment-token"
+BYOC_KEYS_DIR="$RUN_DIR/byoc-keys"
+BYOC_MARKER="$RUN_DIR/byoc"
+BYOC_DATABASE=metastore_byoc
+BYOC_AGENT_ID=agent-byoc
+
+# One host per console (architecture.yaml#web_app.hosts) unless dev/up.sh
+# --no-web-hosts: the web console's LAKE_WEB_DOMAIN (default localhost;
+# browsers resolve *.localhost to loopback), empty when off.
+WEB_HOSTS=${WEB_HOSTS:-1}
+web_domain() {
+  [ "$WEB_HOSTS" = 1 ] || return 0
+  setting LAKE_WEB_DOMAIN localhost | tr '[:upper:]' '[:lower:]'
+}
+
+# The bootstrap account (LAKE_ACCOUNT_NAME, as the metastore reads it).
+dev_account_name() { setting LAKE_ACCOUNT_NAME dev; }
+
+# Gateway CORS allowlist $1 plus the workspace hosts' pattern
+# (http://*.<domain>:<web port>) when the console runs one host per console.
+with_workspace_hosts() {
+  local origins=$1 domain pattern
+  domain=$(web_domain)
+  [ -n "$domain" ] || { printf '%s' "$origins"; return; }
+  pattern="http://*.$domain:$WEB_PORT"
+  case ",$origins," in *",$pattern,"*) printf '%s' "$origins" ;; *) printf '%s' "${origins:+$origins,}$pattern" ;; esac
 }
 
 # First metastore admin name (LAKE_METASTORE_ADMINS is comma-separated).
@@ -65,6 +109,22 @@ admin_name() {
   admins=$(setting LAKE_METASTORE_ADMINS admin)
   printf '%s' "${admins%%,*}" | tr -d ' '
 }
+
+# First platform admin name (LAKE_PLATFORM_ADMINS is comma-separated); the
+# metastore gets the same value from metastore_env, so the two never differ.
+platform_admins() { setting LAKE_PLATFORM_ADMINS platform; }
+platform_admin_name() {
+  local admins
+  admins=$(platform_admins)
+  printf '%s' "${admins%%,*}" | tr -d ' '
+}
+
+# Name of the platform account the byoc deployment serves.
+byoc_account_name() { setting LAKE_BYOC_ACCOUNT_NAME byoc-dev; }
+
+# Dev token of the first metastore admin in the byoc account's default
+# workspace (`dev:<name>@<account>/`).
+byoc_admin_token() { printf 'dev:%s@%s/' "$(admin_name)" "$(byoc_account_name)"; }
 
 # Pid listening on TCP port $1 (empty when free).
 port_pid() { lsof -nP -t -iTCP:"$1" -sTCP:LISTEN 2>/dev/null | head -n 1; }
@@ -97,9 +157,10 @@ alive() { [ -n "${1:-}" ] && kill -0 "$1" 2>/dev/null; }
 # for ours (and never killed).
 expected_command() {
   case "$1" in
-    metastore) printf 'lake-metastore' ;;
+    metastore | metastore-byoc) printf 'lake-metastore' ;;
     agent-*) printf 'lake-agent' ;;
-    gateway) printf 'lake-query-gateway' ;;
+    gateway | gateway-byoc) printf 'lake-query-gateway' ;;
+    ai-gateway) printf 'lake-ai-gateway' ;;
     web) printf 'npm' ;;
   esac
 }
@@ -123,6 +184,14 @@ owns_port() {
   [ -n "$listener" ] || return 1
   [ "$listener" = "$1" ] && return 0
   [ "$(ps -o pgid= -p "$listener" 2>/dev/null | tr -d ' ')" = "$1" ]
+}
+
+# True when the last stream event for agent $2 in component $1's log (a
+# metastore) is a connect.
+agent_connected_in() {
+  local last
+  last=$(grep -e 'agent connected' -e 'agent stream ended' "$(log_file "$1")" 2>/dev/null | grep -e "$2\$" -e "$2[^-0-9A-Za-z]" | tail -n 1)
+  case "$last" in *'agent connected'*) return 0 ;; *) return 1 ;; esac
 }
 
 # Last lines of a component's log, for a failure message.

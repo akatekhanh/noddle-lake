@@ -355,3 +355,58 @@ async fn only_the_catalog_owner_grants_external_use_schema() {
         .await;
     assert_eq!(s, StatusCode::FORBIDDEN, "the previous owner");
 }
+
+/// createWorkspace as the admin, with `deployment_name` when given.
+async fn create_hosted(srv: &Server, name: &str, deployment: Option<&str>) -> (StatusCode, Value) {
+    let body = match deployment {
+        Some(d) => json!({ "name": name, "deployment_name": d }),
+        None => json!({ "name": name }),
+    };
+    srv.post(&admin(), "/1.0/lake/workspaces", body).await
+}
+
+// web_app.hosts: every workspace has a platform-unique deployment name.
+#[tokio::test]
+async fn workspaces_carry_a_platform_unique_deployment_name() {
+    let srv = Server::start().await;
+    let sfx = unique();
+    let wanted = format!("host-{sfx}");
+    let (s, v) = create_hosted(&srv, &format!("hosted_{sfx}"), Some(&wanted)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["deployment_name"], wanted.as_str());
+
+    let (s, v) = create_hosted(&srv, &format!("picked_{sfx}"), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let picked = v["deployment_name"].as_str().unwrap();
+    assert!(picked.starts_with(&format!("picked-{sfx}-")), "{picked}");
+    assert_eq!(picked.len(), format!("picked-{sfx}-").len() + 6);
+
+    let (s, v) = create_hosted(&srv, &format!("again_{sfx}"), Some(&wanted)).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["error_code"], "ALREADY_EXISTS");
+
+    for bad in ["admin", "www", "x", "Upper-case"] {
+        let (s, v) = create_hosted(&srv, &format!("bad_{sfx}"), Some(bad)).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{bad}: {v}");
+        assert_eq!(v["error_code"], "INVALID_PARAMETER_VALUE", "{bad}");
+    }
+
+    let (s, v) = srv.get(&admin(), "/1.0/lake/me").await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let mine = v["workspaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["deployment_name"] == wanted.as_str());
+    assert!(mine.is_some(), "{v}");
+    let (s, v) = srv.get(&admin(), "/1.0/lake/account/workspaces").await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(
+        v["workspaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|w| w["deployment_name"].as_str().is_some_and(|d| d.len() >= 3)),
+        "{v}"
+    );
+}

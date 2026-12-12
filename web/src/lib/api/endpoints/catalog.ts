@@ -19,6 +19,14 @@ export function listCatalogs(): Promise<CatalogInfo[]> {
   });
 }
 
+/** One page of listCatalogs. AC-LIST-01: a page may be empty while `next` is set. */
+export async function listCatalogsPage(pageToken: string | undefined, maxResults: number): Promise<{ items: CatalogInfo[]; next?: string }> {
+  const data = unwrap(
+    await http().GET("/2.1/unity-catalog/catalogs", { params: { query: { page_token: pageToken, max_results: maxResults } } }),
+  );
+  return { items: data.catalogs, next: data.next_page_token };
+}
+
 export async function getCatalog(name: string): Promise<CatalogInfo> {
   return unwrap(await http().GET("/2.1/unity-catalog/catalogs/{name}", { params: { path: { name } } }));
 }
@@ -57,6 +65,16 @@ export function listSchemas(catalog: string): Promise<SchemaInfo[]> {
   });
 }
 
+/** One page of listSchemas (may be empty while `next` is set). */
+export async function listSchemasPage(catalog: string, pageToken: string | undefined, maxResults: number): Promise<{ items: SchemaInfo[]; next?: string }> {
+  const data = unwrap(
+    await http().GET("/2.1/unity-catalog/schemas", {
+      params: { query: { catalog_name: catalog, page_token: pageToken, max_results: maxResults } },
+    }),
+  );
+  return { items: data.schemas, next: data.next_page_token };
+}
+
 export async function createSchema(body: CreateSchema): Promise<SchemaInfo> {
   return unwrap(await http().POST("/2.1/unity-catalog/schemas", { body }));
 }
@@ -70,6 +88,21 @@ export function listTables(catalog: string, schema: string): Promise<TableInfo[]
     );
     return { items: data.tables, next: data.next_page_token };
   });
+}
+
+/** One page of listTables (may be empty while `next` is set). */
+export async function listTablesPage(
+  catalog: string,
+  schema: string,
+  pageToken: string | undefined,
+  maxResults: number,
+): Promise<{ items: TableInfo[]; next?: string }> {
+  const data = unwrap(
+    await http().GET("/2.1/unity-catalog/tables", {
+      params: { query: { catalog_name: catalog, schema_name: schema, page_token: pageToken, max_results: maxResults } },
+    }),
+  );
+  return { items: data.tables, next: data.next_page_token };
 }
 
 export async function getTable(fullName: string): Promise<TableInfo> {

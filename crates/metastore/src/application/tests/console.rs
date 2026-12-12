@@ -4,13 +4,15 @@
 
 use chrono::Utc;
 
-use super::super::AppError;
-use super::super::permissions::{RawChange, SecurableRef};
 use super::fakes::{Harness, harness};
 use super::{ext, int, seed};
-use crate::domain::effective::SourceKind;
-use crate::domain::tuple::user;
-use crate::domain::{AdminLevel, ConnectedAgent, Privilege, Tenant};
+use crate::domain::ConnectedAgent;
+use lake_catalog::application::permissions::{RawChange, SecurableRef};
+use lake_catalog::domain::Privilege;
+use lake_catalog::domain::effective::SourceKind;
+use lake_kernel::application::AppError;
+use lake_kernel::domain::tuple::user;
+use lake_kernel::domain::{AdminLevel, Tenant};
 
 const TABLE: SecurableRef<'static> = SecurableRef {
     securable_type: "table",
@@ -166,7 +168,7 @@ async fn owners_and_metastore_admins_are_sources() {
 }
 
 #[tokio::test]
-async fn get_schema_is_checked_on_use_schema() {
+async fn get_schema_is_checked_on_read_metadata() {
     let h = harness();
     seed(&h).await;
     let s = h
@@ -178,7 +180,14 @@ async fn get_schema_is_checked_on_use_schema() {
     assert_eq!((s.catalog_name.as_str(), s.name.as_str()), ("c", "s"));
     let missing = h.services.catalogs.get_schema(&ext("bob"), "c.nope").await;
     assert!(matches!(missing, Err(AppError::NotFound(..))));
-    deny(&h, &["can_use_schema"]);
+    // browse_metadata: no usage on the schema or its catalog is asked.
+    deny(&h, &["can_use_schema", "can_use_catalog"]);
+    h.services
+        .catalogs
+        .get_schema(&ext("bob"), "c.s")
+        .await
+        .unwrap();
+    deny(&h, &["can_read_metadata"]);
     let denied = h.services.catalogs.get_schema(&ext("bob"), "c.s").await;
     assert!(matches!(denied, Err(AppError::PermissionDenied(_))));
 }

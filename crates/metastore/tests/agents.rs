@@ -16,6 +16,7 @@ async fn agent_server(pki: &Pki, lease_secs: u32) -> Server {
     Server::start_with(Options {
         agent_tls: Some(pki.server_files()),
         lease_secs: Some(lease_secs),
+        ..Default::default()
     })
     .await
 }

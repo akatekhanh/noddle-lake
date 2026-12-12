@@ -9,7 +9,7 @@ Ingestion is designed but not built, and no rollout phase schedules it yet (`arc
 
 ## Intended design
 
-Ingestion (`CAP-INGEST`) connects databases, files, spreadsheets, documents and APIs and lands their data in the raw layer with source-neutral types. An ingest run is a job of kind `ingest` - the kind already exists in the job API, but no agent runs it yet - so it follows the same lifecycle as every other job: recorded `pending`, claimed and run by a data-plane agent. Only the data plane connects to customer sources; the control and governance planes never do (P-EGRESS-01). Source connections are meant to become `connection` securables in the catalog, governed by `CREATE CONNECTION` and `USE CONNECTION`.
+Ingestion (`CAP-INGEST`) connects databases, files, spreadsheets, documents and APIs and lands their data in the raw layer with source-neutral types. An ingest run is a job of kind `ingest` - the kind already exists in the job API, but no agent runs it yet - so it follows the same lifecycle as every other job: recorded `pending`, claimed and run by a data-plane agent. Only the data plane connects to customer sources; the control plane never does (P-EGRESS-01). Source connections are meant to become `connection` securables in the catalog, governed by `CREATE CONNECTION` and `USE CONNECTION`.
 
 ## What works today
 

@@ -10,9 +10,10 @@ use uuid::Uuid;
 
 use super::db_err;
 use super::jobs::{JOB_COLS, JobRow, update_job};
-use crate::application::AppResult;
+use crate::domain::compute::lifecycle::ComputeAdmission;
 use crate::domain::{Job, JobKind, JobStatus};
-use crate::ports::{Completion, JobLock, JobQueue, LockWait};
+use crate::ports::{Completion, JobLock, JobQueue, LockWait, Placement};
+use lake_kernel::application::AppResult;
 
 pub struct PgJobQueue {
     pool: PgPool,
@@ -27,7 +28,18 @@ impl PgJobQueue {
 
 struct PgJobLock {
     tx: Transaction<'static, Postgres>,
+    job: Uuid,
 }
+
+/// A pending job is offered only when its compute (if it has one) is a
+/// running managed compute with a free worker for it: fewer than
+/// max_workers of its jobs run or wait ahead of it (FIFO, business-spec
+/// compute.rules). Jobs queued before phase 6 have no compute.
+const COMPUTE_ADMITS: &str = "(j.compute_id IS NULL OR EXISTS (\
+     SELECT 1 FROM computes c WHERE c.id = j.compute_id AND c.state = 'running' \
+     AND c.run_mode = 'managed' AND (SELECT count(*) FROM jobs o WHERE o.compute_id = c.id \
+     AND (o.status = 'running' OR (o.status = 'pending' AND o.attempt < o.max_attempts \
+     AND (o.created_at, o.id) < (j.created_at, j.id)))) < c.max_workers))";
 
 fn kind_names(kinds: &[JobKind]) -> Vec<&'static str> {
     kinds.iter().map(|k| k.as_str()).collect()
@@ -39,19 +51,45 @@ fn limit(n: usize) -> i64 {
 
 #[async_trait]
 impl JobQueue for PgJobQueue {
-    async fn pending(&self, kinds: &[JobKind], max: usize) -> AppResult<Vec<(Uuid, JobKind)>> {
-        let rows: Vec<(Uuid, String)> = sqlx::query_as(
-            "SELECT id, kind FROM jobs WHERE status = 'pending' AND kind = ANY($1) AND attempt < max_attempts \
-             ORDER BY created_at LIMIT $2",
-        )
-        .bind(kind_names(kinds))
-        .bind(limit(max))
-        .fetch_all(&self.pool)
-        .await
-        .map_err(db_err)?;
+    async fn pending(
+        &self,
+        plane: Uuid,
+        kinds: &[JobKind],
+        max: usize,
+    ) -> AppResult<Vec<(Uuid, JobKind)>> {
+        let sql = format!(
+            "SELECT j.id, j.kind FROM jobs j JOIN workspaces w ON w.id = j.workspace_id \
+             JOIN accounts a ON a.id = j.account_id \
+             WHERE j.status = 'pending' AND j.kind = ANY($1) AND j.attempt < j.max_attempts \
+             AND w.data_plane_id = $3 AND a.status = 'active' AND {COMPUTE_ADMITS} \
+             ORDER BY j.created_at LIMIT $2"
+        );
+        let rows: Vec<(Uuid, String)> = sqlx::query_as(&sql)
+            .bind(kind_names(kinds))
+            .bind(limit(max))
+            .bind(plane)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_err)?;
         rows.into_iter()
             .map(|(id, kind)| Ok((id, JobKind::parse(&kind)?)))
             .collect()
+    }
+
+    async fn placement(&self, id: Uuid) -> AppResult<Option<Placement>> {
+        let row: Option<(Uuid, String, Option<Uuid>)> = sqlx::query_as(
+            "SELECT j.account_id, a.status, w.data_plane_id FROM jobs j \
+             JOIN accounts a ON a.id = j.account_id JOIN workspaces w ON w.id = j.workspace_id WHERE j.id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db_err)?;
+        Ok(row.map(|(account_id, status, data_plane_id)| Placement {
+            account_id,
+            account_active: status == "active",
+            data_plane_id,
+        }))
     }
 
     async fn lock(&self, id: Uuid, wait: LockWait) -> AppResult<Option<(Job, Box<dyn JobLock>)>> {
@@ -70,7 +108,7 @@ impl JobQueue for PgJobQueue {
             return Ok(None);
         };
         let job = Job::try_from(row)?;
-        Ok(Some((job, Box::new(PgJobLock { tx }))))
+        Ok(Some((job, Box::new(PgJobLock { tx, job: id }))))
     }
 
     async fn renew(&self, agent: &str, ids: &[Uuid], until: DateTime<Utc>) -> AppResult<Vec<Uuid>> {
@@ -123,6 +161,10 @@ impl JobLock for PgJobLock {
         }
         self.tx.commit().await.map_err(db_err)
     }
+
+    async fn compute(&mut self) -> AppResult<Option<ComputeAdmission>> {
+        super::fleet::admission(&mut self.tx, self.job).await
+    }
 }
 
 /// The row a completed job changes; the guards keep a late, older result
@@ -135,6 +177,11 @@ async fn apply(
     effect: Completion,
 ) -> AppResult<u64> {
     let query = match effect {
+        Completion::SystemExported {
+            job_id,
+            table,
+            to_cursor,
+        } => return exported(tx, (job_id, workspace), table, to_cursor).await,
         Completion::Served(s) => sqlx::query(
             "UPDATE marts SET served_snapshot_id = $3, refreshed_at = now() \
              WHERE id = $1 AND workspace_id = $2 AND (served_snapshot_id IS DISTINCT FROM $3)",
@@ -152,11 +199,13 @@ async fn apply(
         .bind(synced_table_id)
         .bind(workspace)
         .bind(snapshot_id),
-        Completion::Provisioned { instance_id } => sqlx::query(
-            "UPDATE database_instances SET state = 'AVAILABLE' WHERE id = $1 AND workspace_id = $2",
-        )
-        .bind(instance_id)
-        .bind(workspace),
+        Completion::Provisioned { instance_id } => {
+            let from = ["PROVISIONING", "STARTING"];
+            instance_state((instance_id, workspace), "AVAILABLE", &from)
+        }
+        Completion::Stopped { instance_id } => {
+            instance_state((instance_id, workspace), "STOPPED", &["STOPPING"])
+        }
         Completion::FeedApplied {
             change_feed_id,
             lsn,
@@ -167,7 +216,61 @@ async fn apply(
         .bind(change_feed_id)
         .bind(workspace)
         .bind(lsn),
+        Completion::VectorSynced {
+            index_id,
+            snapshot_id,
+            indexed_rows,
+        } => sqlx::query(
+            "UPDATE vector_indexes SET status = 'ONLINE', last_synced_snapshot = $3, \
+             indexed_rows = $4, synced_at = now() WHERE id = $1 AND workspace_id = $2",
+        )
+        .bind(index_id)
+        .bind(workspace)
+        .bind(snapshot_id)
+        .bind(indexed_rows),
     };
     let done = query.execute(&mut **tx).await.map_err(db_err)?;
+    Ok(done.rows_affected())
+}
+
+/// A database instance moves to `to`, only from one of `from` (a stop or
+/// start that a newer one replaced leaves it alone).
+fn instance_state(
+    (id, workspace): (Uuid, Uuid),
+    to: &'static str,
+    from: &[&'static str],
+) -> sqlx::query::Query<'static, Postgres, sqlx::postgres::PgArguments> {
+    sqlx::query(
+        "UPDATE database_instances SET state = $3 WHERE id = $1 AND workspace_id = $2 \
+         AND state = ANY($4)",
+    )
+    .bind(id)
+    .bind(workspace)
+    .bind(to)
+    .bind(from.to_vec())
+}
+
+/// A system_export job merged its batch: the table's cursor, of the job's
+/// own account, moves to the end of the range and never back.
+async fn exported(
+    tx: &mut Transaction<'static, Postgres>,
+    (job, workspace): (Uuid, Uuid),
+    table: &str,
+    to_cursor: i64,
+) -> AppResult<u64> {
+    let done = sqlx::query(
+        "INSERT INTO system_exports (account_id, table_name, export_cursor, last_exported_at) \
+         SELECT account_id, $3, $4, now() FROM jobs WHERE id = $1 AND workspace_id = $2 \
+         ON CONFLICT (account_id, table_name) DO UPDATE SET \
+         export_cursor = GREATEST(system_exports.export_cursor, EXCLUDED.export_cursor), \
+         last_exported_at = now()",
+    )
+    .bind(job)
+    .bind(workspace)
+    .bind(table)
+    .bind(to_cursor)
+    .execute(&mut **tx)
+    .await
+    .map_err(db_err)?;
     Ok(done.rows_affected())
 }

@@ -23,14 +23,20 @@ function redirectsOn401(meta: Record<string, unknown> | undefined): boolean {
   return meta?.signInOn401 !== false;
 }
 
-export function redirectToSignIn(): void {
-  if (typeof window === "undefined" || window.location.pathname.startsWith("/sign-in")) return;
+/** Sends the browser to a sign-in page (the account one by default) with `next` and the expired flag. */
+export function redirectToSignIn(signInPath = "/sign-in"): void {
+  if (typeof window === "undefined" || window.location.pathname.startsWith(signInPath)) return;
   const next = `${window.location.pathname}${window.location.search}`;
   // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- a full page load drops every cached query of the old identity
-  window.location.assign(`/sign-in?expired=1&next=${encodeURIComponent(next)}`);
+  window.location.assign(`${signInPath}?expired=1&next=${encodeURIComponent(next)}`);
 }
 
-export function makeQueryClient(onUnauthenticated: () => void = redirectToSignIn): QueryClient {
+/** The platform console's 401 handler: its own sign-in, never the account one. */
+export function redirectToPlatformSignIn(): void {
+  redirectToSignIn("/platform/sign-in");
+}
+
+export function makeQueryClient(onUnauthenticated: () => void = () => redirectToSignIn()): QueryClient {
   return new QueryClient({
     queryCache: new QueryCache({
       onError(error, query) {

@@ -1,9 +1,13 @@
 //! CORS for browsers that call the gateway directly (data_paths.dashboard_query).
 //!
 //! Only origins on an explicit allowlist (`LAKE_GATEWAY_ALLOWED_ORIGINS`) get
-//! CORS headers; an empty list sends none. The gateway takes bearer data
-//! tokens, never cookies, so it never answers in credentials mode and never
-//! uses a wildcard. A preflight may ask for POST with Authorization and
+//! CORS headers; an empty list sends none. An entry is an exact origin or a
+//! workspace-host pattern `scheme://*.<domain>[:port]`
+//! (architecture.yaml#web_app.hosts), where `*` stands for exactly one DNS
+//! label; the answer always names the caller's own origin. The gateway takes
+//! bearer data tokens, never cookies, so it never answers in credentials mode
+//! and never sends a wildcard. A preflight may ask for POST, GET (getStatement), PUT
+//! (putSecret) or DELETE (deleteSecret) with Authorization and
 //! Content-Type, nothing else.
 
 use axum::body::Body;
@@ -13,7 +17,7 @@ use axum::middleware::Next;
 use axum::response::Response;
 use std::sync::Arc;
 
-pub const ALLOWED_METHOD: &str = "POST";
+pub const ALLOWED_METHODS: &[&str] = &["POST", "GET", "PUT", "DELETE"];
 pub const ALLOWED_HEADERS: &[&str] = &["authorization", "content-type"];
 /// How long a browser may cache a preflight answer, in seconds.
 pub const MAX_AGE_SECS: &str = "600";
@@ -29,6 +33,37 @@ pub struct OriginError(String);
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CorsPolicy {
     origins: Vec<String>,
+    patterns: Vec<HostPattern>,
+}
+
+/// `scheme://*.<rest>`: any origin with that scheme whose host is one DNS
+/// label followed by `.<rest>` (the port, when given, is part of `rest`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct HostPattern {
+    /// `http://` or `https://`.
+    scheme: String,
+    /// `.<domain>[:port]`, lowercase.
+    suffix: String,
+}
+
+impl HostPattern {
+    fn matches(&self, origin: &str) -> bool {
+        origin
+            .strip_prefix(self.scheme.as_str())
+            .and_then(|o| o.strip_suffix(self.suffix.as_str()))
+            .is_some_and(is_dns_label)
+    }
+}
+
+/// One DNS label: 1 to 63 lowercase letters, digits or hyphens, no hyphen
+/// first or last.
+fn is_dns_label(label: &str) -> bool {
+    (1..=63).contains(&label.len())
+        && label
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !label.starts_with('-')
+        && !label.ends_with('-')
 }
 
 /// What to do with one request.
@@ -45,22 +80,27 @@ pub enum Decision {
 }
 
 impl CorsPolicy {
-    /// Parses a comma-separated list of `scheme://host[:port]` origins.
+    /// Parses a comma-separated list of `scheme://host[:port]` origins and
+    /// `scheme://*.<domain>[:port]` workspace-host patterns.
     pub fn parse(raw: &str) -> Result<Self, OriginError> {
-        let mut origins = Vec::new();
+        let mut policy = Self::default();
         for entry in raw.split(',').map(str::trim).filter(|e| !e.is_empty()) {
-            origins.push(normalize(entry)?);
+            let origin = normalize(entry)?;
+            match pattern_of(&origin) {
+                Some(p) => policy.patterns.push(p),
+                None => policy.origins.push(origin),
+            }
         }
-        Ok(Self { origins })
+        Ok(policy)
     }
 
     pub fn is_enabled(&self) -> bool {
-        !self.origins.is_empty()
+        !self.origins.is_empty() || !self.patterns.is_empty()
     }
 
     pub fn allows(&self, origin: &str) -> bool {
         let origin = origin.to_ascii_lowercase();
-        self.origins.contains(&origin)
+        self.origins.contains(&origin) || self.patterns.iter().any(|p| p.matches(&origin))
     }
 
     pub fn decide(&self, method: &Method, headers: &HeaderMap) -> Decision {
@@ -77,7 +117,7 @@ impl CorsPolicy {
         };
         let asked = text(headers, header::ACCESS_CONTROL_REQUEST_HEADERS).unwrap_or_default();
         match allowed {
-            Some(o) if requested == ALLOWED_METHOD && headers_allowed(asked) => {
+            Some(o) if ALLOWED_METHODS.contains(&requested) && headers_allowed(asked) => {
                 Decision::PreflightAllowed(o)
             }
             _ => Decision::PreflightDenied,
@@ -85,21 +125,37 @@ impl CorsPolicy {
     }
 }
 
-/// `https://App.Example.com/` -> `https://app.example.com`; no wildcard,
-/// no `null`, no path.
+/// `https://App.Example.com/` -> `https://app.example.com`; no `null`, no
+/// path, and a wildcard only as the whole first label (`*.example.com`).
 fn normalize(entry: &str) -> Result<String, OriginError> {
     let origin = entry.trim_end_matches('/').to_ascii_lowercase();
     let rest = origin
         .strip_prefix("https://")
         .or_else(|| origin.strip_prefix("http://"));
+    let host_ok = |host: &str| !host.is_empty() && !host.contains(['/', '*', '?', '#', '@', ' ']);
     match rest {
-        Some(host) if !host.is_empty() && !host.contains(['/', '*', '?', '#', '@', ' ']) => {
+        Some(host) if host_ok(host) => Ok(origin),
+        Some(host)
+            if host
+                .strip_prefix("*.")
+                .is_some_and(|d| host_ok(d) && !d.starts_with('.')) =>
+        {
             Ok(origin)
         }
         _ => Err(OriginError(format!(
-            "{entry:?} is not an origin (scheme://host[:port], no wildcard or path)"
+            "{entry:?} is not an origin (scheme://host[:port], or scheme://*.domain[:port]; no path)"
         ))),
     }
+}
+
+/// The pattern of a normalized `scheme://*.<domain>[:port]` entry.
+fn pattern_of(origin: &str) -> Option<HostPattern> {
+    let (scheme, host) = origin.split_once("://")?;
+    let suffix = host.strip_prefix('*')?;
+    Some(HostPattern {
+        scheme: format!("{scheme}://"),
+        suffix: suffix.to_string(),
+    })
 }
 
 fn text(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
@@ -132,7 +188,7 @@ fn preflight(origin: Option<&str>) -> Response {
     h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, value(origin));
     h.insert(
         header::ACCESS_CONTROL_ALLOW_METHODS,
-        HeaderValue::from_static(ALLOWED_METHOD),
+        HeaderValue::from_static("POST, GET, PUT, DELETE"),
     );
     h.insert(
         header::ACCESS_CONTROL_ALLOW_HEADERS,

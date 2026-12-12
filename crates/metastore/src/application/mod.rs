@@ -1,40 +1,54 @@
-//! Use cases, one service per area. Services take a Principal and a request,
-//! enforce the operation's declared checks through the Authorizer port, and
-//! talk only to ports (never to adapters or framework crates).
+//! Use cases of the contexts that are not the catalog, one service per area,
+//! and the facade that wires them with lake-catalog's services. Services
+//! take a Principal and a request, enforce the operation's declared checks
+//! through the kernel guard, and talk only to ports (never to adapters or
+//! framework crates).
 
 pub mod account;
+pub mod accounts;
+pub mod ai;
+pub mod audit;
 pub mod authz;
-pub mod bindings;
 pub mod bootstrap;
-pub mod catalogs;
-pub mod credentials;
-pub mod error;
+pub mod compute;
+pub mod gateway;
 pub mod groups;
-pub mod iceberg;
+pub mod identity;
+pub mod insights;
 pub mod jobs;
+pub mod metastores;
 pub mod oltp;
-pub mod paging;
-pub mod permissions;
-pub mod policies;
-mod resolve;
 pub mod scheduler;
 pub mod serving;
-mod subjects;
+pub mod system;
+pub mod tenancy;
+pub mod workflows;
 pub mod workspaces;
+pub mod wsobjects;
 
 #[cfg(test)]
 mod tests;
 
 use std::sync::Arc;
 
-pub use error::{AppError, AppResult, Missing};
-
-use crate::domain::{DeploymentMode, Principal, StorageLayout, Tenant};
-use crate::ports::{
-    AgentDirectory, Authorizer, Clock, CredentialVendor, IdGenerator, JobQueue, MetadataStore,
-    OutboxRelay, TokenSigner, UnitOfWork, UnitOfWorkFactory,
+use async_trait::async_trait;
+use lake_catalog::application::{
+    CatalogDeps, CatalogServices, CatalogSettings, bindings, catalogs, credentials, iceberg,
+    objects, permissions, policies,
 };
-use authz::{Freshness, Guard};
+use lake_catalog::domain::StorageLayout;
+use lake_catalog::ports::{
+    CatalogUnitOfWork, CatalogUnitOfWorkFactory, CredentialVendor, MetadataStore,
+};
+use lake_kernel::application::{AppResult, Governance, Guard};
+use lake_kernel::domain::{Principal, Tenant};
+use lake_kernel::ports::{Authorizer, Clock, IdGenerator, OutboxRelay};
+
+use crate::domain::DeploymentMode;
+use crate::ports::{
+    AccountStore, AgentDirectory, AuditLog, AuthzStores, ComputeFleet, DataPlaneStore, JobQueue,
+    SystemTableStore, TimeZones, TokenSigner, UnitOfWork, UnitOfWorkFactory, WorkflowSchedule,
+};
 
 /// Settings the use cases need (no secrets).
 #[derive(Clone, Debug)]
@@ -46,12 +60,45 @@ pub struct Settings {
     pub fresh_window_secs: i64,
     /// Query gateway URL handed out with data tokens.
     pub gateway_url: String,
+    /// AI gateway URL handed out with data tokens to accounts with the ai
+    /// product (LAKE_AI_GATEWAY_URL, phase 10).
+    pub ai_gateway_url: String,
     /// Agent lease length; heartbeats come every third of it.
     pub lease_secs: i64,
     /// Lifetime of the catalog token a claimed job carries.
     pub job_token_ttl_secs: i64,
-    /// Reported by getDataPlanes.
+    /// The process's mode (LAKE_DEPLOYMENT_MODE): which accounts it serves.
     pub deployment_mode: DeploymentMode,
+    /// Seconds between system-table export runs; 0 turns the export off.
+    pub system_export_interval_secs: u64,
+    /// Days the live audit log keeps events that reached access.audit.
+    pub audit_retention_days: i64,
+    /// Phase 5: the platform plane and the bootstrap account.
+    pub tenancy: TenancySettings,
+    /// The metastore's public base URL, for attached engines (getComputeConnection).
+    pub public_url: String,
+}
+
+/// Tenancy settings (ADR-024; no secrets).
+#[derive(Clone, Debug)]
+pub struct TenancySettings {
+    /// LAKE_PLATFORM_ADMINS: names `devplatform:` tokens may carry.
+    pub platform_admins: Vec<String>,
+    /// The account tokens without an account part act in (the dev
+    /// bootstrap's, or a byoc deployment's own), and its default workspace.
+    pub bootstrap: lake_kernel::domain::Tenant,
+    /// Whether a saas process signs storage grants and relays metadata,
+    /// so it can host hybrid accounts (LAKE_GRANT_SIGNING_KEY set).
+    pub hosts_hybrid: bool,
+    /// This build's version, reported by a byoc deployment.
+    pub version: String,
+}
+
+/// The tenancy context's ports.
+pub struct TenancyPorts {
+    pub accounts: Arc<dyn AccountStore>,
+    pub planes: Arc<dyn DataPlaneStore>,
+    pub stores: Arc<dyn AuthzStores>,
 }
 
 /// Everything the services depend on, as ports.
@@ -67,30 +114,53 @@ pub struct Deps {
     pub ids: Arc<dyn IdGenerator>,
     /// Agents connected to the agent stream (getDataPlanes).
     pub agents: Arc<dyn AgentDirectory>,
+    /// The append-only audit log (request path).
+    pub audit: Arc<dyn AuditLog>,
+    /// The system tables' sources and export cursors (scheduler role).
+    pub system: Arc<dyn SystemTableStore>,
+    /// Accounts, data planes and authorization stores (phase 5).
+    pub tenancy: TenancyPorts,
+    /// Every tenant's computes, as the scheduler sees them.
+    pub compute: Arc<dyn ComputeFleet>,
+    /// Every tenant's database instances due a backup (phase 8).
+    pub oltp_fleet: Arc<dyn crate::ports::OltpFleet>,
+    /// Due workflow schedules and active runs, as the scheduler sees them.
+    pub workflow_schedule: Arc<dyn WorkflowSchedule>,
+    /// Every tenant's continuous vector indexes (phase 10).
+    pub ai_fleet: Arc<dyn crate::ports::AiFleet>,
+    /// Every tenant's deleted secret scopes and connections (the query
+    /// gateways remove their values).
+    pub secret_tombstones: Arc<dyn crate::ports::SecretTombstones>,
+    /// The timezone database cron triggers are evaluated in.
+    pub zones: Arc<dyn TimeZones>,
     pub settings: Settings,
 }
 
-/// Shared state of every service.
+/// Shared state of every service of this crate.
 pub struct Core {
     deps: Deps,
-    freshness: Freshness,
+    governance: Arc<Governance>,
     layout: StorageLayout,
+    /// Wakes the workflow engine (a task job ended, a run changed).
+    workflow_wake: tokio::sync::Notify,
 }
 
 impl Core {
-    fn new(deps: Deps) -> Self {
-        let freshness = Freshness::new(
-            deps.clock.clone(),
-            chrono::Duration::seconds(deps.settings.fresh_window_secs),
-        );
+    fn new(deps: Deps, governance: Arc<Governance>) -> Self {
         let layout = StorageLayout {
             bucket: deps.settings.bucket.clone(),
         };
         Core {
             deps,
-            freshness,
+            governance,
             layout,
+            workflow_wake: tokio::sync::Notify::new(),
         }
+    }
+
+    /// Wake the workflow engine now instead of at its next interval.
+    fn wake_workflows(&self) {
+        self.workflow_wake.notify_one();
     }
 
     /// The guard of one operation, after the workspace gate (AC-WS-01).
@@ -99,14 +169,8 @@ impl Core {
         op: &'static str,
         principal: &'a Principal,
     ) -> AppResult<Guard<'a>> {
-        let guard = Guard::new(
-            self.deps.authorizer.as_ref(),
-            &self.freshness,
-            op,
-            principal,
-        )?;
-        guard.gate().await?;
-        Ok(guard)
+        let declaration = authz::declaration(op)?;
+        self.governance.guard(declaration, principal).await
     }
 
     async fn begin(&self, tenant: Tenant) -> AppResult<Box<dyn UnitOfWork>> {
@@ -116,10 +180,7 @@ impl Core {
     /// Commit rows and outbox together, then apply the tuples before the
     /// caller gets an answer (data_paths.grant_change).
     async fn commit(&self, uow: Box<dyn UnitOfWork>, tenant: Tenant) -> AppResult<()> {
-        uow.commit().await?;
-        self.deps.relay.flush(tenant.account_id).await?;
-        self.freshness.touch();
-        Ok(())
+        self.governance.commit(uow, tenant).await
     }
 
     fn now(&self) -> chrono::DateTime<chrono::Utc> {
@@ -131,10 +192,44 @@ impl Core {
     }
 }
 
-/// The application facade the adapters call.
+/// The metastore's units of work, handed to the catalog as its own.
+struct CatalogWork(Arc<dyn UnitOfWorkFactory>);
+
+#[async_trait]
+impl CatalogUnitOfWorkFactory for CatalogWork {
+    async fn begin(&self, tenant: Tenant) -> AppResult<Box<dyn CatalogUnitOfWork>> {
+        let uow: Box<dyn CatalogUnitOfWork> = self.0.begin(tenant).await?;
+        Ok(uow)
+    }
+}
+
+/// The catalog's share of the dependencies.
+fn catalog_deps(deps: &Deps) -> CatalogDeps {
+    CatalogDeps {
+        uow: Arc::new(CatalogWork(deps.uow.clone())),
+        vendor: deps.vendor.clone(),
+        metadata: deps.metadata.clone(),
+        clock: deps.clock.clone(),
+        ids: deps.ids.clone(),
+        settings: CatalogSettings {
+            bucket: deps.settings.bucket.clone(),
+            list_scan_budget: deps.settings.list_scan_budget,
+        },
+    }
+}
+
+/// The application facade the adapters call: lake-catalog's services and
+/// this crate's, over one shared governance (guards, relay, freshness).
 #[derive(Clone)]
 pub struct Services {
     pub account: account::AccountService,
+    pub platform: accounts::PlatformService,
+    pub tenancy: tenancy::TenancyService,
+    pub data_planes: tenancy::data_planes::DataPlaneService,
+    pub deployment: tenancy::deployment::DeploymentService,
+    pub metastores: metastores::MetastoreService,
+    pub audit: audit::AuditService,
+    pub system: system::SystemService,
     pub catalogs: catalogs::CatalogService,
     pub bindings: bindings::BindingService,
     pub permissions: permissions::PermissionService,
@@ -146,27 +241,79 @@ pub struct Services {
     pub serving: serving::ServingService,
     pub policies: policies::PolicyService,
     pub oltp: oltp::OltpService,
+    pub compute: compute::ComputeService,
     pub scheduler: scheduler::SchedulerService,
+    pub workflows: workflows::WorkflowService,
     pub bootstrap: bootstrap::BootstrapService,
+    /// Query history (phase 8).
+    pub insights: insights::InsightsService,
+    /// The query gateway's channel (phase 8).
+    pub gateway: gateway::GatewayService,
+    /// Serving endpoints, vector search, feature tables (phase 10).
+    pub ai: ai::AiService,
+    /// Volumes, functions, models, credentials, locations, connections (phase 9).
+    pub objects: objects::ObjectService,
+    /// Users, service principals, rule sets, assignments, tokens (phase 9).
+    pub identity: identity::IdentityService,
+    /// The permissions API, compute policies, secret scopes (phase 9).
+    pub workspace_objects: wsobjects::WorkspaceObjectService,
 }
 
 impl Services {
     pub fn new(deps: Deps) -> Self {
-        let core = Arc::new(Core::new(deps));
+        let governance = Arc::new(Governance::new(
+            deps.authorizer.clone(),
+            deps.relay.clone(),
+            deps.clock.clone(),
+            deps.settings.fresh_window_secs,
+        ));
+        let catalog = CatalogServices::new(catalog_deps(&deps), governance.clone());
+        let core = Arc::new(Core::new(deps, governance));
+        let serving = serving::ServingService::new(core.clone());
+        let oltp = oltp::OltpService::new(core.clone());
+        let ai = ai::AiService::new(core.clone(), catalog.iceberg.clone());
+        let jobs = jobs::JobService::new(core.clone());
+        let compute = compute::ComputeService::new(core.clone());
+        let workflows =
+            workflows::WorkflowService::new(core.clone(), serving.clone(), oltp.clone());
+        let workspace_objects = wsobjects::WorkspaceObjectService::new(
+            core.clone(),
+            wsobjects::Delegates {
+                jobs: jobs.clone(),
+                workflows: workflows.clone(),
+                compute: compute.clone(),
+                oltp: oltp.clone(),
+            },
+        );
         Services {
             account: account::AccountService::new(core.clone()),
-            catalogs: catalogs::CatalogService::new(core.clone()),
-            bindings: bindings::BindingService::new(core.clone()),
-            permissions: permissions::PermissionService::new(core.clone()),
-            credentials: credentials::CredentialService::new(core.clone()),
-            iceberg: iceberg::IcebergService::new(core.clone()),
-            jobs: jobs::JobService::new(core.clone()),
+            platform: accounts::PlatformService::new(core.clone()),
+            tenancy: tenancy::TenancyService::new(core.clone()),
+            data_planes: tenancy::data_planes::DataPlaneService::new(core.clone()),
+            deployment: tenancy::deployment::DeploymentService::new(core.clone()),
+            metastores: metastores::MetastoreService::new(core.clone()),
+            audit: audit::AuditService::new(core.clone()),
+            system: system::SystemService::new(core.clone()),
+            catalogs: catalog.catalogs,
+            bindings: catalog.bindings,
+            permissions: catalog.permissions,
+            credentials: catalog.credentials,
+            iceberg: catalog.iceberg,
+            jobs,
             workspaces: workspaces::WorkspaceService::new(core.clone()),
             groups: groups::GroupService::new(core.clone()),
-            serving: serving::ServingService::new(core.clone()),
-            policies: policies::PolicyService::new(core.clone()),
-            oltp: oltp::OltpService::new(core.clone()),
+            workflows,
+            serving,
+            policies: catalog.policies,
+            oltp,
+            compute,
             scheduler: scheduler::SchedulerService::new(core.clone()),
+            insights: insights::InsightsService::new(core.clone()),
+            gateway: gateway::GatewayService::new(core.clone()),
+            ai,
+            objects: catalog.objects,
+            identity: identity::IdentityService::new(core.clone()),
+            workspace_objects,
             bootstrap: bootstrap::BootstrapService::new(core),
         }
     }

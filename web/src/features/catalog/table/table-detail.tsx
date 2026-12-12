@@ -2,12 +2,13 @@
 
 import { Table2 } from "lucide-react";
 import Link from "next/link";
-import { Chip, PageHeader, Skeleton, TabPanel, Tabs } from "@/components/kit";
+import { Chip, EmptyState, PageHeader, Skeleton, TabPanel, Tabs } from "@/components/kit";
 import { PermissionsPanel } from "@/features/permissions/permissions-panel";
 import { formatTimestamp } from "@/lib/format";
 import { fullName } from "../paths";
 import { useCatalogHref } from "../use-catalog-href";
 import { useTable, useTablePolicies } from "../queries";
+import { SYSTEM_GRANTABLE, SystemCatalogNote, SystemChip, useSystemCatalogState } from "../system/system-catalog";
 import { DetailsList } from "../shared/details-list";
 import { QueryFailure } from "../shared/query-state";
 import { useDetailTab } from "../shared/use-detail-tab";
@@ -26,7 +27,8 @@ export function TableDetail({ catalog, schema, table }: Props) {
   const name = fullName(catalog, schema, table);
   const catalogHref = useCatalogHref();
   const info = useTable(name);
-  const policies = useTablePolicies(name);
+  const { system, settled } = useSystemCatalogState(catalog);
+  const policies = useTablePolicies(name, settled && !system);
   const [tab, setTab] = useDetailTab(TABS, "columns");
   const data = info.data;
   const maskCount = policies.data?.column_masks.length ?? 0;
@@ -40,11 +42,11 @@ export function TableDetail({ catalog, schema, table }: Props) {
         eyebrow={
           <>
             Table in{" "}
-            <Link href={catalogHref(catalog)} className="underline decoration-parchment underline-offset-2 hover:decoration-ochre">
+            <Link href={catalogHref(catalog)} className="underline decoration-border underline-offset-2 hover:decoration-accent">
               {catalog}
             </Link>
             .
-            <Link href={catalogHref(catalog, schema)} className="underline decoration-parchment underline-offset-2 hover:decoration-ochre">
+            <Link href={catalogHref(catalog, schema)} className="underline decoration-border underline-offset-2 hover:decoration-accent">
               {schema}
             </Link>
           </>
@@ -56,6 +58,7 @@ export function TableDetail({ catalog, schema, table }: Props) {
               <span>
                 Owner <span className="font-medium text-ink">{data.owner}</span>
               </span>
+              {system ? <SystemChip /> : null}
               <Chip>{data.table_type.toLowerCase()}</Chip>
               <Chip>{data.data_source_format.toLowerCase()}</Chip>
               {hasFilter ? <Chip tone="accent">row filter</Chip> : null}
@@ -66,6 +69,7 @@ export function TableDetail({ catalog, schema, table }: Props) {
           ) : null
         }
       />
+      {system ? <SystemCatalogNote /> : null}
       <Tabs
         aria-label="Table sections"
         value={tab}
@@ -105,10 +109,16 @@ export function TableDetail({ catalog, schema, table }: Props) {
           )}
         </TabPanel>
         <TabPanel value="permissions">
-          <PermissionsPanel type="table" fullName={name} owner={data?.owner} />
+          <PermissionsPanel type="table" fullName={name} owner={data?.owner} grantable={system ? SYSTEM_GRANTABLE : undefined} />
         </TabPanel>
         <TabPanel value="policies">
-          <PoliciesPanel table={name} columns={data?.columns} />
+          {system ? (
+            <EmptyState kind="no-data" compact title="No policies on system tables" description="System tables take no row filter or column mask; who reads them is decided by SELECT grants alone." />
+          ) : settled ? (
+            <PoliciesPanel table={name} columns={data?.columns} />
+          ) : (
+            <Skeleton className="h-40 w-full" />
+          )}
         </TabPanel>
       </Tabs>
     </>

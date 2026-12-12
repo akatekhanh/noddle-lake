@@ -2,30 +2,50 @@
 //! P-AUTHZ-02 guard: driving every operation through its service with a
 //! recording Authorizer must produce exactly the operation's declared checks.
 
+mod account_admins;
+mod ai;
+mod ai_channel;
+mod ai_follow;
 mod behaviour;
+mod compute;
 mod console;
+mod daily;
+mod deployment_names;
+mod entitlements;
 mod fakes;
+mod job_history;
 mod job_list;
 mod oltp;
 mod oltp_cleanup;
 mod phase2;
+mod phase9;
+mod phase9_ac;
 mod policies;
 mod recording;
 mod review_jobs;
 mod review_names;
 mod scheduler;
+mod secrets;
+mod system;
+mod tenancy;
+mod workflows;
 
 use iceberg::spec::{NestedField, PrimitiveType, Schema as IcebergSchema, Type};
 use serde_json::json;
 use uuid::Uuid;
 
 use super::bootstrap::Admins;
-use super::catalogs::{CreateCatalog, CreateSchema};
-use super::iceberg::{CreateTable, NamespacePath, TableChange, TablePath};
 use super::jobs::SubmitJob;
 use super::serving::CreateMart;
-use crate::domain::{Principal, Tenant};
 use fakes::Harness;
+use lake_catalog::application::catalogs::{CreateCatalog, CreateSchema};
+use lake_catalog::application::iceberg::{CreateTable, NamespacePath, TableChange, TablePath};
+use lake_kernel::domain::{Principal, Tenant};
+
+/// The managed data plane, where the fakes' workspaces run.
+fn managed() -> Uuid {
+    crate::domain::data_plane::managed_plane_id()
+}
 
 fn ext(name: &str) -> Principal {
     Principal::new(name, Tenant::dev(), true)
@@ -88,6 +108,8 @@ pub struct Seeded {
     pub spare_group: String,
     pub mart: String,
     pub oltp: SeededOltp,
+    pub compute: compute::SeededCompute,
+    pub workflows: workflows::SeededWorkflows,
 }
 
 /// Instance db1 with a triggered synced table and a feed each to use, plus
@@ -197,7 +219,7 @@ async fn seed(h: &Harness) -> Seeded {
     let s = &h.services;
     let workspace = s
         .workspaces
-        .create(&admin, "w2")
+        .create(&admin, "w2", None)
         .await
         .unwrap()
         .id
@@ -228,12 +250,19 @@ async fn seed(h: &Harness) -> Seeded {
         .id
         .to_string();
     let oltp = seed_oltp(h).await;
-    Seeded {
+    let compute = compute::seed_compute(h).await;
+    let workflows = workflows::seed_workflows(h).await;
+    ai::seed_ai(h).await;
+    let seeded = Seeded {
         job,
         workspace,
         group,
         spare_group,
         mart,
         oltp,
-    }
+        compute,
+        workflows,
+    };
+    phase9::seed_phase9(h).await;
+    seeded
 }

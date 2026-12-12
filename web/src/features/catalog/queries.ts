@@ -65,8 +65,9 @@ export function useBindings(catalog: string) {
   return useQuery({ queryKey: catalogKeys.bindings(catalog), queryFn: () => getBindings(catalog) });
 }
 
-export function useTablePolicies(name: string) {
-  return useQuery({ queryKey: catalogKeys.policies(name), queryFn: () => getTablePolicies(name) });
+/** `enabled` false skips the call (system tables take no policies). */
+export function useTablePolicies(name: string, enabled = true) {
+  return useQuery({ queryKey: catalogKeys.policies(name), queryFn: () => getTablePolicies(name), enabled });
 }
 
 export function useCreateCatalog() {

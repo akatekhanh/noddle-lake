@@ -21,6 +21,8 @@ serde_json.workspace = true
 tracing.workspace = true
 sqlx.workspace = true
 async-trait = "0.1"
+# Already in the lock (sqlx): polls the COPY TO STDOUT stream of a dump.
+futures-core = "0.3"
 
 [lints]
 workspace = true

@@ -6,10 +6,10 @@ export type ButtonVariant = "primary" | "secondary" | "ghost" | "destructive";
 export type ButtonSize = "sm" | "md";
 
 const VARIANTS: Record<ButtonVariant, string> = {
-  primary: "bg-ink text-background hover:bg-foreground",
-  secondary: "border border-parchment bg-background text-foreground hover:bg-parchment/60",
-  ghost: "text-foreground hover:bg-parchment/70",
-  destructive: "bg-destructive text-background hover:bg-destructive/90",
+  primary: "bg-accent text-surface hover:bg-accent-strong active:bg-accent-strong",
+  secondary: "border border-border bg-surface text-foreground hover:bg-subtle",
+  ghost: "text-foreground hover:bg-subtle",
+  destructive: "bg-destructive text-surface hover:bg-destructive/90",
 };
 
 const SIZES: Record<ButtonSize, string> = {

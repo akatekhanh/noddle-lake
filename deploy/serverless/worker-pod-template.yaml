@@ -1,0 +1,70 @@
+# The pod the data-plane agent creates for one claimed job (ADR-020,
+# ADR-025): one job, one principal, one account per pod, never reused.
+# The agent fills the labels, the size's limits (agent.proto ComputeSpec:
+# threads and memory_gb) and LAKE_TOKEN (a short-lived job token, from a
+# per-job Secret) at launch. Read-only root, non-root UID, no service
+# account token, no capabilities; scratch space is a per-pod emptyDir.
+apiVersion: v1
+kind: PodTemplate
+metadata:
+  name: lake-worker
+  namespace: lake-serverless
+template:
+  metadata:
+    labels:
+      app.kubernetes.io/name: lake-worker
+      lake.noddle.dev/account: "<account-id>"
+      lake.noddle.dev/workspace: "<workspace-id>"
+      lake.noddle.dev/compute: "<compute-id>"
+      lake.noddle.dev/job: "<job-id>"
+  spec:
+    runtimeClassName: gvisor
+    restartPolicy: Never
+    automountServiceAccountToken: false
+    enableServiceLinks: false
+    securityContext:
+      runAsNonRoot: true
+      runAsUser: 65532
+      runAsGroup: 65532
+      fsGroup: 65532
+      seccompProfile:
+        type: RuntimeDefault
+    containers:
+      - name: worker
+        image: lake-worker:dev
+        args:
+          - --endpoint
+          - "http://<catalog-proxy-cluster-ip>:8492/api/2.1/unity-catalog/iceberg"
+          - --catalog
+          - "<catalog>"
+          - --temp-dir
+          - /work
+          - --threads
+          - "4"
+          - --memory-limit
+          - 8GB
+          - --label
+          - "workspace=<workspace-id> compute=<compute-id>"
+          - --sql-stdin
+        env:
+          - name: LAKE_WORKER_EXTENSION_DIR
+            value: /opt/lake/extensions
+          - name: LAKE_TOKEN
+            valueFrom:
+              secretKeyRef:
+                name: "<job-id>-token"
+                key: token
+        resources:
+          requests: { cpu: "4", memory: 8Gi, ephemeral-storage: 4Gi }
+          limits: { cpu: "4", memory: 9Gi, ephemeral-storage: 20Gi }
+        securityContext:
+          readOnlyRootFilesystem: true
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: [ALL]
+        volumeMounts:
+          - { name: work, mountPath: /work }
+    volumes:
+      - name: work
+        emptyDir:
+          sizeLimit: 20Gi

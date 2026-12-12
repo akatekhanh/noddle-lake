@@ -11,7 +11,7 @@ describe("IdentityPage", () => {
   });
 
   it("creates a group, adds and removes a member", async () => {
-    const { user } = renderWithProviders(<IdentityPage />, { url: "/account/identity", workspace: null, principal: "root" });
+    const { user } = renderWithProviders(<IdentityPage />, { url: "/account/identity?tab=groups", workspace: null, principal: "root" });
     expect(await screen.findByRole("row", { name: /analysts/ })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Create group" }));
     await user.type(screen.getByLabelText("Name"), "finance");
@@ -33,7 +33,7 @@ describe("IdentityPage", () => {
 
   it("deletes a group after a confirmation naming the effect", async () => {
     db.current.groupMembers.analysts = ["ann", "bob"];
-    const { user } = renderWithProviders(<IdentityPage />, { url: "/account/identity", workspace: null, principal: "root" });
+    const { user } = renderWithProviders(<IdentityPage />, { url: "/account/identity?tab=groups", workspace: null, principal: "root" });
     await user.click(await screen.findByText("analysts"));
     const panel = await screen.findByRole("dialog", { name: "analysts" });
     await user.click(await within(panel).findByRole("button", { name: "Delete" }));

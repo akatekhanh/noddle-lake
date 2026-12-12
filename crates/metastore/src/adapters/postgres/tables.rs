@@ -9,10 +9,10 @@ use sqlx::types::Json;
 use uuid::Uuid;
 
 use super::{PgUnitOfWork, db_err};
-use crate::application::AppResult;
-use crate::domain::securable::Audit;
-use crate::domain::{Table, TableState};
-use crate::ports::{PointerSwap, TableRepository};
+use lake_catalog::domain::securable::Audit;
+use lake_catalog::domain::{Table, TableState};
+use lake_catalog::ports::{PointerSwap, TableRepository};
+use lake_kernel::application::AppResult;
 
 #[derive(sqlx::FromRow)]
 struct TableRow {

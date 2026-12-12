@@ -14,6 +14,8 @@ pub enum StepKind {
     /// Spill directory for blocking operators (ADR-006); also the only local
     /// path DuckDB keeps allowed once external access is off.
     TempDir,
+    /// The job's compute size: `threads` and `memory_limit`.
+    Limit,
     Lockdown {
         required: bool,
     },
@@ -42,11 +44,34 @@ impl std::fmt::Debug for Step {
     }
 }
 
-/// Local paths the session uses.
+/// Local paths the session uses, and the job's compute limits.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Paths {
     pub extension_dir: Option<String>,
     pub temp_dir: Option<String>,
+    pub threads: Option<u32>,
+    /// e.g. `16GB` (validated by the config).
+    pub memory_limit: Option<String>,
+}
+
+/// SET threads / memory_limit, before lock_configuration freezes them.
+fn limits(paths: &Paths) -> Vec<Step> {
+    let mut steps = vec![];
+    if let Some(n) = paths.threads {
+        steps.push(Step {
+            kind: StepKind::Limit,
+            label: "threads".into(),
+            sql: format!("SET threads = {n}"),
+        });
+    }
+    if let Some(limit) = &paths.memory_limit {
+        steps.push(Step {
+            kind: StepKind::Limit,
+            label: "memory_limit".into(),
+            sql: format!("SET memory_limit = {}", literal(limit)),
+        });
+    }
+    steps
 }
 
 pub fn plan(policy: &LockdownPolicy, spec: &AttachSpec, paths: &Paths) -> Vec<Step> {
@@ -67,6 +92,7 @@ pub fn plan(policy: &LockdownPolicy, spec: &AttachSpec, paths: &Paths) -> Vec<St
             sql: format!("SET temp_directory = {}", literal(dir)),
         });
     }
+    steps.extend(limits(paths));
     steps.extend(lockdown(Phase::Early));
     if let Some(dir) = &paths.extension_dir {
         steps.push(Step {
@@ -145,6 +171,7 @@ mod tests {
         let paths = Paths {
             extension_dir: Some("/ext".into()),
             temp_dir: Some("/spill".into()),
+            ..Default::default()
         };
         let s = plan(
             &LockdownPolicy::strict(vec![]),
@@ -153,5 +180,22 @@ mod tests {
         );
         assert_eq!(s[0].sql, "SET temp_directory = '/spill'");
         assert!(pos(&s, "extension_directory") < pos(&s, "INSTALL parquet"));
+    }
+
+    #[test]
+    fn compute_limits_are_set_before_the_configuration_locks() {
+        let paths = Paths {
+            threads: Some(8),
+            memory_limit: Some("16GB".into()),
+            ..Default::default()
+        };
+        let s = plan(
+            &LockdownPolicy::strict(vec![]),
+            &AttachSpec::new("http://m", "c", "lake", "t"),
+            &paths,
+        );
+        assert_eq!(s[pos(&s, "threads")].sql, "SET threads = 8");
+        assert_eq!(s[pos(&s, "memory_limit")].sql, "SET memory_limit = '16GB'");
+        assert!(pos(&s, "memory_limit") < pos(&s, "lock_configuration"));
     }
 }

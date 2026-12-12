@@ -1,0 +1,34 @@
+# A serverless worker reaches only the agent's catalog proxy and the
+# storage endpoint (ADR-020); no ingress, no other egress - not the
+# Kubernetes API, not other workers, not the internet. The agent passes
+# both endpoints as cluster addresses, so no name resolution is needed.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: lake-worker
+  namespace: lake-serverless
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: lake-worker
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: lake-data-plane
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: lake-agent
+      ports:
+        - { protocol: TCP, port: 8492 }
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: lake-data-plane
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: lake-storage
+      ports:
+        - { protocol: TCP, port: 9000 }

@@ -33,6 +33,18 @@ services:
       OPENFGA_DATASTORE_ENGINE: postgres
       OPENFGA_DATASTORE_URI: postgres://lake:${LAKE_PG_PASSWORD}@postgres:5432/openfga?sslmode=disable
       OPENFGA_PLAYGROUND_ENABLED: "false"
+      # Check caches (R-09): checks that share a sub-problem (the caller's
+      # workspace membership through the metastore) resolve it once instead
+      # of once per listed object. The metastore skips them with
+      # HIGHER_CONSISTENCY for its 10 s freshness window after a tuple
+      # change, so the TTLs stay under that window; the controller drops
+      # entries older than the latest write sooner.
+      OPENFGA_CHECK_QUERY_CACHE_ENABLED: "true"
+      OPENFGA_CHECK_QUERY_CACHE_TTL: 8s
+      OPENFGA_CHECK_ITERATOR_CACHE_ENABLED: "true"
+      OPENFGA_CHECK_ITERATOR_CACHE_TTL: 8s
+      OPENFGA_CACHE_CONTROLLER_ENABLED: "true"
+      OPENFGA_CACHE_CONTROLLER_TTL: 2s
     ports:
       - "127.0.0.1:${OPENFGA_HTTP_PORT:-8090}:8080"
       - "127.0.0.1:${OPENFGA_GRPC_PORT:-8091}:8081"

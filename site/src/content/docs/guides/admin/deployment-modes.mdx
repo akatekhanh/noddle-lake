@@ -7,7 +7,7 @@ import ModeSwitcher from '../../../../components/ModeSwitcher.astro';
 
 Noddle Lake has three deployment modes (ADR-002). The mode decides where each plane runs; the artifacts and the code are the same in every mode (P-DEPLOY-01). The full placement matrix, generated from the contracts, is in the [Deployment modes reference](/reference/generated/deployment-modes/).
 
-![Deployment modes: where the control, governance and data planes run in SaaS, hybrid and BYOC](/diagrams/deployment-modes.svg)
+![Deployment modes: where the control and data planes run in SaaS, hybrid and BYOC](/diagrams/deployment-modes.svg)
 
 ## Choose a mode
 
@@ -20,10 +20,24 @@ Pick the mode for the whole platform below to see where the main components run:
 <ModeSwitcher
 	components={['web_ui', 'api_gateway', 'fleet_controller', 'metastore', 'openfga', 'data_plane_agent', 'duckdb_worker', 'query_gateway', 'clickhouse', 'object_storage']}
 	notes={{
-		hybrid: 'The governance plane runs with our control plane by default, holding M1 metadata only; running it in your account is an option for sovereign deployments (ADR-019, open).',
+		hybrid: 'The metastore and the other governance services run in our control plane by default, holding M1 metadata only; running them in your account is an option for sovereign deployments (ADR-019, open).',
 		byoc: 'Releases are pulled by an operator in your cluster; our engineers get just-in-time, audited, time-bound access to system tables only.',
 	}}
 />
+
+## Accounts in every mode
+
+The mode is a property of each customer account, set when the account is created (ADR-024). The account model is the same in every mode - an account with its admins, identities, metastore and workspaces; only the placement differs. SaaS and hybrid accounts share our multi-tenant control plane - metastore included - isolated per account; a BYOC account gets a dedicated control plane in its own cloud account, which serves only that account. See [Accounts and workspaces](/guides/admin/accounts-and-workspaces/#deployment-modes).
+
+## Where each console runs
+
+| Console | Who | SaaS | Hybrid | BYOC |
+| --- | --- | --- | --- | --- |
+| Account console | The account's `ACCOUNT_ADMIN`s | Our shared control plane; the account is chosen at sign-in. | Our shared control plane; the account is chosen at sign-in. | The account's dedicated deployment in its own cloud account. |
+| Workspace console | Members of each workspace | Next to the account console. Dashboard queries go from the browser straight to the query gateway on our data plane. | Next to the account console. Dashboard queries go from the browser straight to the query gateway on the account's own data plane. | Next to the account console, in the dedicated deployment, with the gateway on its data plane. |
+| Platform console | Our staff only | Our own cloud account, on a network customers cannot reach. | The same. | The same; it sees the deployment's record, release, health and usage only. |
+
+The platform console shows accounts as records and never opens an account or workspace console. In BYOC the deployment pulls its record and quotas from the platform; the platform opens no connection into the customer's account.
 
 ## What is available today
 
@@ -42,10 +56,10 @@ Hybrid rests on one rule: the control plane holds no storage credential and no k
 What changes for you in hybrid:
 
 - **External engines get no storage credentials.** Your own DuckDB, Spark or PyIceberg can browse the catalog, but asking for storage access returns `PERMISSION_DENIED`; only the data plane mints credentials. A customer-side catalog endpoint for them comes later.
-- **The governance plane stays with us**, holding M1 only (ADR-019 open, default).
+- **The metastore stays in our control plane**, holding M1 only (ADR-019 open, default).
 - **The metastore keeps the bucket name**, because it is part of every table location; it holds no key.
 - **Agent-minted credentials last at least 900 seconds**, the STS minimum, even when the grant has less time left.
-- **Metadata is relayed through the most recently connected agent**; routing per workspace comes later.
+- **Metadata is relayed through the most recently connected agent**; phase 5 (in progress) routes jobs and relays per workspace, to the agents of the workspace's own data plane only.
 
 Where credentials and metadata I/O happen, per mode:
 
@@ -94,7 +108,7 @@ Jobs, marts and gateway queries then work as in the quickstart, while the metast
 
 ## In the console
 
-The **Data planes** area of the account console shows the deployment mode the metastore runs in and every connected data-plane agent with its capabilities, heartbeat, free slots and running jobs. See [Data planes in the tour](/get-started/tour-of-the-web-console/#data-planes).
+The **Data planes** area of the account console shows the deployment mode and every connected data-plane agent with its capabilities, heartbeat, free slots and running jobs. Below it, **Registered data planes** lists the account's data planes - managed (ours) or customer (yours, in hybrid) - with each agent identity, whether it is connected, its last heartbeat and whether it is revoked. A hybrid account registers data planes and adds or revokes agent identities there; a revocation is confirmed first and is permanent. See [Data planes in the tour](/get-started/tour-of-the-web-console/#data-planes).
 
 ## Next steps
 

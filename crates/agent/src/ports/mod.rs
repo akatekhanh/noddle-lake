@@ -1,7 +1,7 @@
 //! What the application needs from the outside world. Adapters implement
 //! these; tests use in-memory fakes.
 
-use crate::domain::job::CatalogToken;
+use crate::domain::job::{CatalogToken, WorkerLimits};
 use crate::domain::serving::{ServingColumn, SourceColumn, WorkspaceDatabase};
 use std::path::PathBuf;
 
@@ -18,6 +18,8 @@ pub struct SqlRun {
     pub token: CatalogToken,
     /// Spill and scratch space for this job only.
     pub work_dir: PathBuf,
+    /// The job's compute size and tag.
+    pub limits: WorkerLimits,
 }
 
 /// A snapshot-pinned export of one lake table to a local file: Parquet, or
@@ -31,6 +33,8 @@ pub struct ExportRun {
     pub token: CatalogToken,
     pub work_dir: PathBuf,
     pub path: PathBuf,
+    /// The job's compute size and tag.
+    pub limits: WorkerLimits,
 }
 
 /// Read a lake table's columns and `noddle.*` table properties.
@@ -77,6 +81,10 @@ pub struct WorkerError {
 pub enum WorkerErrorKind {
     /// Lost an Iceberg commit race after the worker's own retries.
     CommitConflict,
+    /// The engine or a service it called failed in a way a later attempt
+    /// may not (a commit DuckDB could not complete, a catalog timeout):
+    /// retryable, so the control plane uses the job's remaining attempts.
+    Transient,
     /// The job's SQL failed.
     Failed,
     /// The session could not be set up (catalog, extensions, credentials).
@@ -218,4 +226,87 @@ pub trait MetadataFiles: Send + Sync {
     async fn write(&self, location: &str, content: Vec<u8>) -> Result<(), StorageError>;
     /// Reads one metadata file.
     async fn read(&self, location: &str) -> Result<Vec<u8>, StorageError>;
+}
+
+/// Where database backups go (phase 8): the data plane's object storage
+/// when the agent holds a storage identity, a directory otherwise. The
+/// control plane never sees a backup's content.
+#[async_trait::async_trait]
+pub trait BackupStore: Send + Sync {
+    /// Store the file at `file` under `key` (`oltp-backups/<ws>/<db>/<id>.sql`).
+    async fn put(&self, key: &str, file: &std::path::Path) -> Result<(), StorageError>;
+    /// Delete the backup under `key`; a missing one counts as deleted.
+    async fn delete(&self, key: &str) -> Result<(), StorageError>;
+}
+
+/// Why an embeddings call failed. Never carries a text or the token.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("embedding: {message}")]
+pub struct EmbedError {
+    /// Worth a retry (gateway unreachable, rate limited, provider down).
+    pub retryable: bool,
+    pub message: String,
+}
+
+/// The AI gateway's embeddings, called as the job's run-as principal
+/// (phase 10, vector_sync jobs).
+#[async_trait::async_trait]
+pub trait Embedder: Send + Sync {
+    /// One vector per input, in input order, from serving endpoint `endpoint`.
+    async fn embed(
+        &self,
+        endpoint: &str,
+        token: &crate::domain::vector::DataToken,
+        inputs: &[String],
+    ) -> Result<Vec<Vec<f64>>, EmbedError>;
+}
+
+/// A run of payload-log lines of one workspace and where its files stand
+/// once they are exported. Lines are M2: never printed.
+pub struct SpoolBatch {
+    pub lines: Vec<String>,
+    pub marks: Vec<SpoolMark>,
+}
+
+/// One payload-log file read up to `offset` bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpoolMark {
+    pub workspace: uuid::Uuid,
+    pub file: String,
+    pub offset: u64,
+}
+
+/// The AI gateway's payload log in this data plane (phase 10,
+/// ai.gateway_requests): read past what was exported, then mark it.
+#[async_trait::async_trait]
+pub trait PayloadSpool: Send + Sync {
+    /// Up to `max_lines` complete lines of `workspace` not exported yet,
+    /// oldest file first.
+    async fn read(&self, workspace: uuid::Uuid, max_lines: usize) -> Result<SpoolBatch, String>;
+    /// Remember that the lines up to each mark are in the table.
+    async fn commit(&self, marks: &[SpoolMark]) -> Result<(), String>;
+}
+
+/// The query gateway's statement log in this data plane (query.history,
+/// M2): finished statements with their text, one JSON line each.
+#[async_trait::async_trait]
+pub trait StatementArchive: Send + Sync {
+    /// The lines that may describe one of `ids`, from the log files of
+    /// statements that finished at or after `since_ms` (epoch ms). Lines are
+    /// M2: never printed.
+    async fn lines_of(
+        &self,
+        ids: &std::collections::BTreeSet<uuid::Uuid>,
+        since_ms: i64,
+    ) -> Result<Vec<String>, String>;
+}
+
+/// The data plane's statement log, written by this agent: one line per sql
+/// job attempt (`domain::job_statement`), in the files the query.history
+/// export reads (business-spec insights.query_history, AC-INS-01).
+#[async_trait::async_trait]
+pub trait StatementJournal: Send + Sync {
+    /// Append one finished statement's line, filed by the UTC day of
+    /// `finished_at_ms`. The line is M2: never printed.
+    async fn append(&self, line: &str, finished_at_ms: i64) -> Result<(), String>;
 }

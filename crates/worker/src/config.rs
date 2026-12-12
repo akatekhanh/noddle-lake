@@ -6,11 +6,14 @@ use std::time::Duration;
 
 pub const USAGE: &str = "\
 usage: lake-worker --endpoint <iceberg-rest-url> --catalog <name> --sql <statement> [--sql ...]
+       lake-worker --endpoint <url> --catalog <name> --sql-stdin
+                   (statements on stdin as a JSON array of strings; after any --sql)
        lake-worker --endpoint <url> --catalog <name> --export-table <schema.table>
                    --snapshot-id <id> --export-path <file.parquet>     (serve copy)
                    [--alias <name>] [--transaction] [--keep-external-access]
                    [--max-attempts <n>] [--backoff-ms <ms>] [--commit-barrier <path>]
                    [--extension-dir <path>] [--temp-dir <path>] [--storage-prefix <url-prefix>]
+                   [--threads <n>] [--memory-limit <n>GB|<n>MB] [--label <text>]
 env: LAKE_TOKEN (required; e.g. devjob:<name>), LAKE_WORKER_* mirror the flags";
 
 #[derive(Debug, thiserror::Error, PartialEq)]
@@ -23,6 +26,9 @@ pub enum ConfigError {
     SqlAndExport,
     #[error("unknown argument {0}\n{USAGE}")]
     Unknown(String),
+    /// Never echoes the input: statements may carry row values.
+    #[error("--sql-stdin: stdin is not a non-empty JSON array of strings")]
+    Stdin,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -43,6 +49,9 @@ pub struct Config {
     /// Bearer token for the metastore; never printed.
     pub token: String,
     pub statements: Vec<String>,
+    /// More statements follow on stdin (`read_statements`); the caller
+    /// appends them before running.
+    pub sql_stdin: bool,
     /// Serve-copy mode: `statements` are this export's (see `export`).
     pub export: Option<ExportSpec>,
     /// Run all statements in one transaction (one Iceberg commit).
@@ -62,6 +71,13 @@ pub struct Config {
     /// True when `temp_dir` is the per-process default, which the worker
     /// removes on exit; a directory the caller names is never removed.
     pub owns_temp_dir: bool,
+    /// DuckDB `threads` (the job's compute size); None keeps DuckDB's default.
+    pub threads: Option<u32>,
+    /// DuckDB `memory_limit`, e.g. `16GB`; None keeps DuckDB's default.
+    pub memory_limit: Option<String>,
+    /// The process's tag (`workspace=<id> compute=<id>`); shown in `ps`
+    /// and in this config's Debug output only.
+    pub label: Option<String>,
 }
 
 impl std::fmt::Debug for Config {
@@ -74,6 +90,9 @@ impl std::fmt::Debug for Config {
             .field("statements", &self.statements)
             .field("transaction", &self.transaction)
             .field("retry", &self.retry)
+            .field("threads", &self.threads)
+            .field("memory_limit", &self.memory_limit)
+            .field("label", &self.label)
             .finish_non_exhaustive()
     }
 }
@@ -103,6 +122,7 @@ struct Raw {
     catalog: Option<String>,
     alias: String,
     statements: Vec<String>,
+    sql_stdin: bool,
     transaction: bool,
     keep_external_access: bool,
     max_attempts: u64,
@@ -114,6 +134,9 @@ struct Raw {
     export_table: Option<String>,
     snapshot_id: Option<i64>,
     export_path: Option<PathBuf>,
+    threads: Option<String>,
+    memory_limit: Option<String>,
+    label: Option<String>,
 }
 
 impl Raw {
@@ -125,6 +148,7 @@ impl Raw {
             catalog: env("LAKE_WORKER_CATALOG"),
             alias: env("LAKE_WORKER_ALIAS").unwrap_or_else(|| "lake".into()),
             statements: vec![],
+            sql_stdin: false,
             transaction: flag("LAKE_WORKER_TRANSACTION"),
             keep_external_access: flag("LAKE_WORKER_KEEP_EXTERNAL_ACCESS"),
             max_attempts: parse_num(
@@ -140,6 +164,9 @@ impl Raw {
             export_table: None,
             snapshot_id: None,
             export_path: None,
+            threads: env("LAKE_WORKER_THREADS"),
+            memory_limit: env("LAKE_WORKER_MEMORY_LIMIT"),
+            label: env("LAKE_WORKER_LABEL"),
         })
     }
 
@@ -151,6 +178,7 @@ impl Raw {
     ) -> Result<(), ConfigError> {
         match flag {
             "--transaction" => self.transaction = true,
+            "--sql-stdin" => self.sql_stdin = true,
             "--keep-external-access" => self.keep_external_access = true,
             _ => {
                 let value = rest.next();
@@ -175,6 +203,9 @@ impl Raw {
             "--export-table",
             "--snapshot-id",
             "--export-path",
+            "--threads",
+            "--memory-limit",
+            "--label",
         ];
         let Some(name) = known.into_iter().find(|k| *k == flag) else {
             return Err(ConfigError::Unknown(flag.to_string()));
@@ -193,6 +224,9 @@ impl Raw {
             "--export-table" => self.export_table = Some(value),
             "--snapshot-id" => self.snapshot_id = Some(parse_snapshot(value)?),
             "--export-path" => self.export_path = Some(PathBuf::from(value)),
+            "--threads" => self.threads = Some(value),
+            "--memory-limit" => self.memory_limit = Some(value),
+            "--label" => self.label = Some(value),
             _ => self.storage_prefix = value,
         }
         Ok(())
@@ -211,9 +245,13 @@ impl Raw {
             .ok_or(ConfigError::Missing("--catalog"))?;
         let export = self.export_spec(&catalog)?;
         let statements = match &export {
-            Some(spec) if self.statements.is_empty() => spec.statements(&self.alias),
+            Some(spec) if self.statements.is_empty() && !self.sql_stdin => {
+                spec.statements(&self.alias)
+            }
             Some(_) => return Err(ConfigError::SqlAndExport),
-            None if self.statements.is_empty() => return Err(ConfigError::Missing("--sql")),
+            None if self.statements.is_empty() && !self.sql_stdin => {
+                return Err(ConfigError::Missing("--sql"));
+            }
             None => self.statements,
         };
         let invalid = |flag: &str, value: String| ConfigError::Invalid {
@@ -227,12 +265,15 @@ impl Raw {
         if !endpoint.starts_with("http://") && !endpoint.starts_with("https://") {
             return Err(invalid("--endpoint", endpoint));
         }
+        let threads = parse_threads(self.threads.as_deref())?;
+        let memory_limit = parse_memory(self.memory_limit.as_deref())?;
         Ok(Config {
             endpoint,
             catalog,
             alias: self.alias,
             token,
             statements,
+            sql_stdin: self.sql_stdin,
             export,
             // A barrier only makes sense around a single commit.
             transaction: self.transaction || self.commit_barrier.is_some(),
@@ -248,8 +289,45 @@ impl Raw {
             temp_dir: self.temp_dir.unwrap_or_else(|| {
                 std::env::temp_dir().join(format!("lake-worker-{}", std::process::id()))
             }),
+            threads,
+            memory_limit,
+            label: self.label,
         })
     }
+}
+
+/// `--threads`: a positive count.
+fn parse_threads(raw: Option<&str>) -> Result<Option<u32>, ConfigError> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    raw.parse::<u32>()
+        .ok()
+        .filter(|n| *n > 0)
+        .map(Some)
+        .ok_or_else(|| ConfigError::Invalid {
+            flag: "--threads".into(),
+            value: raw.into(),
+        })
+}
+
+/// `--memory-limit`: digits then `GB` or `MB` (the only forms the agent
+/// passes; anything else never reaches a SET statement).
+fn parse_memory(raw: Option<&str>) -> Result<Option<String>, ConfigError> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let digits = raw
+        .strip_suffix("GB")
+        .or_else(|| raw.strip_suffix("MB"))
+        .unwrap_or("");
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) || digits.len() > 6 {
+        return Err(ConfigError::Invalid {
+            flag: "--memory-limit".into(),
+            value: raw.into(),
+        });
+    }
+    Ok(Some(raw.to_string()))
 }
 
 impl Raw {
@@ -277,6 +355,15 @@ impl Raw {
     }
 }
 
+/// The statements of `--sql-stdin`: a non-empty JSON array of strings.
+pub fn read_statements(input: impl std::io::Read) -> Result<Vec<String>, ConfigError> {
+    let statements: Vec<String> = serde_json::from_reader(input).map_err(|_| ConfigError::Stdin)?;
+    if statements.is_empty() {
+        return Err(ConfigError::Stdin);
+    }
+    Ok(statements)
+}
+
 fn parse_snapshot(value: String) -> Result<i64, ConfigError> {
     value.parse().map_err(|_| ConfigError::Invalid {
         flag: "--snapshot-id".into(),
@@ -295,121 +382,5 @@ fn parse_num(flag: &str, value: Option<String>, default: u64) -> Result<u64, Con
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn args(a: &[&str]) -> Vec<String> {
-        a.iter().map(|s| s.to_string()).collect()
-    }
-
-    fn with_token(k: &str) -> Option<String> {
-        (k == "LAKE_TOKEN").then(|| "devjob:alice".to_string())
-    }
-
-    #[test]
-    fn parses_flags_and_token_from_env() {
-        let c = Config::parse(
-            args(&[
-                "--endpoint",
-                "http://h/iceberg/",
-                "--catalog",
-                "c",
-                "--sql",
-                "SELECT 1",
-                "--max-attempts",
-                "3",
-            ]),
-            with_token,
-        )
-        .unwrap();
-        assert_eq!(c.endpoint, "http://h/iceberg");
-        assert_eq!(c.token, "devjob:alice");
-        assert_eq!(c.alias, "lake");
-        assert_eq!(c.retry.max_attempts, 3);
-        assert_eq!(c.storage_prefix, "s3://");
-        assert!(c.owns_temp_dir);
-        assert!(!c.transaction);
-        assert!(
-            !format!("{c:?}").contains("alice"),
-            "token leaks through Debug"
-        );
-    }
-
-    #[test]
-    fn fails_fast() {
-        assert_eq!(
-            Config::parse(args(&["--catalog", "c", "--sql", "x"]), with_token),
-            Err(ConfigError::Missing("--endpoint"))
-        );
-        assert_eq!(
-            Config::parse(
-                args(&["--endpoint", "http://h", "--catalog", "c", "--sql", "x"]),
-                |_| None
-            ),
-            Err(ConfigError::Missing("LAKE_TOKEN"))
-        );
-        assert_eq!(
-            Config::parse(
-                args(&["--endpoint", "http://h", "--catalog", "c"]),
-                with_token
-            ),
-            Err(ConfigError::Missing("--sql"))
-        );
-        assert!(matches!(
-            Config::parse(args(&["--bogus"]), with_token),
-            Err(ConfigError::Unknown(_))
-        ));
-        assert!(matches!(
-            Config::parse(
-                args(&["--endpoint", "h", "--catalog", "c", "--sql", "x"]),
-                with_token
-            ),
-            Err(ConfigError::Invalid { .. })
-        ));
-    }
-
-    #[test]
-    fn export_mode_renders_its_own_statements() {
-        let base = ["--endpoint", "http://h", "--catalog", "c"];
-        let export = [
-            "--export-table",
-            "c.s1.t",
-            "--snapshot-id",
-            "7",
-            "--export-path",
-            "/tmp/x.parquet",
-        ];
-        let c = Config::parse(args(&[&base[..], &export[..]].concat()), with_token).unwrap();
-        assert_eq!(c.statements.len(), 3);
-        assert_eq!(c.export.as_ref().map(|e| e.snapshot_id), Some(7));
-        let with_sql = [&base[..], &export[..], &["--sql", "SELECT 1"][..]].concat();
-        assert_eq!(
-            Config::parse(args(&with_sql), with_token),
-            Err(ConfigError::SqlAndExport)
-        );
-        let no_snapshot = [&base[..], &["--export-table", "s1.t"][..]].concat();
-        assert_eq!(
-            Config::parse(args(&no_snapshot), with_token),
-            Err(ConfigError::Missing("--snapshot-id"))
-        );
-    }
-
-    #[test]
-    fn barrier_implies_transaction() {
-        let c = Config::parse(
-            args(&[
-                "--endpoint",
-                "http://h",
-                "--catalog",
-                "c",
-                "--sql",
-                "x",
-                "--commit-barrier",
-                "/tmp/go",
-            ]),
-            with_token,
-        )
-        .unwrap();
-        assert!(c.transaction);
-    }
-}
+#[path = "config_tests.rs"]
+mod tests;

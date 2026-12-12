@@ -3,10 +3,18 @@
 
 pub mod dispatcher;
 pub mod executor;
+mod gateway_log;
 mod oltp;
+mod oltp_daily;
 pub mod protocol;
+mod query_log;
+mod vector_sync;
 
 #[cfg(test)]
 mod oltp_tests;
 #[cfg(test)]
+mod system_tests;
+#[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod vector_tests;

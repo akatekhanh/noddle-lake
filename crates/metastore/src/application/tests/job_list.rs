@@ -5,13 +5,14 @@ use chrono::Duration;
 use serde_json::json;
 use uuid::Uuid;
 
-use super::super::AppError;
-use super::super::catalogs::PageRequest;
 use super::super::jobs::{ListJobs, SubmitJob};
 use super::fakes::{Harness, harness};
 use super::int;
-use crate::domain::tuple::object;
-use crate::domain::{AclLevel, AuthzKind, JobView, Principal, RelationTuple, Tenant, TupleOp};
+use crate::domain::{AclLevel, JobView};
+use lake_kernel::application::AppError;
+use lake_kernel::application::PageRequest;
+use lake_kernel::domain::tuple::object;
+use lake_kernel::domain::{AuthzKind, Principal, RelationTuple, Tenant, TupleOp};
 
 fn deny(h: &Harness, relations: &[&str]) {
     let mut denied = h.authz.denied.lock().unwrap();
@@ -144,7 +145,8 @@ async fn a_submitted_job_is_linked_to_its_workspace_through_the_outbox() {
     let link = RelationTuple::workspace(AuthzKind::Job, job, alice.tenant.workspace_id);
     let owner = RelationTuple::owner(&alice.name, AuthzKind::Job, job);
     let outbox = h.mem.lock().unwrap().outbox.clone();
-    assert_eq!(outbox, [TupleOp::Write(owner), TupleOp::Write(link)]);
+    // The rest links the workspace default compute, created on first use.
+    assert_eq!(outbox[..2], [TupleOp::Write(owner), TupleOp::Write(link)]);
 }
 
 #[tokio::test]

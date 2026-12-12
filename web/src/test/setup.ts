@@ -1,8 +1,13 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@testing-library/react";
 import { clearDataTokens } from "@/lib/gateway/data-token";
+import { resetFakeAi } from "./msw/fake-ai";
 import { resetFakeGateway } from "./msw/fake-gateway";
+import { resetFakeIdentity } from "./msw/fake-identity";
 import { resetFakeMetastore } from "./msw/fake-metastore";
+import { resetFakePermissions } from "./msw/fake-permissions";
+import { resetFakeSettings } from "./msw/fake-settings";
+import { resetFakeUcObjects } from "./msw/fake-uc-objects";
 import { server } from "./msw/server";
 import { setTestUrl } from "./navigation-mock";
 
@@ -61,6 +66,11 @@ afterEach(() => {
   server.resetHandlers();
   resetFakeMetastore();
   resetFakeGateway();
+  resetFakeUcObjects();
+  resetFakeIdentity();
+  resetFakePermissions();
+  resetFakeSettings();
+  resetFakeAi();
   clearDataTokens();
   setTestUrl("/");
   window.localStorage.clear();
