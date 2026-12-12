@@ -116,6 +116,12 @@ paths:
       tags: [catalog]
       x-authz: [check metastore CREATE CATALOG]
       x-audit-request-body: true
+      description: >-
+        With connection_name it creates a foreign catalog (ADR-032) and also
+        checks CREATE FOREIGN CATALOG on that connection; its schemas and
+        tables are listed from the remote database on demand (cached) and
+        read through the warehouse with the caller's catalog grants,
+        read-only.
       requestBody:
         required: true
         content:
@@ -4369,6 +4375,17 @@ components:
         comment: { type: string }
         properties: { type: object, additionalProperties: { type: string } }
         storage_root: { type: string, description: Refused in phase 1 (managed storage only). }
+        connection_name:
+          type: string
+          description: >-
+            Federation (ADR-032, AC-FED-01): makes a FOREIGN_CATALOG, a
+            read-only mirror of one database behind this POSTGRESQL or MYSQL
+            connection; needs CREATE FOREIGN CATALOG on the connection besides
+            CREATE CATALOG on the metastore. Not with storage_root.
+        options:
+          type: object
+          additionalProperties: { type: string }
+          description: "Foreign catalogs only - database (required): the remote database to mirror."
     CatalogInfo:
       type: object
       required: [name, owner, created_at]
