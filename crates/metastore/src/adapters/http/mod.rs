@@ -9,8 +9,10 @@ pub mod auth;
 pub mod error;
 pub mod gate;
 mod gateway;
+mod gateway_foreign;
 mod iceberg;
 mod lake;
+mod phase11;
 mod phase9;
 mod platform;
 mod routes;
@@ -73,12 +75,14 @@ fn filter(method: &str) -> Option<MethodFilter> {
     }
 }
 
-/// Every registered operation: the area tables and the phase-9 table.
+/// Every registered operation: the area tables and the phase-9 and
+/// phase-11 tables.
 pub fn all_routes() -> impl Iterator<Item = &'static Route> {
     routes::tables()
         .into_iter()
         .flatten()
         .chain(phase9::ROUTES9)
+        .chain(phase11::ROUTES11)
 }
 
 /// The full router: every route under `/api`, nothing else registered; a
@@ -100,6 +104,7 @@ pub fn router(state: AppState) -> anyhow::Result<Router> {
         // The query gateway's channel: not an openapi operation, not audited
         // as one (it carries no caller request; see gateway.rs).
         .merge(gateway::routes())
+        .merge(gateway_foreign::routes())
         // The AI gateway's channel (phase 10), likewise.
         .merge(ai_gateway::routes());
     Ok(router.with_state(state))

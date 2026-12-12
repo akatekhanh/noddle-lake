@@ -8,6 +8,7 @@ use lake_oltp::ports::DatabaseAdmin;
 use lake_query_gateway::adapters::clickhouse::ClickHouse;
 use lake_query_gateway::adapters::control::ControlChannel;
 use lake_query_gateway::adapters::duckdb::DuckDbEngine;
+use lake_query_gateway::adapters::duckdb_listing::DuckDbLister;
 use lake_query_gateway::adapters::history_file::HistoryFile;
 use lake_query_gateway::adapters::http::{Services, router};
 use lake_query_gateway::adapters::metastore::Metastore;
@@ -15,15 +16,17 @@ use lake_query_gateway::adapters::oltp_logins::OltpLogins;
 use lake_query_gateway::adapters::openfga::OpenFga;
 use lake_query_gateway::adapters::secret_files::{NoSecretStore, SecretFiles, SecretKey};
 use lake_query_gateway::application::credentials::CredentialService;
+use lake_query_gateway::application::federation::Federation;
+use lake_query_gateway::application::foreign_sync::ForeignLister;
 use lake_query_gateway::application::gate::TokenGate;
 use lake_query_gateway::application::query::QueryService;
 use lake_query_gateway::application::secret_sweep::SecretSweeper;
 use lake_query_gateway::application::secrets::SecretService;
 use lake_query_gateway::application::statements::{Clock, StatementDeps, StatementService};
 use lake_query_gateway::config::GatewayConfig;
-use lake_query_gateway::ports::Authorizer;
 use lake_query_gateway::ports::secrets::SecretStore;
 use lake_query_gateway::ports::warehouse::ControlPlane;
+use lake_query_gateway::ports::{Authorizer, PolicySource};
 use std::sync::Arc;
 
 fn clock() -> Clock {
@@ -39,6 +42,7 @@ fn warehouse_services(
     config: &GatewayConfig,
     http: reqwest::Client,
     authorizer: Arc<dyn Authorizer>,
+    federation: Federation,
 ) -> (StatementService, CredentialService) {
     let s = &config.statements;
     let gate = TokenGate::new(config.data_token_key.clone())
@@ -63,7 +67,8 @@ fn warehouse_services(
         log: Arc::new(HistoryFile::new(s.history_dir.clone())),
         clock: clock(),
         ttl: s.ttl,
-    });
+    })
+    .with_federation(federation);
     let admin = s
         .oltp
         .clone()
@@ -104,6 +109,32 @@ fn secret_service(
     SecretService::new(gate, authorizer, channel, store, clock())
 }
 
+/// List foreign catalogs' remote databases every LAKE_FOREIGN_SYNC_SECS
+/// (ADR-032), with the connection passwords in `store`.
+fn spawn_foreign_lister(
+    config: &GatewayConfig,
+    channel: Arc<ControlChannel>,
+    store: Option<Arc<dyn SecretStore>>,
+) {
+    if config.foreign_sync_secs == 0 {
+        return;
+    }
+    let lister = DuckDbLister::new(config.statements.extension_dir.clone());
+    let lister = ForeignLister::new(channel, Arc::new(lister), store, config.account_id);
+    let every = std::time::Duration::from_secs(config.foreign_sync_secs);
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(every);
+        loop {
+            tick.tick().await;
+            match lister.run_once().await {
+                Ok(0) => {}
+                Ok(n) => tracing::info!(listed = n, "foreign catalogs listed"),
+                Err(e) => tracing::warn!("foreign catalog listing failed: {e}"),
+            }
+        }
+    });
+}
+
 /// Sweep deleted scopes' and connections' values every
 /// LAKE_SECRET_SWEEP_SECS, when this data plane stores secrets.
 fn spawn_sweeper(config: &GatewayConfig, channel: Arc<ControlChannel>, store: Arc<SecretFiles>) {
@@ -141,7 +172,8 @@ async fn main() -> anyhow::Result<()> {
         &config.openfga_url,
         config.openfga_store.as_deref(),
     ));
-    let policies = Metastore::new(http.clone(), &config.metastore_url);
+    let policies: Arc<dyn PolicySource> =
+        Arc::new(Metastore::new(http.clone(), &config.metastore_url));
     let engine = ClickHouse::new(
         http.clone(),
         &config.clickhouse_url,
@@ -150,7 +182,7 @@ async fn main() -> anyhow::Result<()> {
     let query = QueryService::new(
         config.data_token_key.clone(),
         authorizer.clone(),
-        Arc::new(policies),
+        policies.clone(),
         Arc::new(engine),
     )
     .pinned_to(config.account_id)
@@ -164,8 +196,14 @@ async fn main() -> anyhow::Result<()> {
     if let Some(files) = &store {
         spawn_sweeper(&config, channel.clone(), files.clone());
     }
+    let stored = store.clone().map(|s| s as Arc<dyn SecretStore>);
+    spawn_foreign_lister(&config, channel.clone(), stored.clone());
+    let federation = Federation {
+        policies,
+        secrets: stored,
+    };
     let secrets = secret_service(&config, channel, authorizer.clone(), store);
-    let (statements, credentials) = warehouse_services(&config, http, authorizer);
+    let (statements, credentials) = warehouse_services(&config, http, authorizer, federation);
     let services = Services {
         query: Arc::new(query),
         statements: Arc::new(statements),

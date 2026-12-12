@@ -12,6 +12,7 @@ import { fakeMetastoreInfoHandlers } from "./fake-metastores";
 import { fakeInsightsHandlers } from "./fake-insights";
 import { fakeOltpDailyHandlers, fakeOltpHandlers } from "./fake-oltp";
 import { fakePermissionHandlers } from "./fake-permissions";
+import { fakePlatformOpsHandlers } from "./fake-platform-ops";
 import { fakeServingHandlers } from "./fake-serving";
 import { fakeSettingsHandlers } from "./fake-settings";
 import { fakeTenancyHandlers } from "./fake-tenancy";
@@ -43,4 +44,6 @@ export const server = setupServer(
   ...fakeSettingsHandlers,
   // Phase 10: the AI platform on the metastore and the AI gateway.
   ...fakeAiHandlers,
+  // Phase 11: platform operations (notices, usage, support access, closure).
+  ...fakePlatformOpsHandlers,
 );

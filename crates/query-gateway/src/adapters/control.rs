@@ -84,7 +84,7 @@ impl ControlChannel {
             .map_err(|_| ControlError::Unavailable("cannot sign the service token".into()))
     }
 
-    async fn post<B: Serialize, A: DeserializeOwned>(
+    pub(super) async fn post<B: Serialize, A: DeserializeOwned>(
         &self,
         path: &str,
         data_token: Option<&str>,
@@ -121,7 +121,7 @@ impl ControlChannel {
     }
 }
 
-fn missing(path: &str) -> ControlError {
+pub(super) fn missing(path: &str) -> ControlError {
     ControlError::Unavailable(format!("{path} answered no body"))
 }
 
@@ -180,6 +180,14 @@ impl ControlPlane for ControlChannel {
             .post("query-history", None, &HistoryBody { entries })
             .await?;
         Ok(())
+    }
+
+    async fn foreign_tables(
+        &self,
+        data_token: &str,
+        tables: &[String],
+    ) -> Result<crate::ports::foreign::ForeignReads, ControlError> {
+        self.foreign_reads(data_token, tables).await
     }
 }
 

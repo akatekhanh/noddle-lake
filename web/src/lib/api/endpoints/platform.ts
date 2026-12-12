@@ -28,7 +28,10 @@ export async function updateAccount(id: string, change: UpdateAccount): Promise<
   return unwrap(await http().PATCH("/1.0/platform/accounts/{id}", { params: { path: { id } }, body: change }));
 }
 
-/** Who the platform token names and whether that name is a platform admin. */
-export async function getPlatformPrincipal(): Promise<{ name: string; platform_admin: boolean }> {
-  return unwrap(await http().GET("/1.0/platform/me"));
+export type PlatformPrincipal = { name: string; platform_admin: boolean; roles: string[] };
+
+/** Who the platform token names, whether that name is a platform admin, and its staff roles (phase 11 draft). */
+export async function getPlatformPrincipal(): Promise<PlatformPrincipal> {
+  const me = unwrap(await http().GET("/1.0/platform/me")) as { name: string; platform_admin: boolean; roles?: string[] };
+  return { ...me, roles: me.roles ?? (me.platform_admin ? ["PLATFORM_ADMIN"] : []) };
 }

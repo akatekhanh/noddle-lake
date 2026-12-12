@@ -14,7 +14,9 @@
 use super::gate::TokenGate;
 use super::query::QueryError;
 use super::statements::Clock;
-use crate::domain::secrets::{Namespace, SecretRuleError, check_key, check_options, check_value};
+use crate::domain::secrets::{
+    KeyOwner, Namespace, SecretRuleError, Stamp, check_key, check_options, check_value,
+};
 use crate::ports::Authorizer;
 use crate::ports::secrets::{SecretKeyRegistry, SecretStore, SecretStoreError};
 use std::collections::BTreeMap;
@@ -70,8 +72,9 @@ impl SecretService {
         }
     }
 
-    /// The scope, after the token and WRITE checks.
-    async fn writable(&self, token: &str, scope: &str) -> Result<Uuid, QueryError> {
+    /// The scope and whose data key seals its values (the token's
+    /// account), after the token and WRITE checks.
+    async fn writable(&self, token: &str, scope: &str) -> Result<(Uuid, KeyOwner), QueryError> {
         let now = (self.clock)() / 1000;
         let claims = self.gate.verify(token, now)?;
         let store = self.gate.store(&claims)?;
@@ -84,7 +87,7 @@ impl SecretService {
         if !allowed {
             return Err(QueryError::PermissionDenied(NO_WRITE.into()));
         }
-        Ok(scope)
+        Ok((scope, KeyOwner::of(claims.acc)))
     }
 
     /// putSecret: store or replace `key` in the scope.
@@ -97,10 +100,14 @@ impl SecretService {
     ) -> Result<(), QueryError> {
         check_key(key)?;
         check_value(value)?;
-        let scope = self.writable(token, scope).await?;
+        let (scope, owner) = self.writable(token, scope).await?;
         let now = (self.clock)();
+        let stamp = Stamp {
+            owner,
+            updated_at: now,
+        };
         self.store
-            .put(&Namespace::Scope(scope), key, value, now)
+            .put(&Namespace::Scope(scope), key, value, stamp)
             .await?;
         self.registry
             .record_secret_key(token, scope, key, Some(now))
@@ -112,7 +119,7 @@ impl SecretService {
     /// stored here.
     pub async fn delete(&self, token: &str, scope: &str, key: &str) -> Result<(), QueryError> {
         check_key(key)?;
-        let scope = self.writable(token, scope).await?;
+        let (scope, _) = self.writable(token, scope).await?;
         let existed = self.store.delete(&Namespace::Scope(scope), key).await?;
         self.registry
             .record_secret_key(token, scope, key, None)
@@ -137,7 +144,11 @@ impl SecretService {
     ) -> Result<(), QueryError> {
         check_options(options.iter())?;
         let now = (self.clock)();
-        self.gate.verify(token, now / 1000)?;
+        let claims = self.gate.verify(token, now / 1000)?;
+        let stamp = Stamp {
+            owner: KeyOwner::of(claims.acc),
+            updated_at: now,
+        };
         let keys: Vec<String> = options.keys().cloned().collect();
         let id = self
             .registry
@@ -150,7 +161,7 @@ impl SecretService {
             }
         }
         for (key, value) in options {
-            self.store.put(&namespace, key, value, now).await?;
+            self.store.put(&namespace, key, value, stamp).await?;
         }
         Ok(())
     }

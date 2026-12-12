@@ -50,6 +50,9 @@ pub enum SystemSource {
     /// agent writes the rows from the AI gateway's payload log (M2), which
     /// never reaches the control plane.
     GatewayRequests,
+    /// Phase 11: the usage ledger (platform_operations.metering); cursor
+    /// usage_records.seq. M1 only: meters, quantities and attribution.
+    BillingUsage,
 }
 
 /// One system table: `<schema>.<table>` in the system catalog.
@@ -158,8 +161,40 @@ pub const GATEWAY_REQUESTS: SystemTable = SystemTable {
     ],
 };
 
+/// system.billing.usage (platform_operations.metering rules): the account's
+/// own usage records. The agent's column types have no decimal, so the
+/// quantity is in millionths of the meter's unit.
+pub const BILLING_USAGE: SystemTable = SystemTable {
+    name: "billing.usage",
+    source: SystemSource::BillingUsage,
+    key: &["record_id"],
+    columns: &[
+        ("record_id", Text),
+        ("account_id", Text),
+        ("workspace_id", Text),
+        ("usage_hour", Timestamp),
+        ("meter", Text),
+        ("unit", Text),
+        ("usage_quantity_micros", Long),
+        ("product", Text),
+        ("compute_id", Text),
+        ("job_id", Text),
+        ("run_as", Text),
+        ("usage_keys", Text),
+        ("custom_tags", Text),
+        ("source", Text),
+        ("recorded_at", Timestamp),
+    ],
+};
+
 /// Every system table, in business-spec order.
-pub const SYSTEM_TABLES: [SystemTable; 4] = [AUDIT, JOB_RUNS, QUERY_HISTORY, GATEWAY_REQUESTS];
+pub const SYSTEM_TABLES: [SystemTable; 5] = [
+    AUDIT,
+    JOB_RUNS,
+    QUERY_HISTORY,
+    GATEWAY_REQUESTS,
+    BILLING_USAGE,
+];
 
 impl SystemTable {
     /// The table named `<schema>.<table>`, if it is a system table.

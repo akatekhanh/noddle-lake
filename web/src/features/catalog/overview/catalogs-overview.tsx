@@ -1,6 +1,6 @@
 "use client";
 
-import { Library, Plus } from "lucide-react";
+import { Cable, Library, Plus } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { Button, Card, DataTable, EmptyState, PageHeader, StatTile, Toolbar, type Column } from "@/components/kit";
@@ -10,6 +10,7 @@ import type { CatalogInfo } from "@/lib/api/types";
 import { useUrlState } from "@/lib/url-state";
 import { useCatalogHref } from "../use-catalog-href";
 import { useCatalogPages } from "../paging";
+import { CreateForeignCatalogDialog } from "../foreign/create-foreign-catalog-dialog";
 import { CreateCatalogDialog } from "./create-catalog-dialog";
 import { MetastoreHeader } from "./metastore-header";
 import { useWorkspaceMetastore } from "./use-metastore";
@@ -54,6 +55,7 @@ export function CatalogsOverview() {
   const catalogHref = useCatalogHref();
   const { get, patch } = useUrlState();
   const [creating, setCreating] = useState(false);
+  const [creatingForeign, setCreatingForeign] = useState(false);
   const metastore = useWorkspaceMetastore();
   // Disabled only once the effective permissions say no; the server checks regardless.
   const createRefusal =
@@ -79,7 +81,12 @@ export function CatalogsOverview() {
         description="Catalogs you may browse. Open one to see its schemas, tables, grants and workspace bindings."
         actions={
           <div className="flex flex-col items-end gap-1">
-            {createButton("primary")}
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button icon={Cable} onClick={() => setCreatingForeign(true)} disabled={createRefusal !== null} title={createRefusal ?? undefined}>
+                Create foreign catalog
+              </Button>
+              {createButton("primary")}
+            </div>
             {createRefusal ? <p className="max-w-xs text-right text-xs text-muted">{createRefusal}</p> : null}
           </div>
         }
@@ -139,6 +146,7 @@ export function CatalogsOverview() {
         />
       </Card>
       <CreateCatalogDialog open={creating} onOpenChange={setCreating} />
+      <CreateForeignCatalogDialog open={creatingForeign} onOpenChange={setCreatingForeign} />
     </div>
   );
 }

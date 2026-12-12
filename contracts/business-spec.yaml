@@ -313,9 +313,10 @@ admin_scopes:
   # Roles that are not grants on a securable. Same ladder rule as workspace_objects.
   # `status: planned` = its phase has not shipped; the Rust guards skip it.
   - type: platform
-    levels: [PLATFORM_ADMIN]
+    levels: [PLATFORM_ADMIN, BILLING_ADMIN, SUPPORT, VIEWER]
     notes:
       - Platform console only (tenancy); confers nothing inside any account.
+      - The staff roles of platform_operations.staff_roles, answered from configuration lists, never from the authorization store. Not a strict ladder - PLATFORM_ADMIN satisfies every level and every level satisfies VIEWER; BILLING_ADMIN and SUPPORT do not satisfy each other.
   - type: account
     levels: [ACCOUNT_ADMIN]
     notes:
@@ -404,8 +405,7 @@ platform_operations:
   # Numbers (prices, multipliers) live in price books, never here; this fixes
   # the shape. Billing stack: ADR-034.
   staff_roles:
-    # Become admin_scopes.platform levels when phase 11 ships. None confers
-    # anything inside an account.
+    # The admin_scopes.platform levels. None confers anything inside an account.
     PLATFORM_ADMIN: Everything below, plus account lifecycle, quotas, products, releases and staff.
     BILLING_ADMIN: Plans, price books, credits and commitments, invoices, dunning overrides; reads usage and cost.
     SUPPORT: Reads account records, health and usage; requests support access to an account (support_access).
@@ -761,6 +761,10 @@ system_catalog:
       key: [request_id]
       source: "AI gateway payload logs (ai.ai_gateway), only for endpoints with payload_logging on; M2 - written by the data plane into the workspace's own lake, never through the control plane, so unlike the other tables it is not a system_export of control-plane records"
       columns: [request_id, event_time, account_id, workspace_id, endpoint, served_entity, principal, status_code, input_tokens, output_tokens, latency_ms, request, response]
+    - name: billing.usage
+      key: [record_id]
+      source: "The platform usage ledger (platform_operations.metering), the account's own rows only; M1 - meters and quantities, no prices while ADR-034 is open. The quantity is in millionths of the unit because the agent's column types have no decimal"
+      columns: [record_id, account_id, workspace_id, usage_hour, meter, unit, usage_quantity_micros, product, compute_id, job_id, run_as, usage_keys, custom_tags, source, recorded_at]
   grantable: [BROWSE, USE CATALOG, USE SCHEMA, SELECT, EXTERNAL USE SCHEMA]
   rules:
     - Every metastore has exactly one system catalog, named system, owned by the reserved principal system and open to every workspace; the catalog name system is reserved.

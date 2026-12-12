@@ -3,20 +3,25 @@
 //! products and engines; byoc deployments pull their record and push
 //! health. Platform admins hold no relation in any account, so these
 //! operations run no workspace gate and ask no authorization store:
-//! `check platform PLATFORM_ADMIN` is answered from LAKE_PLATFORM_ADMINS
-//! (authz::PLATFORM_OPERATION_CHECKS). Responses carry account records
-//! only - never an account's catalogs, identities, jobs or audit events.
+//! `check platform <staff role>` is answered from the staff lists
+//! (authz::PLATFORM_OPERATION_CHECKS, platform::staff). Responses carry
+//! account records only - never an account's catalogs, identities, jobs or
+//! audit events. Every staff change is in the platform audit log and the
+//! account's (phase 11).
 
 use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use serde_json::{Value, json};
+
 use super::Core;
-use super::authz::needs_platform_admin;
 use super::bootstrap::Admins;
+use super::platform::staff::{Change, guard, record};
 use super::tenancy::provisioning::provision;
 use super::tenancy::{AccountView, load, usage};
+use crate::domain::platform_ops::staff::StaffRole;
 use crate::domain::tenancy::{parse_engines, parse_products, validate_account_name};
 use crate::domain::{Account, AccountStatus, DeploymentMode, DeploymentState, Product, Quotas};
 use crate::ports::HealthReport;
@@ -32,6 +37,8 @@ pub const MAX_ACCOUNTS_PAGE: usize = 100;
 pub struct PlatformPrincipal {
     pub name: String,
     pub platform_admin: bool,
+    /// Phase 11 staff roles (platform_operations.staff_roles).
+    pub roles: Vec<StaffRole>,
 }
 
 /// Quota fields of a request; absent ones keep their value.
@@ -102,28 +109,18 @@ impl PlatformService {
         self.core.deps.settings.deployment_mode != DeploymentMode::Byoc
     }
 
-    fn is_admin(&self, caller: &str) -> bool {
-        let admins = &self.core.deps.settings.tenancy.platform_admins;
-        admins.iter().any(|a| a == caller)
-    }
-
-    /// The declared check of a platform operation (PERMISSION_DENIED for a
-    /// name not in LAKE_PLATFORM_ADMINS).
-    fn guard(&self, op: &'static str, caller: &str) -> AppResult<()> {
-        if needs_platform_admin(op)? && !self.is_admin(caller) {
-            return Err(AppError::PermissionDenied(format!(
-                "PERMISSION_DENIED: {caller} is not a platform admin."
-            )));
-        }
-        Ok(())
+    /// The declared staff check of a platform operation; the caller's roles.
+    fn guard(&self, op: &'static str, caller: &str) -> AppResult<Vec<StaffRole>> {
+        guard(&self.core, op, caller)
     }
 
     /// getPlatformPrincipal.
     pub fn me(&self, caller: &str) -> AppResult<PlatformPrincipal> {
-        self.guard("getPlatformPrincipal", caller)?;
+        let roles = self.guard("getPlatformPrincipal", caller)?;
         Ok(PlatformPrincipal {
             name: caller.to_string(),
-            platform_admin: self.is_admin(caller),
+            platform_admin: roles.contains(&StaffRole::PlatformAdmin),
+            roles,
         })
     }
 
@@ -197,7 +194,7 @@ impl PlatformService {
     /// account is a record whose deployment provisions itself on its first
     /// pull, with a deployment token shown once.
     pub async fn create(&self, caller: &str, req: &NewAccount) -> AppResult<CreatedAccount> {
-        self.guard("createAccount", caller)?;
+        let roles = self.guard("createAccount", caller)?;
         let mut account = self.new_account(req)?;
         // Checked again by the insert; this one only spares an orphan store.
         if self
@@ -245,6 +242,12 @@ impl PlatformService {
             };
             account = provision(&self.core, &account, &admins, caller).await?;
         }
+        let change = Change {
+            account: Some(account.id),
+            after: Some(record_json(&account)),
+            ..Default::default()
+        };
+        record(&self.core, (caller, &roles), "createAccount", change).await?;
         Ok(CreatedAccount {
             view: self.view(account).await?,
             deployment_token: token,
@@ -321,10 +324,11 @@ impl PlatformService {
         id: &str,
         change: &AccountChange,
     ) -> AppResult<AccountView> {
-        self.guard("updateAccount", caller)?;
+        let roles = self.guard("updateAccount", caller)?;
         let mut account = self.find(id).await?;
+        let before = record_json(&account);
         if let Some(s) = &change.status {
-            account.set_status(AccountStatus::parse(s)?, self.core.now());
+            account.set_status(status_change(&account, s)?, self.core.now());
         }
         if let Some(d) = &change.display_name {
             account.display_name = Some(d.clone());
@@ -342,6 +346,13 @@ impl PlatformService {
             account.engines = parse_engines(e)?;
         }
         self.core.deps.tenancy.accounts.update(&account).await?;
+        let audit = Change {
+            account: Some(account.id),
+            target: None,
+            before: Some(before),
+            after: Some(record_json(&account)),
+        };
+        record(&self.core, (caller, &roles), "updateAccount", audit).await?;
         self.view(account).await
     }
 
@@ -387,6 +398,38 @@ impl PlatformService {
             .record_deployment(account.id, self.core.now(), Some(report))
             .await
     }
+}
+
+/// The status updateAccount may set: trial, active or suspended, and not
+/// on a closing or deleted account (lifecycle: the closure operations move
+/// those).
+fn status_change(account: &Account, raw: &str) -> AppResult<AccountStatus> {
+    let to = AccountStatus::parse(raw)?;
+    let lifecycle = |s| matches!(s, AccountStatus::Closing | AccountStatus::Deleted);
+    if lifecycle(to) || lifecycle(account.status) {
+        return Err(AppError::FailedPrecondition(format!(
+            "FAILED_PRECONDITION: account {} is {}; closing and deleting go through the closure operations.",
+            account.name,
+            account.status.as_str()
+        )));
+    }
+    Ok(to)
+}
+
+/// The record fields a staff change shows before and after (no secrets).
+fn record_json(a: &Account) -> Value {
+    json!({
+        "name": a.name,
+        "display_name": a.display_name,
+        "status": a.status.as_str(),
+        "quotas": {
+            "max_workspaces": a.quotas.max_workspaces,
+            "workspace_creations_per_day": a.quotas.workspace_creations_per_day,
+            "max_running_workers": a.quotas.max_running_workers,
+        },
+        "products": a.products.iter().map(|p| p.as_str()).collect::<Vec<_>>(),
+        "engines": a.engines.iter().map(|e| e.as_str()).collect::<Vec<_>>(),
+    })
 }
 
 #[cfg(test)]

@@ -11,7 +11,7 @@ use super::AppState;
 use super::audit::{operation_at, service_of};
 use crate::application::authz::all_operations;
 use crate::application::identity::Admission;
-use crate::application::tenancy::require_product;
+use crate::application::tenancy::{require_product, require_writable};
 use crate::domain::{Account, Product};
 use lake_kernel::application::AppResult;
 use lake_kernel::domain::Principal;
@@ -115,6 +115,7 @@ pub(super) async fn admit(
     if let Some(product) = product_of(operation) {
         require_product(account, product)?;
     }
+    require_writable(account, parts.method.as_str(), operation)?;
     let checks = all_operations()
         .find(|(op, _)| *op == operation)
         .map(|(_, c)| *c)

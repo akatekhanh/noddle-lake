@@ -180,7 +180,7 @@ async fn the_scheduler_reads_continuous_indexes_and_gateway_cues() {
         .continuous_indexes(10)
         .await
         .unwrap();
-    let store = PgSystemTables::new(pool);
+    let store = PgSystemTables::new(pool.clone(), pool);
     let account = uuid::Uuid::new_v4();
     let pending = store.pending(account, &GATEWAY_REQUESTS, 0).await.unwrap();
     assert_eq!(pending, 0);

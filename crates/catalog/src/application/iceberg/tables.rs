@@ -14,7 +14,7 @@ use super::{
     namespace_name,
 };
 use crate::application::access::{self, Target};
-use crate::application::{resolve, system};
+use crate::application::{foreign, resolve, system};
 use crate::domain::securable::Audit;
 use crate::domain::{AccessPath, Catalog, Privilege, Schema, SecurableKind, Table, TableState};
 use crate::ports::{Access, CatalogUnitOfWork, CredentialRequest, VendedCredential};
@@ -193,6 +193,7 @@ impl IcebergService {
         let name = Name::parse(&req.name)?;
         let mut uow = self.core.begin(p.tenant).await?;
         let (c, s) = resolve::schema(uow.as_mut(), &path.catalog, &ns).await?;
+        foreign::ensure_writable(&c)?;
         let create = AccessPath::Create(SecurableKind::Table);
         access::require(&g, create, Target::of(SecurableKind::Schema, s.id)).await?;
         let mut ops = Self::clear_name(uow.as_mut(), &s, &name).await?;
@@ -231,6 +232,7 @@ impl IcebergService {
         let (_, s, t) =
             resolve::table(uow.as_mut(), &path.catalog, &ns, &path.table, false).await?;
         drop(uow);
+        foreign::ensure_lake_table(&t)?;
         let read = AccessPath::ExternalEngineCredentials { write: false };
         let target = Target::within(SecurableKind::Table, t.id, s.id);
         let decision = access::require(&g, read, target).await?;
@@ -281,6 +283,7 @@ impl IcebergService {
         system::ensure_writable(&path.catalog, p)?;
         let mut uow = self.core.begin(p.tenant).await?;
         let (_, _, t) = resolve::table(uow.as_mut(), &path.catalog, &ns, &path.table, true).await?;
+        foreign::ensure_writable_table(&t)?;
         access::require(
             &g,
             AccessPath::Manage,
@@ -338,6 +341,7 @@ impl IcebergService {
         mut req: CreateTable,
     ) -> AppResult<(Table, Vec<TupleOp>)> {
         system::ensure_writable(&place.0.name, p)?;
+        foreign::ensure_writable(place.0)?;
         req.stage_create = false;
         let name = Name::parse(&req.name)?;
         let mut ops = Self::clear_name(uow, place.1, &name).await?;

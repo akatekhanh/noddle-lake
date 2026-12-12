@@ -2,6 +2,8 @@
 //! (executeStatement and friends) and database credentials.
 
 pub mod credentials;
+pub mod federation;
+pub mod foreign_sync;
 pub mod gate;
 pub mod query;
 mod run;

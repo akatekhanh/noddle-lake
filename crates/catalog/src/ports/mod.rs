@@ -2,10 +2,12 @@
 //! adapters implement them; the application depends only on these and on
 //! lake-kernel's ports.
 
+pub mod foreign;
 pub mod objects;
 pub mod repository;
 pub mod storage;
 
+pub use foreign::{ForeignRepository, SyncRequest};
 pub use objects::{ObjectRepository, Scope};
 pub use repository::{
     CatalogRepository, CatalogUnitOfWork, CatalogUnitOfWorkFactory, GrantRepository, NewGrant,

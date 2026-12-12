@@ -403,6 +403,13 @@ data_paths:
     - query_gateway calls the metastore's internal /internal/gateway/v1 routes with a service token signed by the data-token key, plus the caller's data token
     - the metastore checks compute CAN_USE, starts a stopped warehouse, and mints a catalog token for the caller
     - query_gateway reports each finished statement as M1 (no text of refused statements beyond the classifier verdict, no results); statement text and profiles stay in the data plane
+  foreign_catalog_listing:
+    # ADR-032, FED1 2026-12-12. Outbound only (P-BOUNDARY-01): the control plane never dials a remote database.
+    - a stale foreign catalog listing queues a row in foreign_catalog_syncs (metastore)
+    - query_gateway claims it over /internal/gateway/v1/foreign-listings/claim (SKIP LOCKED, 60 s lease, polled every LAKE_FOREIGN_SYNC_SECS)
+    - query_gateway lists the remote database with the DuckDB scanner READ_ONLY, the password from its own data plane secret store, and reports schemas, tables and columns to foreign-listings/report
+    - the metastore keeps them as FOREIGN rows with a 600 s TTL; the first list of a catalog waits at most 10 s
+    - a warehouse statement over a foreign table asks the metastore (foreign-tables) for policies under the caller's data token, rewrites filtered or masked references to subqueries, ATTACHes READ_ONLY with a TEMPORARY secret, then locks the engine (enable_external_access=false, lock_configuration)
   system_table_export:
     - every API call writes one audit event (P-AUDIT-01); job transitions are rows of the jobs table
     - the scheduler sees source rows past a system table's export cursor that are older than the export lag, and queues one system_export job per table (at most one open at a time)
@@ -1666,7 +1673,7 @@ decisions:
     decided_by: user
     date: "2026-12-12"
     choice: >-
-      DuckDB postgres and mysql scanners ATTACHed READ_ONLY in the worker (the recommendation); the sandbox's egress opens to the connection's one host:port for that run only (amends ADR-020); serving marts and OLTP databases register as system-owned foreign catalogs per workspace.
+      DuckDB postgres and mysql scanners ATTACHed READ_ONLY in the worker (the recommendation; warehouse reads run in the query gateway's in-process DuckDB with the same worker module, listings go through data_paths.foreign_catalog_listing); the sandbox's egress opens to the connection's one host:port for that run only (amends ADR-020); serving marts and OLTP databases register as system-owned foreign catalogs per workspace.
     rationale: User accepted the recommendation (2026-12-12, "chốt ADR-032 và ADR-033 theo đề xuất").
     question: >-
       How a foreign catalog (AC-FED-01, ADR-004) on a POSTGRESQL or MYSQL

@@ -61,7 +61,7 @@ impl JobQueue for PgJobQueue {
             "SELECT j.id, j.kind FROM jobs j JOIN workspaces w ON w.id = j.workspace_id \
              JOIN accounts a ON a.id = j.account_id \
              WHERE j.status = 'pending' AND j.kind = ANY($1) AND j.attempt < j.max_attempts \
-             AND w.data_plane_id = $3 AND a.status = 'active' AND {COMPUTE_ADMITS} \
+             AND w.data_plane_id = $3 AND a.status IN ('trial', 'active', 'closing') AND {COMPUTE_ADMITS} \
              ORDER BY j.created_at LIMIT $2"
         );
         let rows: Vec<(Uuid, String)> = sqlx::query_as(&sql)

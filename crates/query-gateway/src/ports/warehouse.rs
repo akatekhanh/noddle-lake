@@ -91,6 +91,16 @@ pub trait ControlPlane: Send + Sync {
     ) -> Result<DatabaseSession, ControlError>;
     /// Record M1 history entries (upserted by statement id).
     async fn report_history(&self, entries: &[HistoryEntry]) -> Result<(), ControlError>;
+    /// Which of `tables` (`catalog.schema.table`) are in foreign catalogs
+    /// (ADR-032), with their connections; a control plane without
+    /// federation has none.
+    async fn foreign_tables(
+        &self,
+        _data_token: &str,
+        _tables: &[String],
+    ) -> Result<super::foreign::ForeignReads, ControlError> {
+        Ok(super::foreign::ForeignReads::default())
+    }
 }
 
 /// Stops a running statement: set once, observed by the engine.
@@ -125,6 +135,9 @@ pub struct EngineRun {
     pub sql: String,
     /// Catalogs to attach, each as `domain::statement::alias(name)`.
     pub catalogs: Vec<String>,
+    /// Foreign catalogs to attach READ_ONLY under the same aliases
+    /// (ADR-032); each carries its password, never printed.
+    pub foreign: Vec<lake_worker::federation::ForeignAttach>,
     /// The caller's catalog token (never logged).
     pub catalog_token: String,
     pub row_limit: u32,
@@ -136,6 +149,7 @@ impl std::fmt::Debug for EngineRun {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EngineRun")
             .field("catalogs", &self.catalogs)
+            .field("foreign", &self.foreign)
             .field("row_limit", &self.row_limit)
             .finish_non_exhaustive()
     }

@@ -31,7 +31,7 @@ hmac = "0.12"
 sha2 = "0.10"
 base64 = "0.22"
 # Secret values at rest (AES-256-GCM); already in Cargo.lock via iceberg.
-aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc", "getrandom"] }
 chrono.workspace = true
 lake-worker = { path = "../worker" }
 lake-oltp = { path = "../oltp" }

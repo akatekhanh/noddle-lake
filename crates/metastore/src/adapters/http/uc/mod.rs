@@ -3,6 +3,7 @@
 pub mod bindings;
 pub mod dto;
 pub mod effective;
+pub mod foreign;
 pub mod grants;
 pub mod metastores;
 pub mod objects;
@@ -69,6 +70,8 @@ pub async fn create_catalog(
         comment: b.comment,
         properties: b.properties,
         storage_root: b.storage_root,
+        connection_name: b.connection_name.filter(|c| !c.is_empty()),
+        options: b.options,
     };
     Ok(Json(
         s.services.catalogs.create_catalog(&p, req).await?.into(),
@@ -91,6 +94,7 @@ pub async fn list_schemas(
     Query(q): Query<PageQuery>,
 ) -> Res<ListSchemasResponse> {
     let catalog = required(&q.catalog_name, "catalog_name")?;
+    foreign::ensure_listed(&s, &p, "listSchemas", catalog).await;
     let (items, next) = s
         .services
         .catalogs
@@ -140,6 +144,7 @@ pub async fn list_tables(
 ) -> Res<ListTablesResponse> {
     let catalog = required(&q.catalog_name, "catalog_name")?;
     let schema = required(&q.schema_name, "schema_name")?;
+    foreign::ensure_listed(&s, &p, "listTables", catalog).await;
     let (items, next) = s
         .services
         .catalogs

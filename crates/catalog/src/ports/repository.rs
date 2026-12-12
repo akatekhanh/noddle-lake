@@ -34,6 +34,8 @@ pub trait CatalogUnitOfWork: UnitOfWork {
     /// The phase-9 securables (volumes, functions, models, credentials,
     /// external locations, connections).
     fn objects(&mut self) -> &mut dyn super::ObjectRepository;
+    /// Foreign catalogs' listing state (ADR-032).
+    fn foreign(&mut self) -> &mut dyn super::ForeignRepository;
 }
 
 /// Metastores, catalogs and schemas (the containers).

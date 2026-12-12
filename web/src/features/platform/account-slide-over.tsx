@@ -13,6 +13,7 @@ import { CopyValue } from "@/features/compute/detail/copy-block";
 import { accountConsoleUrl, currentWhere } from "./account-console-url";
 import { AccountSettingsForm } from "./account-settings-form";
 import { AccountStatusDialog } from "./account-status-dialog";
+import { AccountOpsCards } from "./ops/account-ops-cards";
 import { useAccount } from "./queries";
 
 type Props = { id: string | null; initial: Account | undefined; onClose: () => void };
@@ -34,7 +35,7 @@ export function AccountSlideOver({ id, initial, onClose }: Props) {
       title={data?.name ?? "Account"}
       subtitle={data?.display_name ?? undefined}
       actions={
-        data ? (
+        data && data.status !== ("closing" as string) && data.status !== ("deleted" as string) ? (
           <Button size="sm" variant={suspended ? "primary" : "destructive"} onClick={() => setStatusOpen(true)}>
             {suspended ? "Reactivate" : "Suspend"}
           </Button>
@@ -49,6 +50,7 @@ export function AccountSlideOver({ id, initial, onClose }: Props) {
           <Card title="Usage and quotas" description="Only a platform admin changes a quota; past either one, createWorkspace is refused.">
             <QuotaUsage rows={quotaRows(data)} />
           </Card>
+          <AccountOpsCards account={data} />
           <AccountSettingsForm key={`${data.id}:${JSON.stringify(data.quotas)}:${data.display_name}`} account={data} />
           {data.deployment_mode === "byoc" ? <DeploymentCard account={data} now={account.dataUpdatedAt} /> : null}
           <p className="text-xs text-muted">

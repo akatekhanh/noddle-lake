@@ -21,6 +21,7 @@ mod oltp_cleanup;
 mod phase2;
 mod phase9;
 mod phase9_ac;
+mod platform_ops;
 mod policies;
 mod recording;
 mod review_jobs;

@@ -4,6 +4,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import Link from "next/link";
 import { useState, type ReactNode } from "react";
 import { ConsoleFrame, ConsoleSwitcher, EmptyState, ErrorBanner, navItems, PageBody, Skeleton, UserMenu, type SwitchTarget } from "@/components/kit";
+import { NoticeBanner } from "@/features/billing/notice-banner";
 import { makeQueryClient } from "@/lib/api/query-client";
 import { useCurrentPrincipal, useIsAccountAdmin } from "@/lib/api/queries";
 import { endSession } from "@/lib/session/session-actions";
@@ -30,7 +31,13 @@ function AccountGate({ children }: { children: ReactNode }) {
   const admin = useIsAccountAdmin();
   const footer = (collapsed: boolean) => <AccountFooter collapsed={collapsed} />;
   let body: ReactNode;
-  if (admin.data) body = children;
+  if (admin.data)
+    body = (
+      <>
+        <NoticeBanner />
+        {children}
+      </>
+    );
   else if (admin.isPending) body = <PageBody><Skeleton className="h-8 w-64" /></PageBody>;
   else if (admin.isError) body = <PageBody><ErrorBanner error={admin.error} onRetry={() => void admin.refetch()} /></PageBody>;
   else

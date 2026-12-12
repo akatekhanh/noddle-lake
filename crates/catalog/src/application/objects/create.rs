@@ -41,6 +41,7 @@ impl ObjectService {
         };
         crate::application::system::ensure_writable(catalog, p)?;
         let (c, s) = resolve::schema(uow, catalog, schema).await?;
+        crate::application::foreign::ensure_writable(&c)?;
         let parent = Parent {
             metastore_id: ms.id,
             catalog_id: Some(c.id),

@@ -4,6 +4,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { usePathname, useRouter } from "next/navigation";
 import { useState, type ReactNode } from "react";
 import { ConsoleFrame, EmptyState, ErrorBanner, navItems, PageBody, Skeleton } from "@/components/kit";
+import { NoticeBanner } from "@/features/billing/notice-banner";
 import { makeQueryClient } from "@/lib/api/query-client";
 import { useCurrentPrincipal } from "@/lib/api/queries";
 import type { ProductId } from "@/lib/api/types";
@@ -66,7 +67,13 @@ function WorkspaceGate({ workspace, children }: { workspace: string; children: R
 
   let body: ReactNode;
   if (found && missing) body = <ProductNotEnabled product={missing} />;
-  else if (found) body = <WorkspaceRouteProvider workspace={found}>{children}</WorkspaceRouteProvider>;
+  else if (found)
+    body = (
+      <WorkspaceRouteProvider workspace={found}>
+        <NoticeBanner />
+        {children}
+      </WorkspaceRouteProvider>
+    );
   else if (me.isPending) body = <PageBody><Skeleton className="h-8 w-64" /></PageBody>;
   else if (me.isError) body = <PageBody><ErrorBanner error={me.error} onRetry={() => void me.refetch()} /></PageBody>;
   else

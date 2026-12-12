@@ -9,6 +9,7 @@
 pub mod catalog;
 pub mod config;
 pub mod export;
+pub mod federation;
 pub mod output;
 pub mod retry;
 pub mod runner;

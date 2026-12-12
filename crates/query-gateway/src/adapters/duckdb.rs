@@ -15,6 +15,7 @@ use crate::domain::statements::Rows;
 use crate::ports::warehouse::{Cancel, EngineFailure, EngineOutput, EngineRun, WarehouseEngine};
 use duckdb::profiling::ProfilingInfo;
 use lake_worker::catalog::AttachSpec;
+use lake_worker::federation::{self, ForeignAttach};
 use lake_worker::session::SessionBuilder;
 use lake_worker::session::lockdown::ALLOWED_DIRECTORIES;
 use lake_worker::session::plan::{Step, StepKind};
@@ -69,12 +70,14 @@ impl DuckDbEngine {
                 )
             });
         }
-        // Before the after-attach lockdown, which ends with the lock.
+        // Before the after-attach lockdown, which ends with the lock:
+        // foreign catalogs (ADR-032), more lake catalogs, profiling.
         let at = steps
             .iter()
             .position(|s| s.label == ALLOWED_DIRECTORIES)
             .unwrap_or(steps.len());
-        let extra = extra_steps(&self.endpoint, run);
+        let mut extra = federation::steps(&run.foreign, self.extension_dir.as_deref());
+        extra.extend(extra_steps(&self.endpoint, run));
         steps.splice(at..at, extra);
         steps
     }
@@ -143,13 +146,22 @@ struct Blocking {
     sql: String,
     row_limit: u32,
     redact: AttachSpec,
+    /// Foreign attachments, whose passwords are removed from errors too.
+    foreign: Vec<ForeignAttach>,
+}
+
+impl Blocking {
+    /// A DuckDB message without the catalog token or any password.
+    fn redacted(&self, message: &str) -> String {
+        federation::redact_all(&self.foreign, &self.redact.redact(message))
+    }
 }
 
 fn execute(
     job: Blocking,
     handle: mpsc::Sender<std::sync::Arc<duckdb::InterruptHandle>>,
 ) -> Result<EngineOutput, EngineFailure> {
-    let fail = |e: duckdb::Error| classify(job.redact.redact(&e.to_string()));
+    let fail = |e: duckdb::Error| classify(job.redacted(&e.to_string()));
     let conn = duckdb::Connection::open_in_memory()
         .map_err(|e| EngineFailure::Unavailable(e.to_string()))?;
     let _ = handle.send(conn.interrupt_handle());
@@ -158,7 +170,7 @@ fn execute(
             if step.kind == (StepKind::Lockdown { required: false }) {
                 continue;
             }
-            let message = job.redact.redact(&e.to_string());
+            let message = job.redacted(&e.to_string());
             return Err(match step.kind {
                 StepKind::Attach => classify(message),
                 _ => EngineFailure::Unavailable(format!("session step {}: {message}", step.label)),
@@ -214,7 +226,11 @@ impl WarehouseEngine for DuckDbEngine {
             sql: run.sql.clone(),
             row_limit: run.row_limit,
             redact: AttachSpec::new(&self.endpoint, "", "", &run.catalog_token),
+            foreign: run.foreign.clone(),
         };
+        for e in federation::egress(&run.foreign) {
+            tracing::debug!(egress = %e, "statement reads a foreign catalog");
+        }
         let (tx, rx) = mpsc::channel();
         let mut task = tokio::task::spawn_blocking(move || execute(job, tx));
         let result = tokio::select! {
@@ -242,6 +258,7 @@ mod tests {
         EngineRun {
             sql: "SELECT 1".into(),
             catalogs: catalogs.iter().map(|c| c.to_string()).collect(),
+            foreign: vec![],
             catalog_token: "job:zz-secret-zz".into(),
             row_limit: 10,
             threads: Some(4),

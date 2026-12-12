@@ -6,7 +6,7 @@ use super::query::QueryError;
 use super::secret_sweep::SecretSweeper;
 use super::secrets::SecretService;
 use super::statements::Clock;
-use crate::domain::secrets::Namespace;
+use crate::domain::secrets::{KeyOwner, Namespace, Stamp};
 use crate::domain::token::sign_for_tests;
 use crate::ports::Authorizer;
 use crate::ports::secrets::{
@@ -80,12 +80,23 @@ impl SecretKeyRegistry for Registry {
     }
 }
 
+/// Values by (namespace, key), and the owner of every write.
 #[derive(Default)]
-struct Mem(Mutex<BTreeMap<(String, String), String>>);
+struct Mem(
+    Mutex<BTreeMap<(String, String), String>>,
+    Mutex<Vec<KeyOwner>>,
+);
 
 #[async_trait::async_trait]
 impl SecretStore for Mem {
-    async fn put(&self, ns: &Namespace, k: &str, v: &str, _: i64) -> Result<(), SecretStoreError> {
+    async fn put(
+        &self,
+        ns: &Namespace,
+        k: &str,
+        v: &str,
+        at: Stamp,
+    ) -> Result<(), SecretStoreError> {
+        self.1.lock().unwrap().push(at.owner);
         self.0
             .lock()
             .unwrap()
@@ -124,7 +135,7 @@ struct Unconfigured;
 
 #[async_trait::async_trait]
 impl SecretStore for Unconfigured {
-    async fn put(&self, _: &Namespace, _: &str, _: &str, _: i64) -> Result<(), SecretStoreError> {
+    async fn put(&self, _: &Namespace, _: &str, _: &str, _: Stamp) -> Result<(), SecretStoreError> {
         Err(SecretStoreError::NotConfigured)
     }
     async fn get(&self, _: &Namespace, _: &str) -> Result<Option<String>, SecretStoreError> {
@@ -179,6 +190,11 @@ async fn a_writer_stores_values_here_and_the_control_plane_gets_the_key_only() {
     assert_eq!(
         mem.get(&ns, "api_key").await.unwrap().as_deref(),
         Some("sk-1")
+    );
+    let owners = mem.1.lock().unwrap().clone();
+    assert!(
+        matches!(owners.as_slice(), [KeyOwner::Account(_)]),
+        "sealed under the token's account key: {owners:?}"
     );
     s.delete(&t, &scope.to_string(), "api_key").await.unwrap();
     assert_eq!(mem.get(&ns, "api_key").await.unwrap(), None);
@@ -301,7 +317,11 @@ async fn a_sweep_removes_deleted_scopes_and_connections_only() {
         Namespace::Scope(kept),
         Namespace::Connection(conn),
     ] {
-        mem.put(&ns, "k", "v", 1).await.unwrap();
+        let stamp = Stamp {
+            owner: KeyOwner::Plane,
+            updated_at: 1,
+        };
+        mem.put(&ns, "k", "v", stamp).await.unwrap();
     }
     let grave = |seq, namespace: String| Tombstone { seq, namespace };
     let graves = Arc::new(Graves(

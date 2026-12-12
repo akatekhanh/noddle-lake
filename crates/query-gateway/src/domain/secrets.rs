@@ -48,6 +48,48 @@ impl Namespace {
     }
 }
 
+/// Whose data key seals a value (ADR-039, envelope encryption): an
+/// account's, so destroying that one key makes every value of the account
+/// unreadable, backups included (crypto-shredding); or the data plane's
+/// own, for tokens that carry no account (the bootstrap account).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum KeyOwner {
+    Account(Uuid),
+    Plane,
+}
+
+impl KeyOwner {
+    /// The owner of a token's writes: its account, or the plane's key.
+    pub fn of(account: Option<Uuid>) -> Self {
+        account.map_or(KeyOwner::Plane, KeyOwner::Account)
+    }
+
+    /// The owner's stable name: `account-<id>` or `plane`.
+    pub fn name(&self) -> String {
+        match self {
+            KeyOwner::Account(id) => format!("account-{id}"),
+            KeyOwner::Plane => "plane".into(),
+        }
+    }
+
+    /// The owner a stable name names; None for anything else (so a name
+    /// read from a file can never point outside the key ring).
+    pub fn parse(name: &str) -> Option<Self> {
+        if name == "plane" {
+            return Some(KeyOwner::Plane);
+        }
+        let id = Uuid::parse_str(name.strip_prefix("account-")?).ok()?;
+        (name == format!("account-{id}")).then_some(KeyOwner::Account(id))
+    }
+}
+
+/// One write of a value: whose data key seals it and when (epoch ms).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stamp {
+    pub owner: KeyOwner,
+    pub updated_at: i64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum SecretRuleError {
     #[error(
@@ -132,6 +174,20 @@ mod tests {
             format!("../scope-{id}"),
         ] {
             assert_eq!(Namespace::parse(&bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn key_owners_parse_from_their_names_only() {
+        let id = Uuid::new_v4();
+        for owner in [KeyOwner::Account(id), KeyOwner::Plane] {
+            assert_eq!(KeyOwner::parse(&owner.name()), Some(owner));
+        }
+        assert_eq!(KeyOwner::of(None), KeyOwner::Plane);
+        assert_eq!(KeyOwner::of(Some(id)), KeyOwner::Account(id));
+        let upper = format!("account-{}", id.to_string().to_uppercase());
+        for bad in ["", "account-", "../plane", "planes", upper.as_str()] {
+            assert_eq!(KeyOwner::parse(bad), None, "{bad}");
         }
     }
 

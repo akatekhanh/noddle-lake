@@ -67,6 +67,7 @@ impl CredentialService {
             .filter(|t| t.state == TableState::Active)
             .ok_or_else(|| AppError::not_found(Missing::Table, table_id))?;
         drop(uow);
+        super::foreign::ensure_lake_table(&t)?;
         if operation == TableOperation::ReadWrite {
             super::system::ensure_writable(&t.catalog_name, p)?;
         }

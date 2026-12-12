@@ -49,6 +49,11 @@ pub struct CreateCatalog {
     #[serde(default)]
     pub properties: BTreeMap<String, String>,
     pub storage_root: Option<String>,
+    /// Federation (ADR-032): a foreign catalog over this connection.
+    pub connection_name: Option<String>,
+    /// Foreign catalogs only: `database`.
+    #[serde(default)]
+    pub options: BTreeMap<String, String>,
 }
 
 #[derive(Serialize)]
@@ -63,8 +68,16 @@ pub struct CatalogInfo {
     pub storage_location: String,
     pub isolation_mode: &'static str,
     pub browse_only: bool,
-    /// SYSTEM_CATALOG for the read-only system catalog, else MANAGED_CATALOG.
+    /// SYSTEM_CATALOG for the read-only system catalog, FOREIGN_CATALOG
+    /// for a mirror of a remote database, else MANAGED_CATALOG.
     pub catalog_type: &'static str,
+    /// Foreign catalogs: the connection they mirror through (as Databricks'
+    /// CatalogInfo; not yet in contracts/openapi.yaml CatalogInfo).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connection_name: Option<String>,
+    /// Foreign catalogs: `database`, the mirrored remote database.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub options: Option<BTreeMap<String, String>>,
     pub created_at: i64,
     pub created_by: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -77,9 +90,18 @@ impl From<Catalog> for CatalogInfo {
     fn from(c: Catalog) -> Self {
         let catalog_type = if lake_catalog::domain::system::is_system_catalog(&c.name) {
             "SYSTEM_CATALOG"
+        } else if c.foreign.is_some() {
+            "FOREIGN_CATALOG"
         } else {
             "MANAGED_CATALOG"
         };
+        let connection_name = c.foreign.as_ref().map(|f| f.connection_name.clone());
+        let options = c.foreign.as_ref().map(|f| {
+            BTreeMap::from([(
+                lake_catalog::domain::foreign::DATABASE_OPTION.to_string(),
+                f.database.clone(),
+            )])
+        });
         CatalogInfo {
             id: c.id.to_string(),
             name: c.name,
@@ -91,6 +113,8 @@ impl From<Catalog> for CatalogInfo {
             isolation_mode: c.isolation_mode.as_str(),
             browse_only: false,
             catalog_type,
+            connection_name,
+            options,
             created_at: ms(c.audit.created_at),
             created_by: c.audit.created_by,
             updated_at: c.audit.updated_at.map(ms),

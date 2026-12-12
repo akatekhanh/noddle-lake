@@ -24,7 +24,14 @@ use crate::ports::CatalogUnitOfWork;
 pub const OPERATION_CHECKS: OperationChecks = &[
     ("getMetastoreSummary", &["authenticated"]),
     ("listCatalogs", &["filter catalog BROWSE"]),
-    ("createCatalog", &["check metastore CREATE CATALOG"]),
+    (
+        "createCatalog",
+        &[
+            "check metastore CREATE CATALOG",
+            // Foreign catalogs only (ADR-032; openapi createCatalog description).
+            "check connection CREATE FOREIGN CATALOG",
+        ],
+    ),
     ("getCatalog", &["check catalog BROWSE"]),
     (
         "listSchemas",

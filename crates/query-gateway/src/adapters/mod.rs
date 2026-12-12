@@ -4,8 +4,10 @@
 
 pub mod clickhouse;
 pub mod control;
+mod control_foreign;
 pub mod cors;
 pub mod duckdb;
+pub mod duckdb_listing;
 mod duckdb_value;
 pub mod history_file;
 pub mod http;
@@ -14,4 +16,5 @@ pub mod http_statements;
 pub mod metastore;
 pub mod oltp_logins;
 pub mod openfga;
+pub mod secret_envelope;
 pub mod secret_files;

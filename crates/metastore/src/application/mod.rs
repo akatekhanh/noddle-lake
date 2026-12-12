@@ -12,12 +12,14 @@ pub mod authz;
 pub mod bootstrap;
 pub mod compute;
 pub mod gateway;
+pub mod gateway_foreign;
 pub mod groups;
 pub mod identity;
 pub mod insights;
 pub mod jobs;
 pub mod metastores;
 pub mod oltp;
+pub mod platform;
 pub mod scheduler;
 pub mod serving;
 pub mod stream;
@@ -93,6 +95,10 @@ pub struct TenancySettings {
     pub hosts_hybrid: bool,
     /// This build's version, reported by a byoc deployment.
     pub version: String,
+    /// Phase 11 staff roles other than PLATFORM_ADMIN (LAKE_PLATFORM_ADMINS
+    /// above): LAKE_PLATFORM_BILLING_ADMINS, LAKE_PLATFORM_SUPPORT,
+    /// LAKE_PLATFORM_VIEWERS. Its platform_admins list is not read.
+    pub staff: crate::domain::platform_ops::staff::StaffDirectory,
 }
 
 /// The tenancy context's ports.
@@ -100,6 +106,13 @@ pub struct TenancyPorts {
     pub accounts: Arc<dyn AccountStore>,
     pub planes: Arc<dyn DataPlaneStore>,
     pub stores: Arc<dyn AuthzStores>,
+}
+
+/// The platform's own records (phase 11, platform_operations).
+pub struct PlatformPorts {
+    pub usage: Arc<dyn crate::ports::UsageLedger>,
+    pub staff: Arc<dyn crate::ports::StaffRecords>,
+    pub fleet: Arc<dyn crate::ports::FleetRecords>,
 }
 
 /// Everything the services depend on, as ports.
@@ -121,6 +134,8 @@ pub struct Deps {
     pub system: Arc<dyn SystemTableStore>,
     /// Accounts, data planes and authorization stores (phase 5).
     pub tenancy: TenancyPorts,
+    /// Usage ledger, staff records and fleet records (phase 11).
+    pub platform: PlatformPorts,
     /// Every tenant's computes, as the scheduler sees them.
     pub compute: Arc<dyn ComputeFleet>,
     /// Every tenant's database instances due a backup (phase 8).
@@ -132,6 +147,9 @@ pub struct Deps {
     /// Every tenant's deleted secret scopes and connections (the query
     /// gateways remove their values).
     pub secret_tombstones: Arc<dyn crate::ports::SecretTombstones>,
+    /// Every tenant's pending foreign catalog listings (ADR-032; the query
+    /// gateways list the remote databases).
+    pub foreign_sync: Arc<dyn crate::ports::ForeignSyncQueue>,
     /// The timezone database cron triggers are evaluated in.
     pub zones: Arc<dyn TimeZones>,
     pub settings: Settings,
@@ -258,6 +276,8 @@ pub struct Services {
     pub identity: identity::IdentityService,
     /// The permissions API, compute policies, secret scopes (phase 9).
     pub workspace_objects: wsobjects::WorkspaceObjectService,
+    /// Metering, staff, support access, lifecycle, notices, fleet (phase 11).
+    pub ops: platform::PlatformOps,
 }
 
 impl Services {
@@ -315,6 +335,7 @@ impl Services {
             objects: catalog.objects,
             identity: identity::IdentityService::new(core.clone()),
             workspace_objects,
+            ops: platform::PlatformOps::new(core.clone()),
             bootstrap: bootstrap::BootstrapService::new(core),
         }
     }

@@ -17,11 +17,12 @@
 //! appended to the data plane's statement log (text and profile, M2) and its
 //! M1 part is reported to the control plane (insights.query_history).
 
+use super::federation::{Federation, Prepared};
 use super::gate::TokenGate;
 use super::query::QueryError;
 use super::run::Runner;
 use crate::domain::profile::Operator;
-use crate::domain::statement::{self, Defaults, Parameter};
+use crate::domain::statement::{self, CheckedStatement, Defaults, Parameter};
 use crate::domain::statements::{Origin, StatementRecord, Submitted};
 use crate::domain::token::DataClaims;
 use crate::ports::warehouse::{
@@ -106,6 +107,8 @@ pub(super) struct Inner {
 #[derive(Clone)]
 pub struct StatementService {
     inner: Arc<Inner>,
+    /// Foreign catalogs (ADR-032); None reads lake catalogs only.
+    federation: Option<Arc<Federation>>,
 }
 
 fn bounded(
@@ -153,7 +156,14 @@ impl StatementService {
         };
         Self {
             inner: Arc::new(inner),
+            federation: None,
         }
+    }
+
+    /// Read foreign catalogs too (ADR-032).
+    pub fn with_federation(mut self, federation: Federation) -> Self {
+        self.federation = Some(Arc::new(federation));
+        self
     }
 
     fn deps(&self) -> &StatementDeps {
@@ -222,10 +232,12 @@ impl StatementService {
             kind: checked.kind.to_string(),
             tables: checked.tables.iter().cloned().collect(),
         };
+        let prepared = self.prepare(&req.token, checked).await?;
         let record = StatementRecord::accepted(id, origin, what, (self.deps().clock)());
         let run = EngineRun {
-            sql: checked.sql,
-            catalogs: checked.catalogs.into_iter().collect(),
+            sql: prepared.sql,
+            catalogs: prepared.catalogs,
+            foreign: prepared.foreign,
             catalog_token: String::new(),
             row_limit,
             threads: None,
@@ -240,6 +252,26 @@ impl StatementService {
         }
         self.snapshot(id)
             .ok_or_else(|| QueryError::Unavailable("the statement was lost".into()))
+    }
+
+    /// The engine's SQL and catalogs: foreign tables checked, governed and
+    /// attached when this gateway reads foreign catalogs (ADR-032).
+    async fn prepare(
+        &self,
+        token: &str,
+        checked: CheckedStatement,
+    ) -> Result<Prepared, QueryError> {
+        match &self.federation {
+            Some(f) => {
+                f.prepare(self.deps().control.as_ref(), token, checked)
+                    .await
+            }
+            None => Ok(Prepared {
+                sql: checked.sql,
+                catalogs: checked.catalogs.into_iter().collect(),
+                foreign: vec![],
+            }),
+        }
     }
 
     /// Keep a new statement in memory (dropping expired ones) and report it.

@@ -129,6 +129,9 @@ pub struct Catalog {
     /// a transfer deletes exactly that tuple and the owner is compared by
     /// subject (migration 0007). None only before the startup backfill.
     pub owner_subject: Option<String>,
+    /// A foreign catalog's connection and remote database (ADR-032); None
+    /// for managed and system catalogs.
+    pub foreign: Option<super::foreign::ForeignSource>,
     pub audit: Audit,
 }
 

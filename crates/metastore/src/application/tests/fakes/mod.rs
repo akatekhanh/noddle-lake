@@ -4,10 +4,12 @@ mod account_admins;
 mod ai;
 mod compute;
 mod daily;
+mod foreign;
 mod identity;
 mod more;
 mod objects;
 mod oltp;
+mod platform;
 mod policies;
 mod ports;
 mod repos;
@@ -21,7 +23,7 @@ use async_trait::async_trait;
 use chrono::Utc;
 use uuid::Uuid;
 
-use crate::application::{Deps, Services, Settings, TenancyPorts, TenancySettings};
+use crate::application::{Deps, PlatformPorts, Services, Settings, TenancyPorts, TenancySettings};
 use crate::domain::{AclLevel, Group, Job, Mart, Workspace};
 use crate::ports::{
     GroupRepository, JobRepository, MartRepository, OltpRepository, UnitOfWork, UnitOfWorkFactory,
@@ -151,6 +153,9 @@ impl CatalogUnitOfWork for MemUow {
     fn objects(&mut self) -> &mut dyn lake_catalog::ports::ObjectRepository {
         self
     }
+    fn foreign(&mut self) -> &mut dyn lake_catalog::ports::ForeignRepository {
+        self
+    }
 }
 
 impl UnitOfWork for MemUow {
@@ -268,50 +273,13 @@ pub fn harness() -> Harness {
     let agents = Arc::new(FakeAgents::default());
     let tenancy = Arc::new(MemTenancy::new(mem.clone()));
     seed_tenancy(&tenancy, clock.now());
-    let services = Services::new(Deps {
-        uow: Arc::new(MemUowFactory(mem.clone())),
-        relay: Arc::new(NoopRelay),
-        authorizer: authz.clone(),
-        vendor: Arc::new(FakeVendor),
-        metadata: Arc::new(MemFiles::default()),
-        queue: Arc::new(MemQueue::new(mem.clone())),
-        tokens: Arc::new(FakeTokens),
-        clock: clock.clone(),
-        ids: Arc::new(SeqIds(Mutex::new(0))),
-        agents: agents.clone(),
-        audit: Arc::new(MemAudit(mem.clone())),
-        compute: Arc::new(MemFleet(mem.clone())),
-        oltp_fleet: Arc::new(MemOltpFleet(mem.clone())),
-        workflow_schedule: Arc::new(MemWorkflowSchedule(mem.clone())),
-        ai_fleet: Arc::new(ai::MemAiFleet(mem.clone())),
-        secret_tombstones: Arc::new(identity::MemTombstones(mem.clone())),
-        zones: Arc::new(UtcOnly),
-        system: Arc::new(MemSystem(mem.clone())),
-        tenancy: TenancyPorts {
-            accounts: tenancy.clone(),
-            planes: tenancy.clone(),
-            stores: tenancy.clone(),
-        },
-        settings: Settings {
-            bucket: "lake".into(),
-            list_scan_budget: 3,
-            fresh_window_secs: 10,
-            gateway_url: "http://gateway.invalid".into(),
-            ai_gateway_url: "http://ai-gateway.invalid".into(),
-            lease_secs: 30,
-            job_token_ttl_secs: 600,
-            deployment_mode: crate::domain::DeploymentMode::Saas,
-            system_export_interval_secs: 0,
-            audit_retention_days: 90,
-            public_url: "http://lake.invalid".into(),
-            tenancy: TenancySettings {
-                platform_admins: vec!["root".into()],
-                bootstrap: Tenant::dev(),
-                hosts_hybrid: true,
-                version: "0.0.0-test".into(),
-            },
-        },
-    });
+    let services = Services::new(deps(
+        &mem,
+        authz.clone(),
+        clock.clone(),
+        agents.clone(),
+        &tenancy,
+    ));
     Harness {
         services,
         authz,
@@ -319,5 +287,75 @@ pub fn harness() -> Harness {
         clock,
         agents,
         tenancy,
+    }
+}
+
+/// The services' ports over the in-memory fakes.
+fn deps(
+    mem: &Arc<Mutex<Mem>>,
+    authz: Arc<RecordingAuthorizer>,
+    clock: Arc<FixedClock>,
+    agents: Arc<FakeAgents>,
+    tenancy: &Arc<MemTenancy>,
+) -> Deps {
+    Deps {
+        uow: Arc::new(MemUowFactory(mem.clone())),
+        relay: Arc::new(NoopRelay),
+        authorizer: authz,
+        vendor: Arc::new(FakeVendor),
+        metadata: Arc::new(MemFiles::default()),
+        queue: Arc::new(MemQueue::new(mem.clone())),
+        tokens: Arc::new(FakeTokens),
+        clock,
+        ids: Arc::new(SeqIds(Mutex::new(0))),
+        agents,
+        audit: Arc::new(MemAudit(mem.clone())),
+        compute: Arc::new(MemFleet(mem.clone())),
+        oltp_fleet: Arc::new(MemOltpFleet(mem.clone())),
+        workflow_schedule: Arc::new(MemWorkflowSchedule(mem.clone())),
+        ai_fleet: Arc::new(ai::MemAiFleet(mem.clone())),
+        secret_tombstones: Arc::new(identity::MemTombstones(mem.clone())),
+        foreign_sync: Arc::new(foreign::MemForeignQueue),
+        zones: Arc::new(UtcOnly),
+        system: Arc::new(MemSystem(mem.clone())),
+        tenancy: TenancyPorts {
+            accounts: tenancy.clone(),
+            planes: tenancy.clone(),
+            stores: tenancy.clone(),
+        },
+        platform: platform_ports(),
+        settings: test_settings(),
+    }
+}
+
+fn platform_ports() -> PlatformPorts {
+    let ops = Arc::new(platform::MemPlatform::default());
+    PlatformPorts {
+        usage: ops.clone(),
+        staff: ops.clone(),
+        fleet: ops,
+    }
+}
+
+fn test_settings() -> Settings {
+    Settings {
+        bucket: "lake".into(),
+        list_scan_budget: 3,
+        fresh_window_secs: 10,
+        gateway_url: "http://gateway.invalid".into(),
+        ai_gateway_url: "http://ai-gateway.invalid".into(),
+        lease_secs: 30,
+        job_token_ttl_secs: 600,
+        deployment_mode: crate::domain::DeploymentMode::Saas,
+        system_export_interval_secs: 0,
+        audit_retention_days: 90,
+        public_url: "http://lake.invalid".into(),
+        tenancy: TenancySettings {
+            platform_admins: vec!["root".into()],
+            bootstrap: Tenant::dev(),
+            hosts_hybrid: true,
+            version: "0.0.0-test".into(),
+            staff: Default::default(),
+        },
     }
 }

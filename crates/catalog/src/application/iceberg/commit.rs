@@ -131,6 +131,7 @@ impl IcebergService {
         for c in changes {
             let ns = namespace_name(&c.namespace)?;
             let (_, _, t) = resolve::table(uow.as_mut(), catalog, &ns, &c.table, true).await?;
+            crate::application::foreign::ensure_writable_table(&t)?;
             tables.push(t);
         }
         Ok(tables)

@@ -121,6 +121,14 @@ pub struct PlatformLinkConfig {
 pub struct TenancyConfig {
     /// LAKE_PLATFORM_ADMINS: names a `devplatform:` token may carry.
     pub platform_admins: Vec<String>,
+    /// Phase 11 staff roles: LAKE_PLATFORM_BILLING_ADMINS,
+    /// LAKE_PLATFORM_SUPPORT, LAKE_PLATFORM_VIEWERS (comma-separated).
+    pub billing_admins: Vec<String>,
+    pub support_staff: Vec<String>,
+    pub platform_viewers: Vec<String>,
+    /// LAKE_PLATFORM_OPS_SECS (default 60; 0 = no usage rollup, agent
+    /// snapshot or closure pass).
+    pub ops_tick_secs: u64,
     /// LAKE_ACCOUNT_NAME (default dev): the bootstrap account.
     pub account_name: String,
     /// LAKE_MANAGED_AGENTS: identities of the managed data plane's agents.
@@ -144,6 +152,12 @@ fn tenancy_from_env(mode: DeploymentMode) -> Result<TenancyConfig> {
     };
     Ok(TenancyConfig {
         platform_admins: list("LAKE_PLATFORM_ADMINS"),
+        billing_admins: list("LAKE_PLATFORM_BILLING_ADMINS"),
+        support_staff: list("LAKE_PLATFORM_SUPPORT"),
+        platform_viewers: list("LAKE_PLATFORM_VIEWERS"),
+        ops_tick_secs: var_or("LAKE_PLATFORM_OPS_SECS", "60")
+            .parse()
+            .context("LAKE_PLATFORM_OPS_SECS")?,
         account_name: var_or("LAKE_ACCOUNT_NAME", "dev"),
         managed_agents: list("LAKE_MANAGED_AGENTS"),
         platform,

@@ -71,13 +71,35 @@ pub(crate) async fn load(core: &Core, id: Uuid) -> AppResult<Account> {
         .ok_or_else(|| AppError::not_found(Missing::Account, id))
 }
 
-/// PERMISSION_DENIED for every call of a suspended account (AC-TEN-03).
+/// PERMISSION_DENIED for every call of a suspended or deleted account
+/// (AC-TEN-03, platform_operations.lifecycle).
 pub fn require_active(account: &Account) -> AppResult<()> {
     if account.is_active() {
         return Ok(());
     }
     Err(AppError::PermissionDenied(format!(
-        "PERMISSION_DENIED: account {} is suspended.",
+        "PERMISSION_DENIED: account {} is {}.",
+        account.name,
+        account.status.as_str()
+    )))
+}
+
+/// PERMISSION_DENIED for a write of a closing account: it is read-only for
+/// its export window (platform_operations.lifecycle). `reads` are the
+/// operations that only read although not sent as GET or HEAD.
+pub fn require_writable(account: &Account, method: &str, operation: &str) -> AppResult<()> {
+    const READS: [&str; 4] = [
+        "generateTemporaryTableCredentials",
+        "createDataToken",
+        "getEffectivePermissions",
+        "resolvePolicies",
+    ];
+    let read = matches!(method, "GET" | "HEAD") || READS.contains(&operation);
+    if !account.is_read_only() || read {
+        return Ok(());
+    }
+    Err(AppError::PermissionDenied(format!(
+        "PERMISSION_DENIED: account {} is closing and read-only until its export window ends.",
         account.name
     )))
 }

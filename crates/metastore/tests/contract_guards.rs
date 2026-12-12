@@ -22,6 +22,7 @@ use lake_metastore::adapters::http::all_routes;
 use lake_metastore::adapters::http::audit::{audited_bodies, operation_services};
 use lake_metastore::adapters::http::gate::OPERATION_PRODUCTS;
 use lake_metastore::application::authz::all_operations;
+use lake_metastore::domain::platform_ops::staff::StaffRole;
 use lake_metastore::domain::system_tables::SYSTEM_TABLES;
 use lake_metastore::domain::{AclLevel, JobKind, JobStatus};
 use serde_yaml::Value;
@@ -139,7 +140,15 @@ fn admin_scopes_and_bindings_match_the_business_spec() {
         scopes.insert(s["type"].as_str().unwrap().into(), strings(&s["levels"]));
     }
     let mut ours: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for l in AdminLevel::ALL {
+    // The platform scope's levels are the phase 11 staff roles.
+    ours.insert(
+        "platform".into(),
+        StaffRole::ALL.iter().map(|r| r.as_str().into()).collect(),
+    );
+    for l in AdminLevel::ALL
+        .into_iter()
+        .filter(|l| l.scope() != "platform")
+    {
         ours.entry(l.scope().into())
             .or_default()
             .push(l.name().into());

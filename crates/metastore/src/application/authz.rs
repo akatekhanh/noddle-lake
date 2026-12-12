@@ -7,7 +7,7 @@
 use lake_catalog::application::access;
 use lake_kernel::application::authz::OperationChecks;
 use lake_kernel::application::{AppResult, Declaration};
-use lake_kernel::domain::{AdminLevel, AuthzKind};
+use lake_kernel::domain::AuthzKind;
 
 use crate::domain::ai::{ServingLevel, VectorLevel};
 use crate::domain::compute::ComputeLevel;
@@ -234,14 +234,16 @@ pub const IDENTITY_OPERATION_CHECKS: OperationChecks = &[
 
 /// The platform plane's operations (ADR-024): their callers hold nothing
 /// in any account, so no workspace gate runs and nothing is asked of an
-/// authorization store. `check platform PLATFORM_ADMIN` is answered from
-/// LAKE_PLATFORM_ADMINS; the deployments operations authenticate a byoc
-/// deployment's token and need nothing more.
+/// authorization store. `check platform <staff role>` is answered from the
+/// staff lists (LAKE_PLATFORM_ADMINS and, phase 11, the other roles'
+/// lists; platform::staff); the deployments operations authenticate a byoc
+/// deployment's token and need nothing more. Phase 11's own platform
+/// operations are platform::STAFF_OPERATION_CHECKS.
 pub const PLATFORM_OPERATION_CHECKS: OperationChecks = &[
     ("getPlatformPrincipal", &["authenticated"]),
-    ("listAccounts", &["check platform PLATFORM_ADMIN"]),
+    ("listAccounts", &["check platform VIEWER"]),
     ("createAccount", &["check platform PLATFORM_ADMIN"]),
-    ("getAccount", &["check platform PLATFORM_ADMIN"]),
+    ("getAccount", &["check platform VIEWER"]),
     ("updateAccount", &["check platform PLATFORM_ADMIN"]),
     ("getDeploymentRecord", &["authenticated"]),
     ("reportDeploymentHealth", &["authenticated"]),
@@ -265,10 +267,10 @@ pub fn relation_of(object_type: Option<AuthzKind>, permission: &str) -> Option<S
         Some(AuthzKind::VectorSearchEndpoint) => {
             Some(VectorLevel::parse(permission).ok()?.check_relation())
         }
-        // Never asked of a store: LAKE_PLATFORM_ADMINS answers it.
+        // Never asked of a store: the staff lists answer it.
         Some(AuthzKind::Platform) => {
-            let level = AdminLevel::parse(permission).ok()?;
-            (level == AdminLevel::PlatformAdmin).then(|| level.check_relation())
+            let role = crate::domain::platform_ops::staff::StaffRole::parse(permission).ok()?;
+            Some(role.check_relation())
         }
         Some(kind @ (AuthzKind::ComputePolicy | AuthzKind::SecretScope | AuthzKind::Tokens)) => {
             crate::domain::wsobjects::check_relation(kind, permission)
@@ -279,30 +281,28 @@ pub fn relation_of(object_type: Option<AuthzKind>, permission: &str) -> Option<S
 
 /// The declaration of operation `op` of this crate.
 pub fn declaration(op: &'static str) -> AppResult<Declaration> {
+    let account_ops = super::platform::ACCOUNT_OPERATION_CHECKS;
     let table = if IDENTITY_OPERATION_CHECKS.iter().any(|(o, _)| *o == op) {
         IDENTITY_OPERATION_CHECKS
+    } else if account_ops.iter().any(|(o, _)| *o == op) {
+        account_ops
     } else {
         OPERATION_CHECKS
     };
     Declaration::find(table, op, relation_of)
 }
 
-/// Whether `op` is a platform-plane operation (PLATFORM_OPERATION_CHECKS).
-pub fn is_platform_operation(op: &str) -> bool {
-    PLATFORM_OPERATION_CHECKS.iter().any(|(o, _)| *o == op)
+/// Every platform-plane operation: tenancy's and phase 11's.
+pub fn platform_operations()
+-> impl Iterator<Item = &'static (&'static str, &'static [&'static str])> {
+    PLATFORM_OPERATION_CHECKS
+        .iter()
+        .chain(super::platform::STAFF_OPERATION_CHECKS)
 }
 
-/// Whether platform operation `op` declares `check platform PLATFORM_ADMIN`.
-pub fn needs_platform_admin(op: &str) -> AppResult<bool> {
-    let (_, checks) = PLATFORM_OPERATION_CHECKS
-        .iter()
-        .find(|(o, _)| *o == op)
-        .ok_or_else(|| {
-            lake_kernel::application::AppError::Internal(anyhow::anyhow!(
-                "{op} is not a platform operation"
-            ))
-        })?;
-    Ok(checks.contains(&"check platform PLATFORM_ADMIN"))
+/// Whether `op` is a platform-plane operation.
+pub fn is_platform_operation(op: &str) -> bool {
+    platform_operations().any(|(o, _)| *o == op)
 }
 
 /// Every operation the metastore serves with its x-authz: the catalog's,
@@ -312,7 +312,8 @@ pub fn all_operations() -> impl Iterator<Item = &'static (&'static str, &'static
         .iter()
         .chain(OPERATION_CHECKS)
         .chain(IDENTITY_OPERATION_CHECKS)
-        .chain(PLATFORM_OPERATION_CHECKS)
+        .chain(super::platform::ACCOUNT_OPERATION_CHECKS)
+        .chain(platform_operations())
 }
 
 #[cfg(test)]

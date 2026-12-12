@@ -12,6 +12,7 @@ use lake_kernel::domain::principal::SYSTEM_PRINCIPAL;
 
 use super::JobKind;
 use super::audit::AuditEvent;
+use super::platform_ops::usage::UsageRecord;
 use super::system_tables::{MAX_EXPORT_ROWS, SystemSource, SystemTable};
 
 /// A job as lakeflow.job_runs records it: its latest state.
@@ -198,6 +199,40 @@ fn statement_cue_row(c: &StatementCue) -> Map<String, Value> {
     pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect()
 }
 
+/// One usage record as system.billing.usage holds it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BilledUsage {
+    pub record: UsageRecord,
+    pub recorded_at: DateTime<Utc>,
+}
+
+fn json_text(m: &Map<String, Value>) -> Value {
+    Value::String(Value::Object(m.clone()).to_string())
+}
+
+fn usage_row(u: &BilledUsage) -> Map<String, Value> {
+    let r = &u.record;
+    let micros = (r.quantity * 1e6).round();
+    let pairs = [
+        ("record_id", json!(r.id.to_string())),
+        ("account_id", json!(r.account_id.to_string())),
+        ("workspace_id", opt(r.workspace_id)),
+        ("usage_hour", ts(r.usage_hour)),
+        ("meter", json!(r.meter.as_str())),
+        ("unit", json!(r.meter.unit())),
+        ("usage_quantity_micros", json!(micros as i64)),
+        ("product", opt(r.meter.product().map(|p| p.as_str()))),
+        ("compute_id", opt(r.compute_id)),
+        ("job_id", opt(r.job_id)),
+        ("run_as", opt(r.run_as.as_ref())),
+        ("usage_keys", json_text(&r.keys)),
+        ("custom_tags", json_text(&r.tags)),
+        ("source", json!(r.source.as_str())),
+        ("recorded_at", ts(u.recorded_at)),
+    ];
+    pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect()
+}
+
 /// The source rows of one batch, as the store returned them.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SourceRows {
@@ -209,6 +244,8 @@ pub enum SourceRows {
     /// query.history: ids only; the agent writes the rows from the data
     /// plane's statement log.
     Statements(Vec<StatementCue>),
+    /// billing.usage: the account's usage records (M1).
+    BillingUsage(Vec<BilledUsage>),
 }
 
 impl SourceRows {
@@ -232,6 +269,9 @@ impl SourceRows {
             }
             (SourceRows::Statements(cues), SystemSource::QueryHistory) => {
                 cues.iter().map(statement_cue_row).collect()
+            }
+            (SourceRows::BillingUsage(records), SystemSource::BillingUsage) => {
+                records.iter().map(usage_row).collect()
             }
             _ => {
                 return Err(DomainError::Invalid(format!(

@@ -17,6 +17,7 @@ mod cleanups;
 mod computes;
 mod data_planes;
 mod fleet;
+mod foreign;
 mod grants;
 mod groups;
 mod identity;
@@ -29,10 +30,14 @@ mod oltp;
 mod oltp_daily;
 mod outbox;
 mod outbox_retry;
+mod platform_fleet;
+mod platform_records;
+mod platform_usage;
 mod policies;
 mod queue;
 mod secret_tombstones;
 mod system;
+mod system_usage;
 mod tables;
 mod workflow_runs;
 mod workflow_schedule;
@@ -54,8 +59,12 @@ pub use ai_fleet::PgAiFleet;
 pub use audit::PgAuditLog;
 pub use data_planes::PgDataPlanes;
 pub use fleet::PgComputeFleet;
+pub use foreign::PgForeignSyncQueue;
 pub use oltp_daily::PgOltpFleet;
 pub use outbox::PgOutboxRelay;
+pub use platform_fleet::PgFleetRecords;
+pub use platform_records::PgStaffRecords;
+pub use platform_usage::PgUsageLedger;
 pub use queue::PgJobQueue;
 pub use secret_tombstones::PgSecretTombstones;
 pub use system::PgSystemTables;
@@ -94,6 +103,14 @@ pub async fn connect(database_url: &str) -> anyhow::Result<PgPool> {
 pub async fn connect_scheduler(database_url: &str) -> anyhow::Result<PgPool> {
     let opts: PgConnectOptions = database_url.parse().context("LAKE_DATABASE_URL")?;
     pool_as(opts, "SET ROLE lake_scheduler", 4).await
+}
+
+/// A pool for the platform plane's own records (role lake_platform,
+/// migration 0026: schema `platform`, which the tenant roles cannot reach).
+/// Only the platform services use it. Call after `connect`.
+pub async fn connect_platform(database_url: &str) -> anyhow::Result<PgPool> {
+    let opts: PgConnectOptions = database_url.parse().context("LAKE_DATABASE_URL")?;
+    pool_as(opts, "SET ROLE lake_platform", 4).await
 }
 
 async fn pool_as(
@@ -201,6 +218,9 @@ impl CatalogUnitOfWork for PgUnitOfWork {
         self
     }
     fn objects(&mut self) -> &mut dyn lake_catalog::ports::ObjectRepository {
+        self
+    }
+    fn foreign(&mut self) -> &mut dyn lake_catalog::ports::ForeignRepository {
         self
     }
 }

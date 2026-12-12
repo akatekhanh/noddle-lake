@@ -95,6 +95,7 @@ impl VectorService {
         let run = EngineRun {
             sql,
             catalogs: vec![session.catalog.clone()],
+            foreign: vec![],
             catalog_token: session.catalog_token.clone(),
             row_limit: MAX_SCAN_ROWS,
             threads: None,

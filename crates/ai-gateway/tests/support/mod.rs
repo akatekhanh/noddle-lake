@@ -34,7 +34,7 @@ use lake_ai_gateway::ports::{
 use lake_query_gateway::adapters::cors::CorsPolicy;
 use lake_query_gateway::adapters::secret_files::{SecretFiles, SecretKey};
 use lake_query_gateway::application::gate::TokenGate;
-use lake_query_gateway::domain::secrets::Namespace;
+use lake_query_gateway::domain::secrets::{KeyOwner, Namespace, Stamp};
 use lake_query_gateway::domain::statements::Rows;
 use lake_query_gateway::ports::warehouse::{EngineFailure, EngineOutput};
 
@@ -254,7 +254,15 @@ fn provider_keys(dir: &std::path::Path, connection: Uuid) -> StoreKeys {
     let store_key = SecretKey::parse(&"ab".repeat(32)).unwrap();
     let store = SecretFiles::new(dir.join("secrets"), &store_key);
     store
-        .write_now(&Namespace::Connection(connection), API_KEY, SECRET, 1)
+        .write_now(
+            &Namespace::Connection(connection),
+            API_KEY,
+            SECRET,
+            Stamp {
+                owner: KeyOwner::Account(Uuid::new_v4()),
+                updated_at: 1,
+            },
+        )
         .unwrap();
     StoreKeys::new(Some(store))
 }

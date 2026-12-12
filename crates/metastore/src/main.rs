@@ -30,8 +30,11 @@ use lake_metastore::adapters::timezone::SystemTimeZones;
 use lake_metastore::adapters::tokens::HmacTokens;
 use lake_metastore::application::bootstrap::Admins;
 use lake_metastore::application::tenancy::provisioning::BootstrapAccount;
-use lake_metastore::application::{Deps, Services, Settings, TenancyPorts, TenancySettings};
+use lake_metastore::application::{
+    Deps, PlatformPorts, Services, Settings, TenancyPorts, TenancySettings,
+};
 use lake_metastore::config::{Config, DeploymentMode, PlatformLinkConfig, S3Config, StorageConfig};
+use lake_metastore::domain::platform_ops::staff::StaffDirectory;
 use lake_metastore::domain::tenancy::{bootstrap_account_id, bootstrap_workspace_id};
 use lake_metastore::ports::{AccountStore, DataPlaneStore, UnitOfWorkFactory};
 
@@ -54,6 +57,12 @@ fn tenancy_settings(cfg: &Config) -> TenancySettings {
         bootstrap: bootstrap_tenant(cfg),
         hosts_hybrid: cfg.hybrid_grant_key.is_some(),
         version: env!("CARGO_PKG_VERSION").to_string(),
+        staff: StaffDirectory {
+            platform_admins: Vec::new(),
+            billing_admins: cfg.tenancy.billing_admins.clone(),
+            support: cfg.tenancy.support_staff.clone(),
+            viewers: cfg.tenancy.platform_viewers.clone(),
+        },
     }
 }
 
@@ -351,6 +360,35 @@ fn spawn_scheduler_loops(services: &Arc<Services>, cfg: &Config) {
     spawn_workflow_tick(services.clone(), cfg.scheduler.workflow_tick_secs);
     spawn_backups(services.clone());
     spawn_vector_follow(services.clone(), cfg.scheduler.vector_follow_secs);
+    spawn_platform_ops(services.clone(), cfg.tenancy.ops_tick_secs);
+}
+
+/// Every LAKE_PLATFORM_OPS_SECS on the platform plane: usage rollup, agent
+/// status snapshot, closures past their export window (phase 11; 0: off).
+fn spawn_platform_ops(services: Arc<Services>, every_secs: u64) {
+    if every_secs == 0 || !services.platform.serves_platform() {
+        return;
+    }
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(Duration::from_secs(every_secs));
+        loop {
+            ticker.tick().await;
+            let done = services.ops.tick().await;
+            match done.rollup {
+                Ok(0) => {}
+                Ok(n) => tracing::info!(records = n, "usage rollup"),
+                Err(e) => tracing::warn!(error = %e, "usage rollup failed"),
+            }
+            if let Err(e) = done.snapshot {
+                tracing::warn!(error = %e, "agent status snapshot failed");
+            }
+            match done.deleted {
+                Ok(0) => {}
+                Ok(n) => tracing::info!(accounts = n, "closed accounts deleted (purge stub)"),
+                Err(e) => tracing::warn!(error = %e, "closure pass failed"),
+            }
+        }
+    });
 }
 
 /// Every LAKE_VECTOR_FOLLOW_SECS, queue syncs of continuous vector indexes
@@ -380,6 +418,33 @@ fn init_tracing() {
         .init();
 }
 
+fn hmac_tokens(cfg: &Config) -> HmacTokens {
+    HmacTokens::new(
+        cfg.scheduler.token_key.as_deref(),
+        cfg.scheduler.data_token_key.as_deref(),
+    )
+}
+
+/// The system tables' store and the platform plane's records (phase 11):
+/// schema `platform` as lake_platform (its own pool); the tenant sources
+/// and data planes as lake_scheduler.
+async fn platform_stores(
+    cfg: &Config,
+    scheduler: sqlx::PgPool,
+) -> anyhow::Result<(Arc<PgSystemTables>, PlatformPorts)> {
+    let platform = postgres::connect_platform(&cfg.database_url).await?;
+    let system = Arc::new(PgSystemTables::new(scheduler.clone(), platform.clone()));
+    let ports = PlatformPorts {
+        usage: Arc::new(postgres::PgUsageLedger::new(
+            scheduler.clone(),
+            platform.clone(),
+        )),
+        staff: Arc::new(postgres::PgStaffRecords::new(platform.clone())),
+        fleet: Arc::new(postgres::PgFleetRecords::new(platform, scheduler)),
+    };
+    Ok((system, ports))
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     init_tracing();
@@ -399,11 +464,9 @@ async fn main() -> anyhow::Result<()> {
     let uow: Arc<dyn UnitOfWorkFactory> = Arc::new(PgUnitOfWorkFactory::new(pool.clone()));
     let storage = storage(&cfg, accounts.clone(), planes.clone(), uow.clone()).await?;
     let relay = Arc::new(PgOutboxRelay::new(pool.clone(), fga.clone()));
-    let tokens = Arc::new(HmacTokens::new(
-        cfg.scheduler.token_key.as_deref(),
-        cfg.scheduler.data_token_key.as_deref(),
-    ));
+    let tokens = Arc::new(hmac_tokens(&cfg));
 
+    let (system, platform) = platform_stores(&cfg, scheduler_pool.clone()).await?;
     let registry = Arc::new(AgentRegistry::new());
     let services = Arc::new(Services::new(Deps {
         uow,
@@ -422,8 +485,10 @@ async fn main() -> anyhow::Result<()> {
         workflow_schedule: Arc::new(PgWorkflowSchedule::new(scheduler_pool.clone())),
         ai_fleet: Arc::new(postgres::PgAiFleet::new(scheduler_pool.clone())),
         secret_tombstones: Arc::new(postgres::PgSecretTombstones::new(scheduler_pool.clone())),
+        foreign_sync: Arc::new(postgres::PgForeignSyncQueue::new(scheduler_pool.clone())),
         zones: Arc::new(SystemTimeZones),
-        system: Arc::new(PgSystemTables::new(scheduler_pool)),
+        system,
+        platform,
         tenancy: TenancyPorts {
             accounts,
             planes,

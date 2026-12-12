@@ -29,6 +29,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::phase9::{AUDITED_BODIES9, SERVICES9};
+use super::phase11::{AUDITED_BODIES11, SERVICES11};
 use super::{AppState, all_routes};
 use crate::application::audit::AuditRecord;
 use crate::domain::audit::{UNKNOWN, request_params, user_agent};
@@ -244,12 +245,15 @@ impl AuditSlot {
 
 /// Every operation whose request body is audited (phase 9 included).
 pub fn audited_bodies() -> impl Iterator<Item = &'static &'static str> {
-    AUDITED_BODIES.iter().chain(AUDITED_BODIES9)
+    AUDITED_BODIES
+        .iter()
+        .chain(AUDITED_BODIES9)
+        .chain(AUDITED_BODIES11)
 }
 
 /// operationId -> first tag of every operation (phase 9 included).
 pub fn operation_services() -> impl Iterator<Item = &'static (&'static str, &'static str)> {
-    OPERATION_SERVICES.iter().chain(SERVICES9)
+    OPERATION_SERVICES.iter().chain(SERVICES9).chain(SERVICES11)
 }
 
 /// The operation a matched route and method serve (the admission gate).

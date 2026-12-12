@@ -27,6 +27,7 @@ pub async fn get_platform_principal(
     Ok(Json(PlatformPrincipalDto {
         name: me.name,
         platform_admin: me.platform_admin,
+        roles: me.roles.iter().map(|r| r.as_str()).collect(),
     }))
 }
 

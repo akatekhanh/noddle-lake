@@ -153,6 +153,7 @@ impl SystemService {
             storage_root: self.core.layout.catalog_root(id),
             isolation_mode: IsolationMode::Open,
             owner_subject: Some(user(SYSTEM_PRINCIPAL)),
+            foreign: None,
             audit: Audit::new(SYSTEM_PRINCIPAL, self.core.now()),
         };
         match uow.catalogs().insert_catalog(&catalog).await {

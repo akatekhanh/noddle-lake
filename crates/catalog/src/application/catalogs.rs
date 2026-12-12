@@ -26,6 +26,11 @@ pub struct CreateCatalog {
     pub comment: Option<String>,
     pub properties: BTreeMap<String, String>,
     pub storage_root: Option<String>,
+    /// Federation (ADR-032): makes a foreign catalog over this POSTGRESQL
+    /// or MYSQL connection.
+    pub connection_name: Option<String>,
+    /// Foreign catalogs only: `database`, the remote database to mirror.
+    pub options: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -90,7 +95,7 @@ pub(super) struct TablesPage<'a> {
 
 #[derive(Clone)]
 pub struct CatalogService {
-    core: Arc<Core>,
+    pub(super) core: Arc<Core>,
 }
 
 impl CatalogService {
@@ -145,6 +150,14 @@ impl CatalogService {
                 "INVALID_PARAMETER_VALUE: storage_root is not supported; catalogs use managed storage (phase 1)",
             ));
         }
+        if req.connection_name.is_some() {
+            return self.create_foreign(&g, p, name, req).await;
+        }
+        if !req.options.is_empty() {
+            return Err(AppError::invalid(
+                "INVALID_PARAMETER_VALUE: options are for foreign catalogs; set connection_name too",
+            ));
+        }
         let mut uow = self.core.begin(p.tenant).await?;
         let ms = resolve::metastore(uow.as_mut()).await?;
         let create = AccessPath::Create(SecurableKind::Catalog);
@@ -160,6 +173,7 @@ impl CatalogService {
             isolation_mode: IsolationMode::Open,
             // RelationTuple::owner below writes the creator as a user.
             owner_subject: Some(user(&p.name)),
+            foreign: None,
             audit: Audit::new(&p.name, self.core.deps.clock.now()),
         };
         uow.catalogs().insert_catalog(&catalog).await?;
@@ -268,6 +282,7 @@ impl CatalogService {
         super::system::ensure_writable(&req.catalog_name, p)?;
         let mut uow = self.core.begin(p.tenant).await?;
         let c = resolve::catalog(uow.as_mut(), &req.catalog_name).await?;
+        super::foreign::ensure_writable(&c)?;
         let create = AccessPath::Create(SecurableKind::Schema);
         access::require(&g, create, Target::of(SecurableKind::Catalog, c.id)).await?;
         let id = self.core.deps.ids.new_id();

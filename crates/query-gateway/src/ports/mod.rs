@@ -2,6 +2,7 @@
 //! serving engine; `warehouse` holds what the statement and credential
 //! services need besides.
 
+pub mod foreign;
 pub mod secrets;
 pub mod warehouse;
 

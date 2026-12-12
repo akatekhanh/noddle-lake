@@ -7,6 +7,8 @@ use crate::sql::literal;
 
 /// Extensions the worker loads explicitly (autoload is off). Pre-staged and
 /// signed in production (ADR-006); INSTALL is a no-op when already present.
+/// The federation scanners (ADR-032) are pinned with them in
+/// `federation::FEDERATION_EXTENSIONS` and loaded only for foreign catalogs.
 pub const EXTENSIONS: &[&str] = &["parquet", "avro", "httpfs", "iceberg"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]

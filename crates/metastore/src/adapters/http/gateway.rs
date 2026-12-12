@@ -58,7 +58,7 @@ pub(super) fn text<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
 }
 
 /// The gateway's service token must be valid.
-fn gateway(s: &AppState, headers: &HeaderMap) -> AppResult<()> {
+pub(super) fn gateway(s: &AppState, headers: &HeaderMap) -> AppResult<()> {
     let token = text(headers, SERVICE_HEADER).ok_or_else(|| {
         AppError::Unauthenticated("the gateway's service token is required".into())
     })?;

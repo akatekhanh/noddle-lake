@@ -6,15 +6,16 @@ import { usePlatformPrincipal } from "@/features/platform/queries";
 import { endPlatformSession } from "@/lib/session/session-actions";
 
 /**
- * A calm page for a signed-in name that is not a platform admin
- * (getPlatformPrincipal), instead of a refusal on every call. While the
+ * A calm page for a signed-in name that holds no staff role (platform
+ * admin, billing admin, support or viewer; getPlatformPrincipal), instead
+ * of a refusal on every call. While the
  * answer loads, or when the call fails, the pages render as usual: the
  * server checks every call regardless.
  */
 export function PlatformGate({ children }: { children: ReactNode }) {
   const me = usePlatformPrincipal();
   if (me.isPending) return null;
-  if (me.data && !me.data.platform_admin) {
+  if (me.data && !me.data.platform_admin && me.data.roles.length === 0) {
     return (
       <div className="mx-auto max-w-lg py-16">
         <EmptyState

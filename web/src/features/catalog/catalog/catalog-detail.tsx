@@ -1,13 +1,14 @@
 "use client";
 
-import { Library, Plus } from "lucide-react";
+import { Cable, Library, Plus } from "lucide-react";
 import { useState } from "react";
 import { Button, Chip, PageHeader, Skeleton, TabPanel, Tabs } from "@/components/kit";
 import { PermissionsPanel } from "@/features/permissions/permissions-panel";
 import { useEffectivePermissions } from "@/features/permissions/queries";
 import { holdsPrivilege } from "@/features/permissions/privileges";
 import { formatTimestamp } from "@/lib/format";
-import { DetailsList } from "../shared/details-list";
+import { foreignSource } from "../foreign/foreign-catalog";
+import { DetailsList, type DetailItem } from "../shared/details-list";
 import { QueryFailure } from "../shared/query-state";
 import { useDetailTab } from "../shared/use-detail-tab";
 import { useCatalog } from "../queries";
@@ -24,7 +25,9 @@ export function CatalogDetail({ catalog }: { catalog: string }) {
   const [tab, setTab] = useDetailTab(TABS, "schemas");
   const [creating, setCreating] = useState(false);
   const system = isSystemCatalog(info.data);
-  const canCreateSchema = !system && holdsPrivilege(effective.data, "CREATE SCHEMA");
+  const foreign = foreignSource(info.data);
+  // Foreign catalogs mirror a remote database: their schemas come from it, never from here.
+  const canCreateSchema = !system && !foreign && holdsPrivilege(effective.data, "CREATE SCHEMA");
 
   if (info.isError) {
     return (
@@ -50,6 +53,12 @@ export function CatalogDetail({ catalog }: { catalog: string }) {
                 Owner <span className="font-medium text-ink">{data.owner}</span>
               </span>
               {system ? <SystemChip /> : null}
+              {foreign ? (
+                <Chip tone="accent">
+                  <Cable aria-hidden className="mr-1 inline size-3" />
+                  Foreign · {foreign.connection}/{foreign.database}
+                </Chip>
+              ) : null}
               <Chip tone={data.isolation_mode === "ISOLATED" ? "accent" : "neutral"}>
                 {data.isolation_mode === "ISOLATED" ? "Isolated" : "Open to all workspaces"}
               </Chip>
@@ -89,12 +98,13 @@ export function CatalogDetail({ catalog }: { catalog: string }) {
               items={[
                 { label: "Name", value: data.name },
                 { label: "Owner", value: data.owner },
-                { label: "Type", value: system ? "System catalog (read-only)" : "Managed catalog" },
+                { label: "Type", value: system ? "System catalog (read-only)" : foreign ? "Foreign catalog (read-only)" : "Managed catalog" },
+                ...foreignItems(foreign),
                 { label: "Isolation", value: data.isolation_mode === "ISOLATED" ? "Isolated" : "Open" },
                 { label: "Created", value: `${formatTimestamp(data.created_at)} by ${data.created_by ?? "-"}` },
                 { label: "Updated", value: data.updated_at ? `${formatTimestamp(data.updated_at)} by ${data.updated_by ?? "-"}` : "-" },
                 { label: "Catalog id", value: data.id, mono: true },
-                { label: "Storage location", value: data.storage_location, mono: true },
+                ...(foreign ? [] : [{ label: "Storage location", value: data.storage_location, mono: true }]),
               ]}
             />
           ) : (
@@ -109,4 +119,13 @@ export function CatalogDetail({ catalog }: { catalog: string }) {
       <CreateSchemaDialog catalog={catalog} open={creating} onOpenChange={setCreating} />
     </>
   );
+}
+
+/** A foreign catalog's connection and remote database (ADR-032). */
+function foreignItems(foreign: ReturnType<typeof foreignSource>): DetailItem[] {
+  if (!foreign) return [];
+  return [
+    { label: "Connection", value: foreign.connection, mono: true },
+    { label: "Database", value: foreign.database, mono: true },
+  ];
 }

@@ -7,6 +7,8 @@ pub mod access;
 pub mod bindings;
 pub mod catalogs;
 pub mod credentials;
+pub mod foreign;
+pub mod foreign_listing;
 pub mod iceberg;
 pub mod objects;
 pub mod permissions;

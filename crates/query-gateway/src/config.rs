@@ -54,6 +54,9 @@ pub struct GatewayConfig {
     /// Seconds between sweeps of deleted scopes' and connections' values
     /// (`LAKE_SECRET_SWEEP_SECS`, default 60; 0 = off).
     pub secret_sweep_secs: u64,
+    /// Seconds between claims of foreign catalog listings (ADR-032;
+    /// `LAKE_FOREIGN_SYNC_SECS`, default 5; 0 = off).
+    pub foreign_sync_secs: u64,
 }
 
 impl std::fmt::Debug for GatewayConfig {
@@ -70,6 +73,7 @@ impl std::fmt::Debug for GatewayConfig {
             .field("secret_dir", &self.secret_dir)
             .field("secret_key_file", &self.secret_key_file.is_some())
             .field("secret_sweep_secs", &self.secret_sweep_secs)
+            .field("foreign_sync_secs", &self.foreign_sync_secs)
             .finish_non_exhaustive()
     }
 }
@@ -93,6 +97,7 @@ impl GatewayConfig {
             secret_dir: or("LAKE_SECRET_STORE_DIR", ".local/run/secrets").into(),
             secret_key_file: get("LAKE_SECRET_STORE_KEY_FILE").map(PathBuf::from),
             secret_sweep_secs: seconds(get("LAKE_SECRET_SWEEP_SECS"), 60)?,
+            foreign_sync_secs: seconds(get("LAKE_FOREIGN_SYNC_SECS"), 5)?,
         })
     }
 }

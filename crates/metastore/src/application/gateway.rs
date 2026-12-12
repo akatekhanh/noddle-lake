@@ -83,7 +83,7 @@ pub struct DatabaseSession {
 
 #[derive(Clone)]
 pub struct GatewayService {
-    core: Arc<Core>,
+    pub(super) core: Arc<Core>,
 }
 
 const NO_USE_WAREHOUSE: &str = "PERMISSION_DENIED: you do not have CAN_USE on this warehouse.";
@@ -122,7 +122,11 @@ impl GatewayService {
     }
 
     /// The token's principal name: recorded when its data token was minted.
-    async fn principal(&self, uow: &mut dyn UnitOfWork, caller: &TokenCaller) -> AppResult<String> {
+    pub(super) async fn principal(
+        &self,
+        uow: &mut dyn UnitOfWork,
+        caller: &TokenCaller,
+    ) -> AppResult<String> {
         uow.principals()
             .name_of(caller.principal_id)
             .await?

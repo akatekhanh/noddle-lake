@@ -102,7 +102,8 @@ pub(super) async fn drive_tenancy(
                 .await
                 .map(drop)
         }
-        _ => return None,
+        // Phase 11: the account console's platform operations.
+        _ => return super::platform_ops::drive_platform_ops(h, op, p).await,
     })
 }
 

@@ -4,6 +4,7 @@
 
 pub mod credentials;
 pub mod engine_text;
+pub mod federation;
 pub mod guard;
 pub mod mart;
 pub mod policy;

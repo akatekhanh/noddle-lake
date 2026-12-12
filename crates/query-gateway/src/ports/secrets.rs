@@ -4,7 +4,7 @@
 //! the AI gateway's provider keys, jobs' connection options - read through
 //! `SecretStore` too.
 
-use crate::domain::secrets::Namespace;
+use crate::domain::secrets::{Namespace, Stamp};
 use uuid::Uuid;
 
 /// Why the store failed. Never carries a value, a key file or a path.
@@ -23,13 +23,14 @@ pub enum SecretStoreError {
 /// The data plane's secret values.
 #[async_trait::async_trait]
 pub trait SecretStore: Send + Sync {
-    /// Store or replace a value; `updated_at` is epoch ms.
+    /// Store or replace a value, sealed under the data key of
+    /// `stamp.owner` (`stamp.updated_at` is epoch ms).
     async fn put(
         &self,
         namespace: &Namespace,
         key: &str,
         value: &str,
-        updated_at: i64,
+        stamp: Stamp,
     ) -> Result<(), SecretStoreError>;
     /// The value, if stored.
     async fn get(
@@ -44,6 +45,17 @@ pub trait SecretStore: Send + Sync {
     /// Remove a whole namespace (its scope or connection was deleted);
     /// false when nothing was stored.
     async fn purge(&self, namespace: &Namespace) -> Result<bool, SecretStoreError>;
+}
+
+/// The store's per-account data keys (ADR-039). Destroying an account's
+/// key is crypto-shredding: every value sealed under it, and every copy of
+/// one in a backup, can no longer be opened with the plane key. Called by
+/// the account purge only (not wired while ADR-039 is open).
+#[async_trait::async_trait]
+pub trait SecretDataKeys: Send + Sync {
+    /// Destroy the account's data key and refuse to make a new one; true
+    /// when a key existed. Repeating it is harmless.
+    async fn shred_account(&self, account: Uuid) -> Result<bool, SecretStoreError>;
 }
 
 /// The control plane's record of a scope's key names (gateway channel

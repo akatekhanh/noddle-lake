@@ -55,8 +55,13 @@ async fn drive_uc(h: &Harness, op: &str, p: &Principal) -> Outcome {
         "getMetastoreSummary" => s.catalogs.metastore_summary(p).await.map(drop),
         "listCatalogs" => s.catalogs.list_catalogs(p, pg()).await.map(drop),
         "createCatalog" => {
+            // The foreign form (ADR-032) makes both declared checks: CREATE
+            // CATALOG on the metastore and CREATE FOREIGN CATALOG on the
+            // connection.
             let req = CreateCatalog {
                 name: "c9".into(),
+                connection_name: Some("conn1".into()),
+                options: [("database".to_string(), "app".to_string())].into(),
                 ..Default::default()
             };
             s.catalogs.create_catalog(p, req).await.map(drop)

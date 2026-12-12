@@ -22,12 +22,24 @@ use lake_kernel::domain::principal::SYSTEM_PRINCIPAL;
 
 pub struct PgSystemTables {
     pool: PgPool,
+    /// lake_platform: system.billing.usage's source, platform.usage_records
+    /// (migration 0026), which lake_scheduler cannot read.
+    platform: PgPool,
 }
 
 impl PgSystemTables {
-    /// `pool` must run as lake_scheduler (see `connect_scheduler`).
-    pub fn new(pool: PgPool) -> Self {
-        PgSystemTables { pool }
+    /// `pool` must run as lake_scheduler (see `connect_scheduler`),
+    /// `platform` as lake_platform (see `connect_platform`).
+    pub fn new(pool: PgPool, platform: PgPool) -> Self {
+        PgSystemTables { pool, platform }
+    }
+
+    /// The pool that reads a table's source.
+    fn source_pool(&self, table: &SystemTable) -> &PgPool {
+        match table.source {
+            SystemSource::BillingUsage => &self.platform,
+            _ => &self.pool,
+        }
     }
 }
 
@@ -46,6 +58,8 @@ fn source(table: &SystemTable) -> (&'static str, &'static str, &'static str) {
             "principal IS DISTINCT FROM $3 AND endpoint_id IN (SELECT id FROM serving_endpoints \
              WHERE (config->>'payload_logging')::boolean)",
         ),
+        // Every usage record; $3 is never NULL, so this keeps them all.
+        SystemSource::BillingUsage => ("platform.usage_records", "seq", "$3::text IS NOT NULL"),
     }
 }
 
@@ -55,6 +69,7 @@ fn excluded(table: &SystemTable) -> &'static str {
         SystemSource::JobRuns => EXPORT_KIND,
         // Only finished statements: a running one is cued once it ends.
         SystemSource::QueryHistory => "running",
+        SystemSource::BillingUsage => "",
     }
 }
 
@@ -128,6 +143,16 @@ impl PgSystemTables {
         .map_err(db_err)?;
         row.map(|(id, s)| Ok((id, JobStatus::parse(&s)?)))
             .transpose()
+    }
+
+    /// The account of an export job, from the job's own row.
+    async fn job_account(&self, job: Uuid) -> AppResult<Uuid> {
+        let (account,): (Uuid,) = sqlx::query_as("SELECT account_id FROM jobs WHERE id = $1")
+            .bind(job)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(db_err)?;
+        Ok(account)
     }
 
     async fn audit_rows(&self, job: Uuid, r: &ExportRange, n: usize) -> AppResult<SourceRows> {
@@ -233,11 +258,12 @@ impl PgSystemTables {
 #[async_trait]
 impl SystemTableStore for PgSystemTables {
     async fn accounts(&self) -> AppResult<Vec<Uuid>> {
-        let rows: Vec<(Uuid,)> =
-            sqlx::query_as("SELECT id FROM accounts WHERE status = 'active' ORDER BY id")
-                .fetch_all(&self.pool)
-                .await
-                .map_err(db_err)?;
+        let rows: Vec<(Uuid,)> = sqlx::query_as(
+            "SELECT id FROM accounts WHERE status IN ('trial', 'active', 'closing') ORDER BY id",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_err)?;
         Ok(rows.into_iter().map(|(id,)| id).collect())
     }
 
@@ -267,7 +293,7 @@ impl SystemTableStore for PgSystemTables {
             .bind(account)
             .bind(cursor)
             .bind(excluded(table))
-            .fetch_one(&self.pool)
+            .fetch_one(self.source_pool(table))
             .await
             .map_err(db_err)?;
         Ok(n)
@@ -286,6 +312,7 @@ impl SystemTableStore for PgSystemTables {
             SystemSource::JobRuns => "updated_at",
             SystemSource::QueryHistory => "changed_at",
             SystemSource::GatewayRequests => "at",
+            SystemSource::BillingUsage => "recorded_at",
         };
         let sql = format!(
             "SELECT {col}, {at} FROM {from} WHERE account_id = $1 AND {col} > $2 AND {keep} \
@@ -296,7 +323,7 @@ impl SystemTableStore for PgSystemTables {
             .bind(cursor)
             .bind(excluded(table))
             .bind(limit(n))
-            .fetch_all(&self.pool)
+            .fetch_all(self.source_pool(table))
             .await
             .map_err(db_err)
     }
@@ -307,6 +334,10 @@ impl SystemTableStore for PgSystemTables {
             SystemSource::JobRuns => self.run_rows(job, range, n).await,
             SystemSource::QueryHistory => self.statement_cues(job, range, n).await,
             SystemSource::GatewayRequests => self.gateway_cues(job, range, n).await,
+            SystemSource::BillingUsage => {
+                let account = self.job_account(job).await?;
+                super::system_usage::usage_rows(&self.platform, account, range, n).await
+            }
         }
     }
 

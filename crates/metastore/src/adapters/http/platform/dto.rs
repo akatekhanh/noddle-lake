@@ -174,6 +174,8 @@ impl From<UpdateAccountDto> for AccountChange {
 pub struct PlatformPrincipalDto {
     pub name: String,
     pub platform_admin: bool,
+    /// Phase 11 staff roles (draft: getPlatformPrincipal).
+    pub roles: Vec<&'static str>,
 }
 
 #[derive(Deserialize)]

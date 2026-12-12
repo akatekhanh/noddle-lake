@@ -8,29 +8,55 @@ use uuid::Uuid;
 use super::DeploymentMode;
 use lake_kernel::domain::DomainError;
 
-/// business-spec tenancy.account_statuses.
+/// business-spec tenancy.account_statuses and, from phase 11,
+/// platform_operations.lifecycle.states.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AccountStatus {
+    Trial,
     Active,
     Suspended,
+    /// Closure confirmed: read-only for the export window.
+    Closing,
+    /// Past the export window; its data is purged (a stub in this phase).
+    Deleted,
 }
 
 impl AccountStatus {
+    pub const ALL: [AccountStatus; 5] = [
+        AccountStatus::Trial,
+        AccountStatus::Active,
+        AccountStatus::Suspended,
+        AccountStatus::Closing,
+        AccountStatus::Deleted,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
+            AccountStatus::Trial => "trial",
             AccountStatus::Active => "active",
             AccountStatus::Suspended => "suspended",
+            AccountStatus::Closing => "closing",
+            AccountStatus::Deleted => "deleted",
         }
     }
 
     pub fn parse(raw: &str) -> Result<Self, DomainError> {
-        match raw {
-            "active" => Ok(AccountStatus::Active),
-            "suspended" => Ok(AccountStatus::Suspended),
-            other => Err(DomainError::Invalid(format!(
-                "status must be active or suspended (got {other:?})"
-            ))),
-        }
+        AccountStatus::ALL
+            .into_iter()
+            .find(|s| s.as_str() == raw)
+            .ok_or_else(|| {
+                DomainError::Invalid(format!(
+                    "status must be trial, active, suspended, closing or deleted (got {raw:?})"
+                ))
+            })
+    }
+
+    /// Whether the account's principals may call at all (closing: reads only).
+    pub fn serves_calls(self) -> bool {
+        matches!(
+            self,
+            AccountStatus::Trial | AccountStatus::Active | AccountStatus::Closing
+        )
     }
 }
 
@@ -260,8 +286,14 @@ pub fn parse_engines(raw: &[String]) -> Result<Vec<Engine>, DomainError> {
 }
 
 impl Account {
+    /// Whether the account's principals may call (trial, active, closing).
     pub fn is_active(&self) -> bool {
-        self.status == AccountStatus::Active
+        self.status.serves_calls()
+    }
+
+    /// Closing: read-only for the export window (platform_operations.lifecycle).
+    pub fn is_read_only(&self) -> bool {
+        self.status == AccountStatus::Closing
     }
 
     /// Whether `product` is enabled (business-spec product_rules).
@@ -294,7 +326,7 @@ impl Account {
         self.status = status;
         self.suspended_at = match status {
             AccountStatus::Suspended => Some(now),
-            AccountStatus::Active => None,
+            _ => None,
         };
     }
 }
