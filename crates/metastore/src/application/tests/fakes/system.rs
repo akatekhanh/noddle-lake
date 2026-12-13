@@ -111,7 +111,7 @@ impl MemSystem {
                     })
                     .collect()
             }
-            SystemSource::BillingUsage => Vec::new(),
+            SystemSource::BillingUsage | SystemSource::BillingListPrices => Vec::new(),
         }
     }
 }
@@ -170,7 +170,7 @@ impl SystemTableStore for MemSystem {
                 SourceRows::JobRuns(r) => runs.extend(r),
                 SourceRows::GatewayRequests(c) => cues.extend(c),
                 SourceRows::Statements(c) => statements.extend(c),
-                SourceRows::BillingUsage(_) => {}
+                SourceRows::BillingUsage(_) | SourceRows::BillingListPrices(_) => {}
             }
         }
         Ok(match range.table.source {
@@ -179,6 +179,7 @@ impl SystemTableStore for MemSystem {
             SystemSource::QueryHistory => SourceRows::Statements(statements),
             SystemSource::GatewayRequests => SourceRows::GatewayRequests(cues),
             SystemSource::BillingUsage => SourceRows::BillingUsage(Vec::new()),
+            SystemSource::BillingListPrices => SourceRows::BillingListPrices(Vec::new()),
         })
     }
     async fn purge_audit(&self, _before: DateTime<Utc>) -> AppResult<u64> {

@@ -1,4 +1,5 @@
 import { screen, waitFor, within } from "@testing-library/react";
+import { seedFakeBilling } from "@/test/msw/fake-billing";
 import { renderWithProviders } from "@/test/render";
 import { BillingPage } from "./billing-page";
 
@@ -41,5 +42,29 @@ describe("BillingPage (account)", () => {
     await user.click(within(row).getByRole("button", { name: "Delete" }));
     await user.click(within(screen.getByRole("dialog", { name: "Delete this budget?" })).getByRole("button", { name: "Delete" }));
     await waitFor(() => expect(screen.queryByRole("row", { name: /Monthly cap/ })).not.toBeInTheDocument());
+  });
+
+  it("shows a reached hard cap on its budget", async () => {
+    seedFakeBilling((s) => {
+      s.budgets = [
+        { id: "b-1", name: "Team cap", scope_kind: "account", scope_value: null, amount_micros: 10_000_000, thresholds: [100], hard_cap: true, spent_micros: 12_000_000, capped: true, created_by: "admin", updated_at: 0 },
+      ];
+    });
+    render("/account/billing?tab=budgets");
+    const row = await screen.findByRole("row", { name: /Team cap/ });
+    expect(within(row).getByText("hard cap reached")).toBeInTheDocument();
+    expect(within(row).getByText(/New compute starts in this scope are refused/)).toBeInTheDocument();
+  });
+
+  it("offers only the plan, payment method, invoices and credits while suspended", async () => {
+    seedFakeBilling((s) => {
+      s.suspendedFor = "trial_ended";
+    });
+    render("/account/billing?tab=budgets");
+    expect(await screen.findByText("This account is suspended")).toBeInTheDocument();
+    const tabs = screen.getAllByRole("tab").map((t) => t.textContent);
+    expect(tabs).toEqual(["Overview", "Invoices", "Credits"]);
+    expect(screen.queryByRole("button", { name: "New budget" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Add payment method" })).toBeInTheDocument();
   });
 });

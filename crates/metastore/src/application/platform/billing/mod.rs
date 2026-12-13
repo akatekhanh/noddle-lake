@@ -10,6 +10,7 @@
 mod account;
 mod directory;
 mod staff_ops;
+mod suspension;
 
 use std::sync::Arc;
 
@@ -20,6 +21,7 @@ use super::super::Core;
 
 pub use account::AccountBillingOps;
 pub use staff_ops::{CommitmentRequest, CycleSummary};
+pub use suspension::{WHILE_SUSPENDED_OPERATIONS, suspended_by_billing};
 
 /// The platform API's billing operations and the staff role each needs.
 pub const BILLING_STAFF_OPERATION_CHECKS: OperationChecks = &[

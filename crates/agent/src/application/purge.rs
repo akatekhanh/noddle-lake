@@ -4,13 +4,17 @@
 //! the plane. Every step is idempotent (an empty prefix or a missing
 //! database is fine), so a job retried after a crash finishes the work.
 //!
-//! Reached once agent.proto carries `WorkspacePurge` (job kind
-//! `workspace_purge`, offered only to agents that announce it); the
-//! dispatcher does not route that kind yet, so nothing calls this today.
+//! Jobs of kind `workspace_purge` (agent.proto WorkspacePurge) reach
+//! `PurgeJobs::run` through the executor; the control plane offers them
+//! only to agents that announce the kind in Hello.
 
+use super::executor::{StepFailure, fatal, transient};
+use crate::domain::job::ClaimedJob;
 use crate::domain::purge::{PurgePlan, PurgeRuleError, WorkspacePurgeSpec, plan};
+use crate::domain::system::SYSTEM_PRINCIPAL;
 use crate::ports::purge::{PrefixStore, ServingPurge};
 use crate::ports::{ServingError, StorageError};
+use std::sync::Arc;
 
 /// What a workspace purge removed (CompleteJob `result_json`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -24,14 +28,83 @@ pub struct WorkspacePurgeOutcome {
 }
 
 impl WorkspacePurgeOutcome {
-    /// `{"prefixes": n, "objects_removed": n, "serving_dropped": bool}`.
-    pub fn result_json(&self) -> String {
+    /// The job's summary: `{"prefixes", "objects_removed", "serving_dropped"}`.
+    pub fn summary(&self) -> serde_json::Value {
         serde_json::json!({
             "prefixes": self.prefixes,
             "objects_removed": self.objects_removed,
             "serving_dropped": self.serving_dropped,
         })
-        .to_string()
+    }
+
+    /// `{"prefixes": n, "objects_removed": n, "serving_dropped": bool}`.
+    pub fn result_json(&self) -> String {
+        self.summary().to_string()
+    }
+}
+
+/// What the executor runs workspace_purge jobs with.
+#[derive(Clone)]
+pub struct PurgeJobs {
+    /// The plane's own bucket and its objects; None when this agent holds
+    /// no storage identity (saas: the control plane deletes managed storage
+    /// itself), and a job naming a prefix is then refused.
+    pub storage: Option<(String, Arc<dyn PrefixStore>)>,
+    pub serving: Arc<dyn ServingPurge>,
+}
+
+/// A store that is never reached: an agent without a storage identity
+/// refuses every prefix before listing.
+struct NoStorage;
+
+#[async_trait::async_trait]
+impl PrefixStore for NoStorage {
+    async fn list_page(
+        &self,
+        prefix: &str,
+        _: Option<&str>,
+    ) -> Result<crate::ports::purge::KeyPage, StorageError> {
+        Err(StorageError(format!(
+            "{prefix}: this agent holds no storage identity"
+        )))
+    }
+    async fn delete_all(&self, _: &[String]) -> Result<(), StorageError> {
+        Err(StorageError("this agent holds no storage identity".into()))
+    }
+}
+
+impl PurgeJobs {
+    /// Run one claimed workspace_purge job. A refusal (a prefix outside the
+    /// tenant, a spec that does not match the job) fails it for good with
+    /// nothing deleted; a storage or serving failure is retried.
+    pub(super) async fn run(&self, job: &ClaimedJob) -> Result<serde_json::Value, StepFailure> {
+        let spec = job
+            .spec
+            .workspace_purge
+            .as_ref()
+            .ok_or_else(|| fatal("workspace_purge job carries no WorkspacePurge"))?;
+        if job.spec.run_as != SYSTEM_PRINCIPAL {
+            return Err(fatal(
+                "workspace_purge jobs run as the principal system only",
+            ));
+        }
+        if spec.workspace_id.to_string() != job.spec.workspace_id {
+            return Err(fatal("WorkspacePurge names another workspace than its job"));
+        }
+        let (bucket, store): (&str, &dyn PrefixStore) = match &self.storage {
+            Some((bucket, store)) => (bucket, store.as_ref()),
+            None if spec.storage_prefixes.is_empty() => ("", &NoStorage),
+            None => {
+                return Err(fatal(
+                    "INVALID_PARAMETER_VALUE: this agent holds no storage identity, so it deletes no storage prefix",
+                ));
+            }
+        };
+        match run_workspace_purge(spec, bucket, store, self.serving.as_ref()).await {
+            Ok(outcome) => Ok(outcome.summary()),
+            Err(PurgeError::Refused(e)) => Err(fatal(e)),
+            Err(e) => Err(transient(e)),
+        }
     }
 }
 

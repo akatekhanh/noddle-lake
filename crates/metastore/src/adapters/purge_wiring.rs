@@ -1,7 +1,9 @@
 //! The account purge's adapters (ADR-039), built the same way by the
 //! metastore process and by `lake-purge`: records as lake_purger, the run
 //! journal as lake_platform, OpenFGA, the managed bucket through the
-//! service identity when the process has one, and the workspace purge seam.
+//! service identity when the process has one, and the workspace purge seam
+//! (closed here; the metastore process opens it with workspace_purge jobs,
+//! `PurgeService::of_core`).
 
 use std::sync::Arc;
 

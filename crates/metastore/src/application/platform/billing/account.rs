@@ -20,7 +20,7 @@ use lake_kernel::domain::{AuthzKind, Principal};
 
 #[derive(Clone)]
 pub struct AccountBillingOps {
-    core: Arc<Core>,
+    pub(super) core: Arc<Core>,
     engine: Arc<Billing>,
 }
 

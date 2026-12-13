@@ -15,6 +15,8 @@ mod vector_sync;
 #[cfg(test)]
 mod oltp_tests;
 #[cfg(test)]
+mod purge_tests;
+#[cfg(test)]
 mod stream_tests;
 #[cfg(test)]
 mod system_tests;

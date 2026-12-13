@@ -9,8 +9,9 @@ import { formatMoney, parseMoney } from "./money";
 import { useBudgets, useDeleteBudget, useSaveBudget } from "./queries";
 
 // Monthly budgets over the account, a workspace or a tag. Each threshold
-// raises one billing alert per cycle; a hard cap is recorded and shown when
-// reached (it does not stop computes yet).
+// raises one billing alert per cycle. Once a hard cap is reached, starting a
+// stopped compute or SQL warehouse in its scope is refused until the next
+// cycle or until the budget is raised (running work is untouched).
 
 type Scope = BudgetRequest["scope_kind"];
 
@@ -104,7 +105,7 @@ function BudgetDialog({ budget, open, onOpenChange }: DialogProps) {
         </Field>
         <label className="flex items-center gap-2 text-[13px]">
           <input type="checkbox" checked={hardCap} onChange={(e) => setHardCap(e.target.checked)} />
-          Hard cap: mark the budget capped at 100% (shown here; computes are not stopped yet)
+          Hard cap: at 100%, refuse starting stopped computes and SQL warehouses in its scope (running work and default computes are untouched)
         </label>
       </div>
     </Dialog>
@@ -130,9 +131,10 @@ export function Budgets({ currency = "usd" }: { currency?: string }) {
         <div className="flex flex-col">
           <span>{b.name}</span>
           <span className="text-xs text-muted">{scopeLabel(b)}</span>
+          {b.capped ? <span className="text-xs text-destructive">New compute starts in this scope are refused until next month or until the budget is raised.</span> : null}
         </div>
       ),
-      flags: (b) => [...(b.hard_cap ? ["hard cap"] : []), ...(b.capped ? ["capped"] : [])],
+      flags: (b) => [...(b.hard_cap && !b.capped ? ["hard cap"] : []), ...(b.capped ? ["hard cap reached"] : [])],
       sortValue: (b) => b.name,
     },
     { id: "amount", header: "Amount", numeric: true, cell: (b) => formatMoney(b.amount_micros, currency), sortValue: (b) => b.amount_micros },

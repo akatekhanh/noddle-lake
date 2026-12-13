@@ -93,13 +93,25 @@ actors:
     can: [read_health]
 
 identity:
-  source: OIDC token from the customer's identity provider, exchanged for a platform token.
+  source: >-
+    An OIDC token from the platform's identity provider (ADR-016 - hosted
+    users, or the account's own IdP brokered through the account's
+    Organization) or, in byoc, from the customer's IdP, exchanged for a
+    platform token of one account.
   membership_ssot: Account-level users, service principals and groups, provisioned by SCIM; workspace-local groups cannot be granted.
   group_claims: ignored
   rules:
     - A token identifies the principal only; group membership is read from the directory at check time, never from token claims.
     - A call is external when it comes from an engine the platform does not run (a user's own DuckDB, Spark or PyIceberg with a platform token); platform job workers acting for a principal are internal.
     - The principal name `system` is reserved for the platform's own internal jobs (system_catalog); no token identifies a person or service principal by that name.
+    - A user is identified by email (userName). The token exchange accepts an identity-provider token only from an issuer the account trusts, only with a verified email or a subject already bound to the principal, and only for an active user in that account's directory; the first accepted sign-in binds the IdP subject to the principal for good, so a renamed or reused email never takes over another principal.
+    - Group, role and scope claims in identity-provider tokens are ignored; nothing in a platform token grants a privilege.
+  onboarding:
+    - A new account is created with its first account admin's email; the platform creates the principal, the account's Organization in the identity provider and its member, and the provider emails an invitation. No password is ever set or seen by anyone but the user.
+    - An account admin adds a user by email (createUser); in an account without its own IdP this invites the user the same way. In an account with its own IdP, users arrive by SCIM from that IdP and sign in through it; while SCIM is on, a sign-in by someone missing from the directory is refused, never created on the fly.
+    - Deactivating or deleting a user (SCIM active=false, deleteUser) removes them from the account's Organization and refuses their next token exchange; tokens already issued expire within 30 minutes.
+    - One person may belong to several accounts with one email; each account sees only its own principal, and signing in on the bare domain shows only the accounts whose directory holds that email.
+    - Service principals never sign in interactively; they use OAuth client credentials (issueOAuthToken).
   dev_fallback: none
 
 securables:
@@ -366,6 +378,7 @@ tenancy:
     - A platform admin creates an account with its name, region, deployment mode and first account admin; provisioning creates the metastore, the default workspace, the system catalog and that admin's relation. From then on the account's own admins manage workspaces and identities.
     - Platform admins see accounts as records - name, status, mode, region, workspace count, health, usage - and never an account's catalogs, data, identities, jobs or audit events. Support access to an account is granted by its account admin, time-bound and audited in that account (later phase).
     - A suspended account refuses every call of its principals with PERMISSION_DENIED and its jobs are no longer offered to agents; nothing is deleted. Reactivating restores it as it was.
+    - An account suspended for billing or at trial end (suspended_for billing or trial_ended) still lets its ACCOUNT_ADMINs call the operations openapi.yaml marks x-while-suspended - their own identity, notices, billing, invoices, credits, the payment method and choosing a plan - so they can pay or pick a plan; everything else stays PERMISSION_DENIED and no job is offered. A suspension by a platform admin keeps no exception.
     - Account names are unique on the platform and never reused.
     - Account admins manage identities, workspaces and data planes the same way in every mode; the platform console sets an account's mode at creation.
     - The platform is the source of truth for an account's record, mode and quotas. A byoc deployment pulls them (it accepts no inbound call from the platform) and enforces them itself; nothing else of the account flows back but health and usage.
@@ -447,6 +460,7 @@ platform_operations:
       - Payment and invoice delivery go through the payment provider (ADR-034); no card number ever reaches our stores.
       - "Dunning: 14 days overdue warns the account admins in the account console; 30 days suspends the account (status suspended, reason billing) until paid or a BILLING_ADMIN overrides."
       - Account admins set budgets on the account, a workspace or a tag with alert thresholds; an optional hard cap stops new compute starts in its scope, never deletes data or stops running queries.
+      - "A hard cap is reached when the cycle's rated amount in its scope reaches the budget amount. From then until the next cycle, or until the budget is raised, its hard cap turned off or it is deleted, starting a stopped managed compute or SQL warehouse in that scope - explicitly or by auto-start - is RESOURCE_EXHAUSTED naming the budget. Running computes, running queries and jobs, each workspace's default compute and stored data are untouched. A tag budget's scope is the computes carrying that tag."
       - The account console's Billing area shows usage by day, product, workspace, compute and tag, invoices, credits, budgets and the payment method (provider-hosted page).
   cost:
     rules:
@@ -763,8 +777,12 @@ system_catalog:
       columns: [request_id, event_time, account_id, workspace_id, endpoint, served_entity, principal, status_code, input_tokens, output_tokens, latency_ms, request, response]
     - name: billing.usage
       key: [record_id]
-      source: "The platform usage ledger (platform_operations.metering), the account's own rows only; M1 - meters and quantities, no prices while ADR-034 is open. The quantity is in millionths of the unit because the agent's column types have no decimal"
+      source: "The platform usage ledger (platform_operations.metering), the account's own rows only; M1 - meters and quantities; their prices are in billing.list_prices. The quantity is in millionths of the unit because the agent's column types have no decimal"
       columns: [record_id, account_id, workspace_id, usage_hour, meter, unit, usage_quantity_micros, product, compute_id, job_id, run_as, usage_keys, custom_tags, source, recorded_at]
+    - name: billing.list_prices
+      key: [price_id]
+      source: "The price book versions (platform_operations.pricing) that rate the account's usage - its plan and mode only, every version so past hours can be re-checked; M1 - prices, no usage. The unit price is in millionths of the currency unit because the agent's column types have no decimal"
+      columns: [price_id, account_id, price_book_id, price_book_version, plan, deployment_mode, meter, unit, usage_keys, currency, unit_price_micros, effective_from, effective_until]
   grantable: [BROWSE, USE CATALOG, USE SCHEMA, SELECT, EXTERNAL USE SCHEMA]
   rules:
     - Every metastore has exactly one system catalog, named system, owned by the reserved principal system and open to every workspace; the catalog name system is reserved.
@@ -1070,6 +1088,18 @@ acceptance_criteria:
     text: Support access exists only after an account admin approves it, ends at its expiry, is read-only and never includes table data without a grant, and every call is audited in the account.
     ref: platform_operations
     status: planned
+  - id: AC-AUTH-01
+    text: A user invited by email signs in through the identity provider and gets a platform token of that account only; their token carries no group or role, and their access is exactly their grants in OpenFGA.
+    ref: identity
+    status: planned
+  - id: AC-AUTH-02
+    text: A sign-in is refused when the issuer is not trusted by the account, the email is unverified, the user is inactive or absent from the account's directory, or the IdP subject is bound to another principal; an account token is refused by the platform console and a staff token by the account and workspace consoles.
+    ref: identity
+    status: planned
+  - id: AC-AUTH-03
+    text: Deactivating a user by SCIM or in the account console refuses their next token exchange and removes them from the account's Organization; a static dev token is refused unless LAKE_DEV_AUTH is set on a loopback listener.
+    ref: identity
+    status: planned
   - id: AC-PLAT-03
     text: Closing an account makes it read-only for the export window and then deletes its data and records while usage and invoices stay; a release reaches canary accounts first and respects maintenance windows.
     ref: platform_operations
@@ -1093,7 +1123,7 @@ acceptance_criteria:
     text: A platform admin creates an account; its first account admin signs in to the account console and creates a workspace; the platform admin cannot list that account's catalogs, workspace members, jobs or audit events.
     ref: tenancy
   - id: AC-TEN-03
-    text: Every call of a suspended account's principals is PERMISSION_DENIED and none of its jobs is claimed; after reactivation the same calls succeed and its data is unchanged.
+    text: Every call of a suspended account's principals is PERMISSION_DENIED - except the x-while-suspended operations for its account admins when it is suspended for billing or at trial end - and none of its jobs is claimed; after reactivation the same calls succeed and its data is unchanged.
     ref: tenancy
   - id: AC-TEN-04
     text: createWorkspace past max_workspaces or past workspace_creations_per_day is RESOURCE_EXHAUSTED and creates nothing; raising the quota as a platform admin lets the next call succeed.

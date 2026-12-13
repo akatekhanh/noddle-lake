@@ -13,6 +13,7 @@ pub mod fleet;
 pub mod lifecycle;
 pub mod notices;
 pub mod purge;
+pub mod purge_planes;
 mod purge_steps;
 pub mod staff;
 pub mod support;

@@ -53,6 +53,10 @@ pub enum SystemSource {
     /// Phase 11: the usage ledger (platform_operations.metering); cursor
     /// usage_records.seq. M1 only: meters, quantities and attribution.
     BillingUsage,
+    /// ADR-034: the price book versions that rate the account's usage
+    /// (lake_billing list_prices); cursor billing_list_prices.seq, which a
+    /// changed row takes anew. M1 only: prices, no usage.
+    BillingListPrices,
 }
 
 /// One system table: `<schema>.<table>` in the system catalog.
@@ -187,13 +191,38 @@ pub const BILLING_USAGE: SystemTable = SystemTable {
     ],
 };
 
+/// system.billing.list_prices (platform_operations.metering rules): the
+/// price book versions of the account's plans in its mode, every version,
+/// one row per price. The unit price is in millionths of the currency unit.
+pub const BILLING_LIST_PRICES: SystemTable = SystemTable {
+    name: "billing.list_prices",
+    source: SystemSource::BillingListPrices,
+    key: &["price_id"],
+    columns: &[
+        ("price_id", Text),
+        ("account_id", Text),
+        ("price_book_id", Text),
+        ("price_book_version", Int),
+        ("plan", Text),
+        ("deployment_mode", Text),
+        ("meter", Text),
+        ("unit", Text),
+        ("usage_keys", Text),
+        ("currency", Text),
+        ("unit_price_micros", Long),
+        ("effective_from", Timestamp),
+        ("effective_until", Timestamp),
+    ],
+};
+
 /// Every system table, in business-spec order.
-pub const SYSTEM_TABLES: [SystemTable; 5] = [
+pub const SYSTEM_TABLES: [SystemTable; 6] = [
     AUDIT,
     JOB_RUNS,
     QUERY_HISTORY,
     GATEWAY_REQUESTS,
     BILLING_USAGE,
+    BILLING_LIST_PRICES,
 ];
 
 impl SystemTable {

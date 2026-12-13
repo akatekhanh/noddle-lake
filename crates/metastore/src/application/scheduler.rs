@@ -20,7 +20,7 @@ pub use super::oltp::claims::{ChangeFeedSpec, OltpProvisionSpec, ServeCopySpec, 
 pub use super::system::SystemExportSpec;
 use crate::domain::compute::{ComputeSpec, lifecycle};
 use crate::domain::{ExportRange, Job, JobKind, JobStatus, JobTokenClaims};
-use crate::ports::{Completion, JobPlacement, LockWait, ServedSnapshot};
+use crate::ports::{Completion, JobPlacement, LockWait, Placement, ServedSnapshot};
 pub use history::{JobPlace, job_entry};
 use lake_kernel::application::AppResult;
 use lake_kernel::domain::Tenant;
@@ -53,6 +53,8 @@ pub struct JobSpec {
     pub vector_sync: Option<super::ai::sync::VectorSyncSpec>,
     /// ADR-031: a stream_ingest job's broker read (agent.proto StreamIngestSpec).
     pub stream_ingest: Option<super::stream::StreamIngestSpec>,
+    /// ADR-039: a workspace_purge job's work (agent.proto WorkspacePurge).
+    pub workspace_purge: Option<crate::ports::purge::WorkspacePurge>,
 }
 
 /// Outcome of ClaimJob (AC-JOB-01: at most one agent is granted).
@@ -116,6 +118,16 @@ fn rebuilt_at_claim(kind: JobKind) -> bool {
     kind.is_internal() || kind == JobKind::StreamIngest
 }
 
+/// Whether a job placed at `place` may be claimed by an agent of `plane`:
+/// a job of a trial, active or closing account on that plane (openapi
+/// Account.status). A closing account's pending jobs were cancelled when its
+/// purge froze it, so what runs then is what the purge queued - OLTP drops
+/// and workspace_purge (ADR-039). A suspended or deleted account's jobs never
+/// run (AC-TEN-03).
+fn admitted(place: &Placement, _kind: JobKind, plane: Uuid) -> bool {
+    (place.account_active || place.account_closing) && place.data_plane_id == Some(plane)
+}
+
 /// Job ids as the agent sends them; anything that is not a UUID is ignored.
 pub fn parse_ids(raw: &[String]) -> Vec<Uuid> {
     raw.iter().filter_map(|r| Uuid::parse_str(r).ok()).collect()
@@ -124,6 +136,12 @@ pub fn parse_ids(raw: &[String]) -> Vec<Uuid> {
 impl SchedulerService {
     pub(super) fn new(core: Arc<Core>) -> Self {
         SchedulerService { core }
+    }
+
+    /// The services' core, for tests of code built on it.
+    #[cfg(test)]
+    pub(crate) fn core(&self) -> Arc<Core> {
+        self.core.clone()
     }
 
     fn lease(&self) -> Duration {
@@ -175,16 +193,15 @@ impl SchedulerService {
         let Ok(id) = Uuid::parse_str(job_id) else {
             return Ok(Claim::refused());
         };
-        let placed = self.core.deps.queue.placement(id).await?;
-        let Some(place) = placed.filter(|p| p.account_active && p.data_plane_id == Some(plane))
-        else {
+        let Some(place) = self.core.deps.queue.placement(id).await? else {
             return Ok(Claim::refused());
         };
         let Some((mut job, mut lock)) = self.core.deps.queue.lock(id, LockWait::Skip).await? else {
             return Ok(Claim::refused());
         };
         let now = self.core.now();
-        if !JobKind::AGENT_KINDS.contains(&job.kind)
+        if !admitted(&place, job.kind, plane)
+            || !JobKind::AGENT_KINDS.contains(&job.kind)
             || job.claim(agent, now + self.lease()).is_err()
         {
             return Ok(Claim::refused());
@@ -200,6 +217,8 @@ impl SchedulerService {
         let internal = if rebuilt_at_claim(job.kind) {
             let rebuilt = if job.kind == JobKind::StreamIngest {
                 super::stream::rebuild(&self.core, &job, place.account_id).await?
+            } else if job.kind == JobKind::WorkspacePurge {
+                super::platform::purge_planes::claim_spec(&job, place.account_id)
             } else {
                 claims::rebuild(&self.core, &job, place.account_id).await?
             };
@@ -263,6 +282,7 @@ impl SchedulerService {
             compute: None,
             vector_sync: internal.vector_sync,
             stream_ingest: internal.stream_ingest,
+            workspace_purge: internal.workspace_purge,
         })
     }
 
@@ -379,5 +399,35 @@ impl SchedulerService {
             }
         }
         Ok(changed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn jobs_of_trial_active_and_closing_accounts_are_admitted() {
+        let plane = Uuid::from_u128(1);
+        let place = |active, closing| Placement {
+            account_id: Uuid::from_u128(2),
+            account_active: active,
+            account_closing: closing,
+            data_plane_id: Some(plane),
+        };
+        assert!(admitted(&place(true, false), JobKind::Sql, plane));
+        assert!(admitted(
+            &place(true, false),
+            JobKind::WorkspacePurge,
+            plane
+        ));
+        let closing = place(false, true);
+        for kind in JobKind::AGENT_KINDS {
+            assert!(admitted(&closing, kind, plane), "{}", kind.as_str());
+        }
+        let suspended = place(false, false);
+        assert!(!admitted(&suspended, JobKind::WorkspacePurge, plane));
+        let other_plane = Uuid::from_u128(3);
+        assert!(!admitted(&closing, JobKind::WorkspacePurge, other_plane));
     }
 }

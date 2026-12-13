@@ -297,6 +297,7 @@ fn job(kind: JobKind) -> ClaimedJob {
         compute: None,
         vector_sync: None,
         stream_ingest: None,
+        workspace_purge: None,
     };
     ClaimedJob {
         job_id: "j1".into(),

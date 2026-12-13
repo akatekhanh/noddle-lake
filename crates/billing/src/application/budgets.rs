@@ -1,11 +1,8 @@
 //! Budgets (ACCOUNT_ADMIN) and their evaluation in the periodic pass: an
 //! alert per threshold crossing per cycle (AC-BILL-03), and the hard cap's
-//! state per cycle.
-//!
-//! Enforcing a hard cap - refusing new compute starts in its scope - needs
-//! the tenant request path to read it, which P-PLANE-02 forbids for
-//! platform records; the cap is recorded here and shown, and enforcement
-//! waits for the account projection to carry it.
+//! state per cycle. The cap's state is evaluated after each rating run and
+//! whenever a budget is written (so a raised or uncapped budget releases
+//! at once); compute starts read it through `caps::HardCaps`.
 
 use std::sync::Arc;
 
@@ -78,8 +75,25 @@ impl BudgetService {
             )));
         }
         let budget = Budget::new((self.ctx.new_id(), account), draft, by, self.ctx.now())?;
+        self.save_evaluated(budget).await
+    }
+
+    /// Save a new or changed budget with its cap evaluated on this cycle's
+    /// spend, so a start sees the cap (or its release) at once.
+    async fn save_evaluated(&self, mut budget: Budget) -> AppResult<BudgetStatus> {
+        let period = cycle_of(self.ctx.now());
+        let spent = self
+            .ctx
+            .store
+            .spent(budget.account_id, &budget.scope, period)
+            .await?;
+        budget.capped_cycle = budget.cap_reached(spent).then_some(period.0);
         self.ctx.store.save_budget(&budget).await?;
-        self.status(budget).await
+        Ok(BudgetStatus {
+            capped: budget.capped_cycle.is_some(),
+            budget,
+            spent_micros: spent,
+        })
     }
 
     async fn owned(&self, account: Uuid, id: Uuid) -> AppResult<Budget> {
@@ -100,8 +114,7 @@ impl BudgetService {
     ) -> AppResult<BudgetStatus> {
         let mut budget = self.owned(account, id).await?;
         budget.apply(draft, self.ctx.now())?;
-        self.ctx.store.save_budget(&budget).await?;
-        self.status(budget).await
+        self.save_evaluated(budget).await
     }
 
     /// deleteBudget.
@@ -146,7 +159,7 @@ impl BudgetService {
         let cycle = cycle_of(self.ctx.now()).0;
         let capped = budget.hard_cap && threshold >= 100;
         let tail = if capped {
-            " Its hard cap is reached: new compute starts in its scope are to be refused."
+            " Its hard cap is reached: starting a stopped compute in its scope is refused until the next cycle or until the budget is raised."
         } else {
             ""
         };

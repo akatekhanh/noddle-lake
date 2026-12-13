@@ -11,6 +11,7 @@
 //! nobody can delete it. Jobs that name no compute run there.
 
 mod acl;
+pub(crate) mod caps;
 mod control;
 pub mod fleet;
 mod support;
@@ -192,6 +193,7 @@ pub(super) async fn place_job(
     uow.computes().assign_job(job, compute.id).await?;
     if lifecycle::starts_on_job(compute.state) {
         within_quota(core, tenant.account_id, &compute).await?;
+        caps::admit_start(core, tenant.account_id, &compute).await?;
         uow.computes()
             .set_state(
                 compute.id,

@@ -22,6 +22,8 @@ use crate::ports::{AccountDirectory, AccountState, BillableAccount};
 use lake_kernel::application::AppResult;
 use lake_kernel::ports::{Clock, IdGenerator};
 
+mod caps_and_prices;
+
 fn t(s: &str) -> DateTime<Utc> {
     s.parse().unwrap()
 }

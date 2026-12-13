@@ -22,8 +22,10 @@ use lake_kernel::domain::principal::SYSTEM_PRINCIPAL;
 
 pub struct PgSystemTables {
     pool: PgPool,
-    /// lake_platform: system.billing.usage's source, platform.usage_records
-    /// (migration 0026), which lake_scheduler cannot read.
+    /// lake_platform: the sources of system.billing.usage and
+    /// system.billing.list_prices, platform.usage_records (migration 0026)
+    /// and platform.billing_list_prices (0034), which lake_scheduler cannot
+    /// read.
     platform: PgPool,
 }
 
@@ -37,7 +39,7 @@ impl PgSystemTables {
     /// The pool that reads a table's source.
     fn source_pool(&self, table: &SystemTable) -> &PgPool {
         match table.source {
-            SystemSource::BillingUsage => &self.platform,
+            SystemSource::BillingUsage | SystemSource::BillingListPrices => &self.platform,
             _ => &self.pool,
         }
     }
@@ -60,6 +62,11 @@ fn source(table: &SystemTable) -> (&'static str, &'static str, &'static str) {
         ),
         // Every usage record; $3 is never NULL, so this keeps them all.
         SystemSource::BillingUsage => ("platform.usage_records", "seq", "$3::text IS NOT NULL"),
+        SystemSource::BillingListPrices => (
+            "platform.billing_list_prices",
+            "seq",
+            "$3::text IS NOT NULL",
+        ),
     }
 }
 
@@ -69,7 +76,7 @@ fn excluded(table: &SystemTable) -> &'static str {
         SystemSource::JobRuns => EXPORT_KIND,
         // Only finished statements: a running one is cued once it ends.
         SystemSource::QueryHistory => "running",
-        SystemSource::BillingUsage => "",
+        SystemSource::BillingUsage | SystemSource::BillingListPrices => "",
     }
 }
 
@@ -312,7 +319,7 @@ impl SystemTableStore for PgSystemTables {
             SystemSource::JobRuns => "updated_at",
             SystemSource::QueryHistory => "changed_at",
             SystemSource::GatewayRequests => "at",
-            SystemSource::BillingUsage => "recorded_at",
+            SystemSource::BillingUsage | SystemSource::BillingListPrices => "recorded_at",
         };
         let sql = format!(
             "SELECT {col}, {at} FROM {from} WHERE account_id = $1 AND {col} > $2 AND {keep} \
@@ -337,6 +344,10 @@ impl SystemTableStore for PgSystemTables {
             SystemSource::BillingUsage => {
                 let account = self.job_account(job).await?;
                 super::system_usage::usage_rows(&self.platform, account, range, n).await
+            }
+            SystemSource::BillingListPrices => {
+                let account = self.job_account(job).await?;
+                super::system_prices::price_rows(&self.platform, account, range, n).await
             }
         }
     }

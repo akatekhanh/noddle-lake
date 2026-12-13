@@ -24,6 +24,7 @@ use crate::ports::{
 use lake_kernel::application::{AppError, AppResult};
 
 mod invoices;
+mod list_prices;
 
 #[derive(Default)]
 struct State {
@@ -40,6 +41,9 @@ struct State {
     profiles: BTreeMap<Uuid, BillingProfile>,
     alerts: Vec<Alert>,
     webhooks: HashSet<(String, String)>,
+    /// price_id -> (export cursor, row).
+    list_prices: BTreeMap<Uuid, (i64, crate::domain::list_prices::ListPrice)>,
+    list_seq: i64,
 }
 
 #[derive(Default)]

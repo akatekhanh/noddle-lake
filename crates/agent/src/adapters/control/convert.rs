@@ -6,6 +6,7 @@ use crate::domain::job::{
     CatalogToken, ChangeFeed, ClaimedJob, ComputeSpec, JobKind, JobSpec, OltpProvision, ServeCopy,
     SyncTable, SystemColumn, SystemExport,
 };
+use crate::domain::purge::WorkspacePurgeSpec;
 use crate::domain::stream::StreamIngest;
 use crate::domain::vector::{DataToken, VectorSync};
 
@@ -108,6 +109,10 @@ fn claim_result(r: proto::ClaimResult) -> Inbound {
 }
 
 fn job_spec(spec: proto::JobSpec) -> Option<JobSpec> {
+    let workspace_purge = match spec.workspace_purge {
+        Some(p) => Some(workspace_purge(p)?),
+        None => None,
+    };
     Some(JobSpec {
         kind: JobKind::parse(&spec.kind)?,
         run_as: spec.run_as,
@@ -153,6 +158,18 @@ fn job_spec(spec: proto::JobSpec) -> Option<JobSpec> {
         }),
         vector_sync: spec.vector_sync.map(vector_sync),
         stream_ingest: spec.stream_ingest.map(stream_ingest),
+        workspace_purge,
+    })
+}
+
+/// Field for field; None when an id is not a UUID (the control plane never
+/// sends one). The executor checks the prefixes (`domain::purge::plan`).
+fn workspace_purge(p: proto::WorkspacePurge) -> Option<WorkspacePurgeSpec> {
+    Some(WorkspacePurgeSpec {
+        account_id: uuid::Uuid::parse_str(&p.account_id).ok()?,
+        workspace_id: uuid::Uuid::parse_str(&p.workspace_id).ok()?,
+        storage_prefixes: p.storage_prefixes,
+        serving: p.serving,
     })
 }
 
@@ -218,6 +235,29 @@ fn system_export(e: proto::SystemExport) -> SystemExport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_workspace_purge_spec_comes_through_and_a_bad_id_loses_the_claim() {
+        let purge = |account: &str| proto::JobSpec {
+            kind: "workspace_purge".into(),
+            run_as: "system".into(),
+            workspace_id: "00000000-0000-0000-0000-000000000002".into(),
+            workspace_purge: Some(proto::WorkspacePurge {
+                account_id: account.into(),
+                workspace_id: "00000000-0000-0000-0000-000000000002".into(),
+                storage_prefixes: vec!["s3://b/accounts/a/".into()],
+                serving: true,
+            }),
+            ..Default::default()
+        };
+        let spec = job_spec(purge("00000000-0000-0000-0000-000000000001")).unwrap();
+        assert_eq!(spec.kind, JobKind::WorkspacePurge);
+        let p = spec.workspace_purge.unwrap();
+        assert_eq!(p.account_id, uuid::Uuid::from_u128(1));
+        assert_eq!(p.storage_prefixes, vec!["s3://b/accounts/a/".to_string()]);
+        assert!(p.serving);
+        assert!(job_spec(purge("not-a-uuid")).is_none());
+    }
 
     #[test]
     fn every_report_puts_the_attempt_on_the_wire() {

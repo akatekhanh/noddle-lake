@@ -26,6 +26,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::super::Core;
+use super::purge_planes::PlaneJobLink;
 use super::purge_steps::{Progress, Steps};
 use crate::domain::platform_ops::purge::{PurgeOrigin, PurgeRun, PurgeStep, is_dev_fixture};
 use crate::domain::platform_ops::staff::StaffAction;
@@ -50,6 +51,8 @@ pub struct PurgePorts {
     /// Managed storage through this process's own identity (saas); None in
     /// a process that holds none.
     pub storage: Option<Arc<dyn StoragePurge>>,
+    /// The workspace purges; the metastore process replaces what the
+    /// wiring sets with workspace_purge jobs (`PurgeService::of_core`).
     pub workspaces: Arc<dyn DataPlanePurge>,
 }
 
@@ -108,8 +111,12 @@ impl PurgeService {
     }
 
     /// The purge of the metastore process, when it has a lake_purger login.
+    /// Workspace purges become workspace_purge jobs on the data planes,
+    /// queued through this process (`purge_planes`).
     pub(super) fn of_core(core: &Arc<Core>) -> Option<Self> {
-        let ports = core.deps.platform.purge.clone()?;
+        let mut ports = core.deps.platform.purge.clone()?;
+        let wait_days = 7;
+        ports.workspaces = Arc::new(PlaneJobLink::new(core.clone(), Duration::days(wait_days)));
         let settings = &core.deps.settings;
         Some(PurgeService::new(PurgeDeps {
             ports,
@@ -121,7 +128,7 @@ impl PurgeService {
                 bucket: settings.bucket.clone(),
                 bootstrap_account: settings.tenancy.bootstrap.account_id,
                 dev_auth: false,
-                data_plane_wait_days: 7,
+                data_plane_wait_days: wait_days,
             },
         }))
     }

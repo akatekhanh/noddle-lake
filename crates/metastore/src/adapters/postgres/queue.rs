@@ -87,7 +87,8 @@ impl JobQueue for PgJobQueue {
         .map_err(db_err)?;
         Ok(row.map(|(account_id, status, data_plane_id)| Placement {
             account_id,
-            account_active: status == "active",
+            account_active: status == "active" || status == "trial",
+            account_closing: status == "closing",
             data_plane_id,
         }))
     }

@@ -13,6 +13,7 @@ pub mod metadata;
 pub mod purge;
 pub mod query_history;
 pub mod serving;
+pub mod serving_orphans;
 pub mod stream;
 pub mod system;
 pub mod vector;

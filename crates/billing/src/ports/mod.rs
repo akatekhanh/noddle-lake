@@ -14,5 +14,5 @@ pub use payments::{
 };
 pub use store::{
     BillingProfileStore, BillingStore, BudgetStore, CreditStore, InvoiceFilter, InvoiceStore,
-    PriceBookStore, RatedFilter, RatedGroup, RatedLedger, RatedRow, UsageFeed,
+    ListPriceStore, PriceBookStore, RatedFilter, RatedGroup, RatedLedger, RatedRow, UsageFeed,
 };

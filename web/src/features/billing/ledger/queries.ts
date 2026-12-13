@@ -27,8 +27,8 @@ export const ledgerKeys = {
   rated: (q: RatedQuery) => ["billing", "ledger", "rated", q] as const,
 };
 
-export function useAccountBilling() {
-  return useQuery({ queryKey: ledgerKeys.overview, queryFn: getAccountBilling });
+export function useAccountBilling(options: { enabled?: boolean } = {}) {
+  return useQuery({ queryKey: ledgerKeys.overview, queryFn: getAccountBilling, enabled: options.enabled ?? true });
 }
 
 export function useAccountInvoices() {

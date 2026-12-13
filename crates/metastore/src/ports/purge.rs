@@ -3,8 +3,8 @@
 //! lake_purger, scoped to the account by row-level security; the purge's
 //! own progress lives in the platform plane; data-plane resources are
 //! reached through the channels the platform already has (the deleted-secrets
-//! tombstones, oltp_provision jobs, the managed bucket) or through the
-//! workspace purge seam until agent.proto carries it.
+//! tombstones, oltp_provision jobs, the managed bucket) and through
+//! workspace_purge jobs (agent.proto WorkspacePurge).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -134,7 +134,8 @@ pub enum PlaneReach {
 }
 
 /// The workspace purge seam (agent.proto WorkspacePurge, kind
-/// workspace_purge, once the contract carries it).
+/// workspace_purge): asked again on every pass until Done or Unavailable,
+/// so an implementation must find what it already asked for.
 #[async_trait]
 pub trait DataPlanePurge: Send + Sync {
     async fn purge_workspace(&self, request: &WorkspacePurge) -> AppResult<PlaneReach>;

@@ -101,6 +101,7 @@ fn job(id: Uuid, ws: Uuid, account: Uuid, compute: Uuid) -> ClaimedJob {
             }),
             vector_sync: None,
             stream_ingest: None,
+            workspace_purge: None,
         },
     }
 }

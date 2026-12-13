@@ -67,7 +67,11 @@ pub enum LockWait {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Placement {
     pub account_id: Uuid,
+    /// The account is trial or active.
     pub account_active: bool,
+    /// The account is closing (its export window, or its purge running);
+    /// its jobs are still claimed (openapi Account.status, ADR-039).
+    pub account_closing: bool,
     pub data_plane_id: Option<Uuid>,
 }
 

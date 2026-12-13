@@ -30,6 +30,9 @@ pub enum JobKind {
     VectorSync,
     /// Append Kafka-protocol topics to a bronze table (ADR-031).
     StreamIngest,
+    /// Remove a purged account's workspace from this data plane: its
+    /// managed storage prefixes and its serving database (ADR-039).
+    WorkspacePurge,
 }
 
 impl JobKind {
@@ -45,6 +48,7 @@ impl JobKind {
             "system_export" => Some(Self::SystemExport),
             "vector_sync" => Some(Self::VectorSync),
             "stream_ingest" => Some(Self::StreamIngest),
+            "workspace_purge" => Some(Self::WorkspacePurge),
             _ => None,
         }
     }
@@ -61,11 +65,12 @@ impl JobKind {
             Self::SystemExport => "system_export",
             Self::VectorSync => "vector_sync",
             Self::StreamIngest => "stream_ingest",
+            Self::WorkspacePurge => "workspace_purge",
         }
     }
 
     /// Every kind this agent knows.
-    pub fn all() -> [Self; 10] {
+    pub fn all() -> [Self; 11] {
         [
             Self::Sql,
             Self::ServeCopy,
@@ -77,6 +82,7 @@ impl JobKind {
             Self::SystemExport,
             Self::VectorSync,
             Self::StreamIngest,
+            Self::WorkspacePurge,
         ]
     }
 
@@ -184,6 +190,8 @@ pub struct JobSpec {
     pub vector_sync: Option<super::vector::VectorSync>,
     /// agent.proto StreamIngestSpec (kind stream_ingest, ADR-031).
     pub stream_ingest: Option<super::stream::StreamIngest>,
+    /// agent.proto WorkspacePurge (kind workspace_purge, ADR-039).
+    pub workspace_purge: Option<super::purge::WorkspacePurgeSpec>,
 }
 
 impl JobSpec {
@@ -284,6 +292,7 @@ mod tests {
             compute: None,
             vector_sync: None,
             stream_ingest: None,
+            workspace_purge: None,
         };
         assert_eq!(spec.limits(), WorkerLimits::default());
         spec.compute = Some(ComputeSpec {

@@ -5,9 +5,11 @@
 
 pub mod alerts;
 pub mod budgets;
+pub mod caps;
 pub mod credits;
 pub mod dunning;
 pub mod invoices;
+pub mod list_prices;
 pub mod meters;
 pub mod money;
 pub mod plans;

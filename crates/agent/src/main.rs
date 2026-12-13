@@ -24,7 +24,9 @@ use lake_agent::adapters::storage::sts::StsMinter;
 use lake_agent::adapters::worker::ProcessWorker;
 use lake_agent::application::dispatcher::Dispatcher;
 use lake_agent::application::executor::JobExecutor;
+use lake_agent::application::purge::PurgeJobs;
 use lake_agent::config::{AgentConfig, HybridConfig};
+use lake_agent::ports::purge::PrefixStore;
 use lake_agent::ports::{BackupStore, MetadataFiles};
 use lake_oltp::adapters::StaticServer;
 use std::sync::Arc;
@@ -57,6 +59,16 @@ fn backup_store(config: &AgentConfig) -> Arc<dyn BackupStore> {
     }
 }
 
+/// workspace_purge (ADR-039): the serving engine always; the plane's bucket
+/// only where the agent holds its storage identity (hybrid).
+fn purge_jobs(config: &AgentConfig, serving: Arc<ClickHouse>) -> PurgeJobs {
+    let storage = config.hybrid.as_ref().map(|h| {
+        let store: Arc<dyn PrefixStore> = Arc::new(S3Files::new(h.storage.clone()));
+        (h.storage.bucket.clone(), store)
+    });
+    PurgeJobs { storage, serving }
+}
+
 fn executor(config: &AgentConfig, catalog_base: &str) -> anyhow::Result<JobExecutor> {
     let http = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(300))
@@ -66,22 +78,23 @@ fn executor(config: &AgentConfig, catalog_base: &str) -> anyhow::Result<JobExecu
         Metastore::iceberg_endpoint(catalog_base),
         config.worker_extension_dir.clone(),
     );
-    let serving = ClickHouse::new(
+    let serving = Arc::new(ClickHouse::new(
         http.clone(),
         config.clickhouse.clone(),
         ReaderPasswords::new(config.serving_secret_dir.clone()),
-    );
+    ));
     let tables = Metastore::new(http.clone(), &config.metastore_url);
     // vector_sync is always offered: vector-column indexes need no gateway,
     // and an unreachable gateway fails a text index retryably.
     let embedder = AiGateway::new(http, &config.ai_gateway_url);
     let mut executor = JobExecutor::new(
         Arc::new(worker),
-        Arc::new(serving),
+        serving.clone(),
         Arc::new(tables),
         config.work_root.clone(),
     )
-    .with_embedder(Arc::new(embedder));
+    .with_embedder(Arc::new(embedder))
+    .with_purge(purge_jobs(config, serving));
     if let Some(dir) = config.payload_dir.clone() {
         executor = executor.with_spool(Arc::new(PayloadDir::new(dir)));
     }

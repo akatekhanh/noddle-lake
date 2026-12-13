@@ -6,6 +6,7 @@ use crate::application::ai::sync::VectorSyncSpec;
 use crate::application::scheduler::{Claim, JobSpec};
 use crate::application::stream::StreamIngestSpec;
 use crate::domain::JobKind;
+use crate::ports::purge::WorkspacePurge;
 
 /// Field for field; absent embedding fields are proto defaults (empty, 0).
 fn vector_sync(v: VectorSyncSpec) -> proto::VectorSyncSpec {
@@ -41,6 +42,15 @@ fn stream_ingest(s: StreamIngestSpec) -> proto::StreamIngestSpec {
         format: s.format,
         starting_offsets: s.starting_offsets,
         max_records: s.max_records,
+    }
+}
+
+fn workspace_purge(w: WorkspacePurge) -> proto::WorkspacePurge {
+    proto::WorkspacePurge {
+        account_id: w.account_id.to_string(),
+        workspace_id: w.workspace_id.to_string(),
+        storage_prefixes: w.storage_prefixes,
+        serving: w.serving,
     }
 }
 
@@ -100,14 +110,16 @@ fn to_proto(spec: JobSpec) -> proto::JobSpec {
         }),
         vector_sync: spec.vector_sync.map(vector_sync),
         stream_ingest: spec.stream_ingest.map(stream_ingest),
+        workspace_purge: spec.workspace_purge.map(workspace_purge),
     }
 }
 
 /// Kinds an agent with these Hello capabilities can run (agent.proto names
 /// engines, e.g. "duckdb", or job kinds). None listed means every agent kind
-/// but system_export, vector_sync and stream_ingest, which only an agent
-/// listing them is offered (an agent built before phase 10 cannot run
-/// vector_sync, one before ADR-031 cannot run stream_ingest).
+/// but system_export, vector_sync, stream_ingest and workspace_purge, which
+/// only an agent listing them is offered (an agent built before phase 10
+/// cannot run vector_sync, one before ADR-031 cannot run stream_ingest, one
+/// before ADR-039 cannot run workspace_purge).
 pub(super) fn kinds_for(capabilities: &[String]) -> Vec<JobKind> {
     if capabilities.is_empty() {
         return JobKind::AGENT_KINDS
@@ -115,7 +127,10 @@ pub(super) fn kinds_for(capabilities: &[String]) -> Vec<JobKind> {
             .filter(|k| {
                 !matches!(
                     k,
-                    JobKind::SystemExport | JobKind::VectorSync | JobKind::StreamIngest
+                    JobKind::SystemExport
+                        | JobKind::VectorSync
+                        | JobKind::StreamIngest
+                        | JobKind::WorkspacePurge
                 )
             })
             .collect();
@@ -135,6 +150,7 @@ pub(super) fn kinds_for(capabilities: &[String]) -> Vec<JobKind> {
         JobKind::SystemExport,
         JobKind::VectorSync,
         JobKind::StreamIngest,
+        JobKind::WorkspacePurge,
     ] {
         if has(&[kind.as_str()]) {
             kinds.push(kind);
@@ -159,8 +175,13 @@ mod tests {
 
     #[test]
     fn capabilities_map_to_agent_kinds() {
-        assert_eq!(kinds_for(&[]).len(), JobKind::AGENT_KINDS.len() - 3);
+        assert_eq!(kinds_for(&[]).len(), JobKind::AGENT_KINDS.len() - 4);
         assert!(!kinds_for(&[]).contains(&JobKind::StreamIngest));
+        assert!(!kinds_for(&[]).contains(&JobKind::WorkspacePurge));
+        assert_eq!(
+            kinds_for(&["duckdb".into(), "workspace_purge".into()]),
+            vec![JobKind::Sql, JobKind::WorkspacePurge]
+        );
         assert_eq!(
             kinds_for(&["stream_ingest".into()]),
             vec![JobKind::StreamIngest]

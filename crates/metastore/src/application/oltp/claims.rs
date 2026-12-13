@@ -86,6 +86,8 @@ pub struct InternalSpec {
     pub vector_sync: Option<crate::application::ai::sync::VectorSyncSpec>,
     /// ADR-031: a stream_ingest job's spec (agent.proto StreamIngestSpec).
     pub stream_ingest: Option<crate::application::stream::StreamIngestSpec>,
+    /// ADR-039: a workspace_purge job's spec (agent.proto WorkspacePurge).
+    pub workspace_purge: Option<crate::ports::purge::WorkspacePurge>,
 }
 
 /// Outcome of rebuilding an internal job's spec at claim time.

@@ -1,13 +1,23 @@
 import { http, HttpResponse } from "msw";
-import type { AccountBilling, Budget, Credit, Invoice, InvoiceDetail, PriceVersion } from "@/lib/api/endpoints/billing-ledger";
+import type { AccountBilling, Budget, Credit, Invoice, InvoiceDetail, PriceVersion, SuspendReason } from "@/lib/api/endpoints/billing-ledger";
 
 // Billing (ADR-034): a small in-memory ledger for the platform and account
 // consoles. Placeholder numbers only. resetFakeBilling() runs before each test.
+// `suspendedFor` makes the account suspended by billing (business-spec
+// tenancy rules): picking a plan or a payment lifts it.
 const API = "*/api/1.0";
 const MONTH = Date.UTC(2026, 10, 1);
 const ACCOUNT_ID = "00000000-0000-0000-0000-0000000000a1";
 
-type State = { versions: PriceVersion[]; invoices: InvoiceDetail[]; credits: Credit[]; budgets: Budget[]; paymentMethod: string | null; plan: AccountBilling["plan"] };
+type State = {
+  versions: PriceVersion[];
+  invoices: InvoiceDetail[];
+  credits: Credit[];
+  budgets: Budget[];
+  paymentMethod: string | null;
+  plan: AccountBilling["plan"];
+  suspendedFor: SuspendReason | null;
+};
 
 let state: State = fresh();
 
@@ -33,6 +43,7 @@ function fresh(): State {
     credits: [],
     budgets: [],
     paymentMethod: null,
+    suspendedFor: null,
     plan: { plan: "trial", book: "standard", effective_from: Date.UTC(2026, 9, 1), set_by: "system", set_at: Date.UTC(2026, 9, 1) },
   };
 }
@@ -76,7 +87,7 @@ export function seedFakeBilling(change: (s: State) => void) {
 function overview(): AccountBilling {
   const due = state.invoices.reduce((sum, i) => sum + (i.status === "open" || i.status === "past_due" ? i.amount_due_micros : 0), 0);
   return {
-    account: { id: ACCOUNT_ID, name: "Acme", mode: "saas", status: "active", created_at: Date.UTC(2026, 9, 1) },
+    account: { id: ACCOUNT_ID, name: "Acme", mode: "saas", status: state.suspendedFor ? "suspended" : "active", created_at: Date.UTC(2026, 9, 1) },
     plan: state.plan,
     plan_history: [state.plan],
     cycle_start: MONTH,
@@ -93,7 +104,7 @@ function overview(): AccountBilling {
       payment_method_at: state.paymentMethod ? MONTH : null,
       dunning_hold_until: null,
       dunning_hold_reason: null,
-      suspended_for: null,
+      suspended_for: state.suspendedFor,
       updated_at: MONTH,
     },
     trial_ends_at: state.plan.plan === "trial" ? Date.UTC(2026, 10, 15) : null,
@@ -199,6 +210,7 @@ export const fakeBillingHandlers = [
   http.get(`${API}/lake/account/billing/rated-usage`, () => HttpResponse.json({ start_time: 0, end_time: 0, rows: [], total_micros: 0 })),
   http.post(`${API}/lake/account/billing/plan`, () => {
     state.plan = { plan: "pay_as_you_go", book: "standard", effective_from: Date.now(), set_by: "admin", set_at: Date.now() };
+    if (state.suspendedFor === "trial_ended") state.suspendedFor = null;
     return HttpResponse.json(state.plan);
   }),
 ];

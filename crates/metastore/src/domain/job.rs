@@ -76,11 +76,15 @@ pub enum JobKind {
     /// Append Kafka-protocol topics to a bronze table (business-spec
     /// streaming, ADR-031); a user kind, submitted with USE CONNECTION.
     StreamIngest,
+    /// Remove a purged account's workspace from its data plane - managed
+    /// prefixes and the serving database (agent.proto WorkspacePurge,
+    /// ADR-039); queued by the account purge only.
+    WorkspacePurge,
 }
 
 impl JobKind {
     /// The kinds openapi Job.kind lists.
-    pub const ALL: [JobKind; 13] = [
+    pub const ALL: [JobKind; 14] = [
         JobKind::Ingest,
         JobKind::Transform,
         JobKind::QualityScan,
@@ -94,10 +98,11 @@ impl JobKind {
         JobKind::SystemExport,
         JobKind::VectorSync,
         JobKind::StreamIngest,
+        JobKind::WorkspacePurge,
     ];
 
     /// Kinds a data-plane agent can run today; other kinds wait for their runner.
-    pub const AGENT_KINDS: [JobKind; 8] = [
+    pub const AGENT_KINDS: [JobKind; 9] = [
         JobKind::Sql,
         JobKind::ServeCopy,
         JobKind::SyncTable,
@@ -106,6 +111,7 @@ impl JobKind {
         JobKind::SystemExport,
         JobKind::VectorSync,
         JobKind::StreamIngest,
+        JobKind::WorkspacePurge,
     ];
 
     /// Kinds only the service owning their record queues (createMart and
@@ -121,6 +127,7 @@ impl JobKind {
                 | JobKind::OltpProvision
                 | JobKind::SystemExport
                 | JobKind::VectorSync
+                | JobKind::WorkspacePurge
         )
     }
 
@@ -139,6 +146,7 @@ impl JobKind {
             JobKind::SystemExport => "system_export",
             JobKind::VectorSync => "vector_sync",
             JobKind::StreamIngest => "stream_ingest",
+            JobKind::WorkspacePurge => "workspace_purge",
         }
     }
 
@@ -331,6 +339,7 @@ fn required_fields(kind: JobKind) -> (&'static [&'static str], &'static [&'stati
         JobKind::OltpProvision => (&["instance_id", "database"], &[]),
         JobKind::SystemExport => (&["system_table"], &["from_cursor", "to_cursor"]),
         JobKind::VectorSync => (&["index_id", "catalog", "source_table"], &["snapshot_id"]),
+        JobKind::WorkspacePurge => (&["account_id", "workspace_id"], &[]),
         _ => (&[], &[]),
     }
 }
@@ -431,6 +440,16 @@ mod tests {
     }
 
     #[test]
+    fn workspace_purge_is_an_internal_agent_kind() {
+        assert_eq!(
+            JobKind::parse("workspace_purge").unwrap(),
+            JobKind::WorkspacePurge
+        );
+        assert!(JobKind::WorkspacePurge.is_internal());
+        assert!(JobKind::AGENT_KINDS.contains(&JobKind::WorkspacePurge));
+    }
+
+    #[test]
     fn internal_kinds_are_the_record_owned_ones() {
         let internal: Vec<_> = JobKind::ALL
             .into_iter()
@@ -445,7 +464,8 @@ mod tests {
                 "change_feed",
                 "oltp_provision",
                 "system_export",
-                "vector_sync"
+                "vector_sync",
+                "workspace_purge"
             ]
         );
     }

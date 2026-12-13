@@ -14,6 +14,10 @@ use super::JobKind;
 use super::audit::AuditEvent;
 use super::platform_ops::usage::UsageRecord;
 use super::system_tables::{MAX_EXPORT_ROWS, SystemSource, SystemTable};
+use lake_billing::domain::list_prices::ListPrice;
+use prices::price_row;
+
+mod prices;
 
 /// A job as lakeflow.job_runs records it: its latest state.
 #[derive(Clone, Debug, PartialEq)]
@@ -246,6 +250,8 @@ pub enum SourceRows {
     Statements(Vec<StatementCue>),
     /// billing.usage: the account's usage records (M1).
     BillingUsage(Vec<BilledUsage>),
+    /// billing.list_prices: the account's list prices (M1).
+    BillingListPrices(Vec<ListPrice>),
 }
 
 impl SourceRows {
@@ -272,6 +278,9 @@ impl SourceRows {
             }
             (SourceRows::BillingUsage(records), SystemSource::BillingUsage) => {
                 records.iter().map(usage_row).collect()
+            }
+            (SourceRows::BillingListPrices(prices), SystemSource::BillingListPrices) => {
+                prices.iter().map(price_row).collect()
             }
             _ => {
                 return Err(DomainError::Invalid(format!(

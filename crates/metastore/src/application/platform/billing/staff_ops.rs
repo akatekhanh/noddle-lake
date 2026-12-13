@@ -345,6 +345,7 @@ impl BillingOps {
         let pushed = take("provider push", report.pushed, e);
         let dunning = take("dunning", report.dunning, e);
         let budget_alerts = take("budgets", report.budget_alerts, e);
+        take("list prices", report.list_prices, e);
         CycleSummary {
             rated,
             drafted,

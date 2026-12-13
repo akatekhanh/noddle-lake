@@ -33,7 +33,9 @@
 //! headers (P-TENANT-01). An account this process does not serve, a
 //! workspace of another account and any other token kind are
 //! UNAUTHENTICATED; a suspended account is PERMISSION_DENIED (AC-TEN-03),
-//! audited like any call.
+//! audited like any call - except, for one suspended by billing or at trial
+//! end, its ACCOUNT_ADMINs' x-while-suspended operations
+//! (application::platform::billing::suspension).
 //!
 //! The principal name `system` is reserved (business-spec identity): a
 //! development token naming it is UNAUTHENTICATED; only the signed job
@@ -41,7 +43,7 @@
 //!
 //! Each extractor also tells the audit layer who called (`AuditSlot`).
 
-use axum::extract::FromRequestParts;
+use axum::extract::{FromRequestParts, MatchedPath};
 use axum::http::request::Parts;
 use axum::response::Response;
 use uuid::Uuid;
@@ -51,10 +53,9 @@ mod special;
 pub use special::{DataCaller, DeploymentCaller, PlatformCaller};
 
 use super::AppState;
-use super::audit::{AuditCaller, AuditSlot};
+use super::audit::{AuditCaller, AuditSlot, operation_at};
 use super::error::{internal_response, unauthenticated};
 use crate::application::tenancy::provisioning::tenant_of;
-use crate::application::tenancy::require_active;
 use crate::domain::Account;
 use crate::domain::tenancy::validate_account_name;
 use lake_kernel::application::AppError;
@@ -378,7 +379,15 @@ async fn extract(parts: &Parts, state: &AppState, iceberg: bool) -> Result<Princ
             support_access: r.support,
         },
     );
-    require_active(&r.account).map_err(|e| internal_response(iceberg, e))?;
+    let operation = operation_at(parts.extensions.get::<MatchedPath>(), &parts.method);
+    state
+        .services
+        .ops
+        .billing
+        .account
+        .admit_while_suspended(&r.principal, &r.account, operation, r.job.is_some())
+        .await
+        .map_err(|e| internal_response(iceberg, e))?;
     super::gate::admit(state, parts, &r.principal, &r.account)
         .await
         .map_err(|e| match e {

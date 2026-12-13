@@ -1,7 +1,8 @@
 //! Budgets (platform_operations.billing): an account admin sets a monthly
 //! amount on the account, a workspace or a tag, with alert thresholds. An
 //! alert fires once per threshold crossing in a cycle (AC-BILL-03); a
-//! hard cap marks the scope capped once the amount is reached.
+//! hard cap marks the scope capped once the amount is reached, and
+//! domain::caps refuses compute starts in it.
 
 use chrono::{DateTime, Utc};
 use uuid::Uuid;

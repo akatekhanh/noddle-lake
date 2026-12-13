@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 
 const WS: &str = "0b1c2d3e-0000-4000-8000-00000000abcd";
 
-fn spec(kind: JobKind) -> JobSpec {
+pub(super) fn spec(kind: JobKind) -> JobSpec {
     JobSpec {
         kind,
         run_as: "alice".into(),
@@ -32,6 +32,7 @@ fn spec(kind: JobKind) -> JobSpec {
         compute: None,
         vector_sync: None,
         stream_ingest: None,
+        workspace_purge: None,
     }
 }
 
@@ -257,7 +258,7 @@ fn results_carry_the_claims_attempt() {
 }
 
 #[derive(Default)]
-struct FakeWorker {
+pub(super) struct FakeWorker {
     fail: Option<WorkerErrorKind>,
 }
 
@@ -293,7 +294,7 @@ impl Worker for FakeWorker {
 }
 
 #[derive(Default)]
-struct FakeServing {
+pub(super) struct FakeServing {
     loads: Mutex<Vec<MartLoad>>,
     workspaces: Mutex<Vec<WorkspaceDatabase>>,
 }
@@ -319,13 +320,13 @@ impl TableDirectory for FakeTables {
     }
 }
 
-struct NoProgress;
+pub(super) struct NoProgress;
 
 impl ProgressSink for NoProgress {
     fn report(&self, _: &str, _: &str, _: f64) {}
 }
 
-fn executor(worker: FakeWorker, serving: Arc<FakeServing>) -> JobExecutor {
+pub(super) fn executor(worker: FakeWorker, serving: Arc<FakeServing>) -> JobExecutor {
     JobExecutor::new(
         Arc::new(worker),
         serving,
@@ -334,7 +335,7 @@ fn executor(worker: FakeWorker, serving: Arc<FakeServing>) -> JobExecutor {
     )
 }
 
-fn no_cancel() -> CancelSignal {
+pub(super) fn no_cancel() -> CancelSignal {
     tokio::sync::watch::channel(false).1
 }
 

@@ -27,6 +27,7 @@ mod phase9_ac;
 mod platform_ops;
 mod policies;
 mod purge;
+mod purge_planes;
 mod recording;
 mod review_jobs;
 mod review_names;

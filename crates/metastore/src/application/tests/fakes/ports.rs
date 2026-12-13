@@ -295,6 +295,7 @@ impl JobQueue for MemQueue {
             .map(|j| crate::ports::Placement {
                 account_id: lake_kernel::domain::Tenant::dev().account_id,
                 account_active: true,
+                account_closing: false,
                 data_plane_id: Some(plane_of(&mem, j.workspace_id)),
             }))
     }

@@ -70,7 +70,7 @@ message LeaseRenewed {
 // A pending job the agent may claim. Offers are hints; only ClaimResult.granted counts.
 message JobOffer {
   string job_id = 1;
-  string kind = 2; // "sql", "serve_copy", "sync_table", "change_feed", "oltp_provision", "oltp_state", "oltp_backup", "system_export" or "vector_sync" (offered only to agents whose Hello lists the "vector_sync" capability)
+  string kind = 2; // "sql", "serve_copy", "sync_table", "change_feed", "oltp_provision", "oltp_state", "oltp_backup", "system_export", "vector_sync" (offered only to agents whose Hello lists the "vector_sync" capability) or "workspace_purge" (only to agents listing "workspace_purge")
   string compute_id = 3; // phase 6: an agent only claims jobs of computes placed on its data plane
   string engine = 4;     // phase 6: an agent without that engine's runtime ignores the offer
 }
@@ -107,6 +107,24 @@ message JobSpec {
   ComputeSpec compute = 12;
   VectorSyncSpec vector_sync = 13;   // kind "vector_sync" (phase 10)
   StreamIngestSpec stream_ingest = 14; // kind "stream_ingest" (ADR-031)
+  WorkspacePurge workspace_purge = 15; // kind "workspace_purge" (ADR-039)
+}
+
+// ADR-039 (business-spec platform_operations, account purge): remove one
+// workspace of a purged account from this data plane - its managed storage
+// prefixes and its serving database. Queued by the purge's DataPlane step,
+// before the account's records are deleted, one job per workspace on an
+// agent of that workspace's data plane. Every step is idempotent (an empty
+// prefix or a missing database succeeds), so a retried job finishes the work.
+// The agent refuses the whole job, deleting nothing, if a prefix is not
+// s3://<its own bucket>/ under accounts/<account_id>/, a catalog root
+// metastore/<uuid>/ or oltp-backups/<workspace_id>/. Never names an external
+// location. CompleteJob result_json: {"prefixes", "objects_removed", "serving_dropped"}.
+message WorkspacePurge {
+  string account_id = 1;
+  string workspace_id = 2;
+  repeated string storage_prefixes = 3; // s3://<plane bucket>/<prefix>/, ending with '/'
+  bool serving = 4;                     // drop the serving database ws_<workspace>, its reader and staging tables
 }
 
 // ADR-031 (business-spec streaming): append Kafka-protocol topics to one bronze

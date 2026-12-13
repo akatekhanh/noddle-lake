@@ -132,6 +132,7 @@ fn visible_fields(kind: JobKind) -> Option<&'static [&'static str]> {
             "starting_offsets",
             "max_records",
         ]),
+        JobKind::WorkspacePurge => Some(&["workspace_id", "serving"]),
         _ => None,
     }
 }

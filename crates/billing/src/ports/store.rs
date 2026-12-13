@@ -9,6 +9,7 @@ use crate::domain::alerts::Alert;
 use crate::domain::budgets::{Budget, BudgetScope};
 use crate::domain::credits::{Commitment, Credit};
 use crate::domain::invoices::{CreditNote, Draft, Invoice, InvoiceLine, InvoiceStatus};
+use crate::domain::list_prices::ListPrice;
 use crate::domain::plans::PlanAssignment;
 use crate::domain::price_book::PriceVersion;
 use crate::domain::profile::BillingProfile;
@@ -222,6 +223,16 @@ pub trait BillingProfileStore: Send + Sync {
     ) -> AppResult<bool>;
 }
 
+/// The source of system.billing.list_prices: each account's list prices,
+/// each row with the export cursor of its last change.
+#[async_trait]
+pub trait ListPriceStore: Send + Sync {
+    /// Insert new rows and rewrite changed ones (a changed row takes a new
+    /// cursor, so the export carries it again); unchanged rows are left
+    /// alone and no row is ever deleted. Returns how many were written.
+    async fn save_list_prices(&self, rows: &[ListPrice]) -> AppResult<u64>;
+}
+
 /// Every area of the billing store.
 pub trait BillingStore:
     PriceBookStore
@@ -231,6 +242,7 @@ pub trait BillingStore:
     + CreditStore
     + BudgetStore
     + BillingProfileStore
+    + ListPriceStore
 {
 }
 
@@ -242,5 +254,6 @@ impl<T> BillingStore for T where
         + CreditStore
         + BudgetStore
         + BillingProfileStore
+        + ListPriceStore
 {
 }

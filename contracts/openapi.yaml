@@ -1573,6 +1573,7 @@ paths:
   /1.0/lake/me:
     get:
       operationId: getCurrentPrincipal
+      x-while-suspended: true
       tags: [workspaces]
       x-support-read: true
       x-authz: [authenticated]
@@ -4676,6 +4677,7 @@ paths:
   /1.0/lake/notices:
     get:
       operationId: listActiveNotices
+      x-while-suspended: true
       tags: [billing]
       x-support-read: true
       x-authz: [authenticated]
@@ -5042,6 +5044,7 @@ paths:
   /1.0/lake/account/billing:
     get:
       operationId: getAccountBilling
+      x-while-suspended: true
       tags: [billing]
       x-authz: [check account ACCOUNT_ADMIN]
       description: The calling account's plan, cycle, month to date, credits, balance, payment method and billing alerts.
@@ -5051,6 +5054,7 @@ paths:
   /1.0/lake/account/billing/invoices:
     get:
       operationId: listAccountInvoices
+      x-while-suspended: true
       tags: [billing]
       x-authz: [check account ACCOUNT_ADMIN]
       responses:
@@ -5059,6 +5063,7 @@ paths:
   /1.0/lake/account/billing/invoices/{id}:
     get:
       operationId: getAccountInvoice
+      x-while-suspended: true
       tags: [billing]
       x-authz: [check account ACCOUNT_ADMIN]
       description: NOT_FOUND for another account's invoice.
@@ -5069,6 +5074,7 @@ paths:
   /1.0/lake/account/billing/credits:
     get:
       operationId: listAccountCredits
+      x-while-suspended: true
       tags: [billing]
       x-authz: [check account ACCOUNT_ADMIN]
       responses:
@@ -5092,9 +5098,13 @@ paths:
       description: >-
         A monthly budget over the account, one workspace or one tag
         (key=value on usage records). Each threshold (percent of the amount,
-        default 50/80/100) raises one billing alert per cycle. hard_cap is
-        recorded and shown when reached; it does not stop computes yet
-        (follow_ups).
+        default 50/80/100) raises one billing alert per cycle. With hard_cap,
+        once the cycle's rated amount in scope reaches the amount, starting a
+        stopped managed compute or SQL warehouse in scope (explicitly or by
+        auto-start) is RESOURCE_EXHAUSTED until the next cycle or until the
+        budget is raised, uncapped or deleted (business-spec
+        platform_operations.billing); running work, default computes and data
+        are untouched.
       requestBody:
         required: true
         content: { application/json: { schema: { $ref: "#/components/schemas/BudgetRequest" } } }
@@ -5126,6 +5136,7 @@ paths:
   /1.0/lake/account/billing/payment-method:
     post:
       operationId: createPaymentMethodSession
+      x-while-suspended: true
       tags: [billing]
       x-authz: [check account ACCOUNT_ADMIN]
       description: >-
@@ -5148,6 +5159,7 @@ paths:
   /1.0/lake/account/billing/rated-usage:
     get:
       operationId: getAccountRatedUsage
+      x-while-suspended: true
       tags: [billing]
       x-authz: [check account ACCOUNT_ADMIN]
       description: The calling account's rated amounts (group account is ignored).
@@ -5163,6 +5175,7 @@ paths:
   /1.0/lake/account/billing/plan:
     post:
       operationId: selectAccountPlan
+      x-while-suspended: true
       tags: [billing]
       x-authz: [check account ACCOUNT_ADMIN]
       x-audit-request-body: true
@@ -5184,7 +5197,78 @@ paths:
       responses:
         "200": { description: The assignment., content: { application/json: { schema: { $ref: "#/components/schemas/PlanAssignment" } } } }
         default: { $ref: "#/components/responses/Error" }
-x-planned-operations: {}
+x-planned-operations:
+  # Specified, not implemented. A PR that implements one moves the whole
+  # block into `paths`; the guard then requires a real route for it.
+  # Phase 12 (architecture.yaml#rollout.phase_12, ADR-016):
+  /1.0/unity-control/auth/tokens:
+    post:
+      operationId: exchangeToken
+      tags: [identity]
+      x-authz: [authenticated]
+      description: >-
+        RFC 8693 token exchange (as Unity Catalog's /auth/tokens). Takes an
+        identity-provider token (ADR-016) and returns a platform token of one
+        account - and workspace, when given - for the principal the account's
+        directory holds (business-spec identity.rules); or takes a platform
+        token and returns one for another workspace of the same account and
+        principal. No bearer token is needed. UNAUTHENTICATED for a token that
+        does not verify, an untrusted issuer or an unverified email;
+        PERMISSION_DENIED for an inactive or unknown user, a subject bound to
+        another principal, a workspace the principal is not assigned to, or a
+        suspended account (except as x-while-suspended allows).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [grant_type, subject_token, subject_token_type]
+              properties:
+                grant_type: { type: string, enum: ["urn:ietf:params:oauth:grant-type:token-exchange"] }
+                subject_token: { type: string }
+                subject_token_type: { type: string, enum: ["urn:ietf:params:oauth:token-type:id_token", "urn:ietf:params:oauth:token-type:access_token"], description: "id_token - an identity-provider ID token; access_token - a platform token being re-scoped to another workspace" }
+                account: { type: string, description: Account name; required with an id_token, ignored with a platform token (its account is kept). }
+                workspace: { type: string, description: "Workspace name; absent = the account's default workspace." }
+                audience: { type: string, enum: [noddle-lake, noddle-lake-platform], default: noddle-lake, description: noddle-lake-platform only for a staff-realm token (the platform console). }
+      responses:
+        "200":
+          description: The platform token.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [access_token, issued_token_type, token_type, expires_in]
+                properties:
+                  access_token: { type: string }
+                  issued_token_type: { type: string, enum: ["urn:ietf:params:oauth:token-type:access_token"] }
+                  token_type: { type: string, enum: [Bearer] }
+                  expires_in: { type: integer, maximum: 1800 }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/unity-control/auth/accounts:
+    post:
+      operationId: listSignInAccounts
+      tags: [identity]
+      x-authz: [authenticated]
+      description: >-
+        The accounts whose directory holds the verified email of an
+        identity-provider ID token, for the account picker after a sign-in on
+        the bare domain: names only, active users only. Never answers without
+        a verified token, so account names are not enumerable.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema: { type: object, required: [id_token], properties: { id_token: { type: string } } }
+      responses:
+        "200":
+          description: The accounts.
+          content:
+            application/json:
+              schema: { type: object, required: [accounts], properties: { accounts: { type: array, items: { type: object, required: [name], properties: { name: { type: string }, deployment_mode: { type: string } } } } } }
+        default: { $ref: "#/components/responses/Error" }
   # x-product (business-spec product_rules): an operation that belongs to one
   # product carries `x-product: lakehouse` or `x-product: ai`; the gate
   # refuses it with PERMISSION_DENIED in a workspace without that product.
@@ -5206,10 +5290,11 @@ components:
       scheme: bearer
       description: >-
         Platform token obtained by exchanging an IdP OIDC token at
-        /api/1.0/unity-control/auth/tokens. The calling workspace travels in
-        the token, because catalog bindings depend on it. Until ADR-016 is
-        decided only static development tokens exist, refused unless the
-        server listens on loopback: `dev:<name>` (an external engine) and
+        /api/1.0/unity-control/auth/tokens (exchangeToken; architecture.yaml
+        web_app.auth.platform_token). The calling workspace travels in the
+        token, because catalog bindings depend on it. Static development
+        tokens remain for tests and scripts, refused unless the server
+        listens on loopback with LAKE_DEV_AUTH: `dev:<name>` (an external engine) and
         `devjob:<name>` (a platform job worker acting for <name>, internal),
         each optionally suffixed `@<workspace-name>` to call from that
         workspace (no suffix: the account's default workspace, which every
@@ -5550,13 +5635,14 @@ components:
         workspace_id: { type: string, format: uuid }
         kind:
           type: string
-          enum: [ingest, transform, quality_scan, sync, export, sql, serve_copy, sync_table, change_feed, oltp_provision, system_export, vector_sync, stream_ingest]
+          enum: [ingest, transform, quality_scan, sync, export, sql, serve_copy, sync_table, change_feed, oltp_provision, system_export, vector_sync, stream_ingest, workspace_purge]
           description: >-
             Data-plane agents run sql (payload {catalog, sql}), serve_copy
             (queued by createMart/refreshMart), sync_table, change_feed and
             oltp_provision (queued by the oltp operations), and system_export
             (queued by the scheduler, run as the reserved principal system,
-            business-spec system_catalog); other kinds wait for their
+            business-spec system_catalog), and workspace_purge (queued by an
+            account purge, run as system, ADR-039); other kinds wait for their
             runner. For internal kinds the agent spec is rebuilt
             at claim time from the owning record (instance, synced table,
             feed, mart) - database, table names and slot - never from the

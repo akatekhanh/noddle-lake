@@ -191,6 +191,8 @@ impl GatewayService {
         }
         check_warehouse(&compute)?;
         if matches!(compute.state, ComputeState::Stopped | ComputeState::Error) {
+            super::compute::caps::admit_start(&self.core, caller.tenant.account_id, &compute)
+                .await?;
             let from = [ComputeState::Stopped, ComputeState::Error];
             let message = "started for a statement";
             if uow

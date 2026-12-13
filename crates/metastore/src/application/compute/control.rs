@@ -123,6 +123,7 @@ impl ComputeService {
         )?;
         if to == ComputeState::Starting && from.contains(&c.state) {
             super::within_quota(&self.core, p.tenant.account_id, &c).await?;
+            super::caps::admit_start(&self.core, p.tenant.account_id, &c).await?;
         }
         if uow.computes().set_state(c.id, from, to, message).await? {
             c.state = to;

@@ -1,13 +1,15 @@
 //! Runs one claimed job to an outcome: SQL in a worker, a serve copy
 //! (export the pinned snapshot, then swap it into the serving engine), a
 //! system-table export, an OLTP job (`application::oltp`), a vector
-//! index sync (`application::vector_sync`) or a stream ingest
-//! (`application::stream_ingest`). Everything
-//! that leaves through the outcome is a count or a name.
+//! index sync (`application::vector_sync`), a stream ingest
+//! (`application::stream_ingest`) or a workspace purge
+//! (`application::purge`). Everything that leaves through the outcome is a
+//! count or a name.
 
 use super::gateway_log::GatewayLog;
 use super::oltp::OltpJobs;
 use super::oltp_daily::DailyJobs;
+use super::purge::PurgeJobs;
 use super::query_log::QueryLog;
 use super::stream_ingest::StreamJobs;
 use super::vector_sync::VectorJobs;
@@ -52,6 +54,9 @@ pub struct JobExecutor {
     /// Kafka-protocol brokers and the connection secrets (ADR-031): set,
     /// the agent runs stream_ingest jobs.
     stream: Option<(Arc<dyn Broker>, Arc<dyn ConnectionSecrets>)>,
+    /// The plane's storage and serving engine: set, the agent runs
+    /// workspace_purge jobs (ADR-039).
+    purge: Option<PurgeJobs>,
     faults: Arc<dyn FaultHook>,
 }
 
@@ -96,6 +101,7 @@ impl JobExecutor {
             archive: None,
             journal: None,
             stream: None,
+            purge: None,
             faults: Arc::new(NoFaults),
         }
     }
@@ -151,6 +157,12 @@ impl JobExecutor {
         self
     }
 
+    /// Lets this executor run workspace_purge jobs (ADR-039).
+    pub fn with_purge(mut self, purge: PurgeJobs) -> Self {
+        self.purge = Some(purge);
+        self
+    }
+
     /// Test hooks (e2e crash simulation).
     pub fn with_faults(mut self, faults: Arc<dyn FaultHook>) -> Self {
         self.faults = faults;
@@ -165,6 +177,7 @@ impl JobExecutor {
                 JobKind::OltpState | JobKind::OltpBackup => self.daily.is_some(),
                 JobKind::VectorSync => self.embedder.is_some(),
                 JobKind::StreamIngest => self.stream.is_some(),
+                JobKind::WorkspacePurge => self.purge.is_some(),
                 _ => self.oltp.is_some() || !k.needs_oltp(),
             })
             .collect()
@@ -191,6 +204,10 @@ impl JobExecutor {
             JobKind::OltpState | JobKind::OltpBackup => self.run_daily(job, &work_dir).await,
             JobKind::VectorSync => self.vector_sync(job, &work_dir, cancel, progress).await,
             JobKind::StreamIngest => self.stream_ingest(job, &work_dir, cancel, progress).await,
+            JobKind::WorkspacePurge => match &self.purge {
+                Some(purge) => purge.run(job).await,
+                None => Err(transient("this agent cannot run workspace_purge jobs")),
+            },
         };
         self.worker.discard(&work_dir).await;
         match result {

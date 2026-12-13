@@ -21,7 +21,7 @@ use lake_kernel::ports::{Clock, IdGenerator};
 
 const STORE: &str = "01OWNSTORE";
 
-struct World {
+pub(super) struct World {
     tables: Vec<TenantTable>,
     account: PurgeAccount,
     store_users: i64,
@@ -38,12 +38,14 @@ struct World {
     store_deleted: bool,
     prefixes_deleted: Vec<String>,
     jobs: BTreeMap<Uuid, String>,
-    run: Option<PurgeRun>,
-    workspace_requests: Vec<WorkspacePurge>,
+    pub(super) run: Option<PurgeRun>,
+    pub(super) workspace_requests: Vec<WorkspacePurge>,
+    /// What the data plane answers, one per request; Unavailable after.
+    pub(super) reaches: Vec<PlaneReach>,
 }
 
 #[derive(Clone)]
-struct Fake(Arc<Mutex<World>>);
+pub(super) struct Fake(Arc<Mutex<World>>);
 
 fn table(name: &str) -> TenantTable {
     TenantTable {
@@ -111,11 +113,12 @@ impl Fake {
             jobs: BTreeMap::new(),
             run: None,
             workspace_requests: Vec::new(),
+            reaches: Vec::new(),
         }
         .into()
     }
 
-    fn w(&self) -> std::sync::MutexGuard<'_, World> {
+    pub(super) fn w(&self) -> std::sync::MutexGuard<'_, World> {
         self.0.lock().unwrap()
     }
 }
@@ -243,8 +246,12 @@ impl StoragePurge for Fake {
 #[async_trait]
 impl DataPlanePurge for Fake {
     async fn purge_workspace(&self, request: &WorkspacePurge) -> AppResult<PlaneReach> {
-        self.w().workspace_requests.push(request.clone());
-        Ok(PlaneReach::Unavailable("no channel".into()))
+        let mut w = self.w();
+        w.workspace_requests.push(request.clone());
+        Ok(match w.reaches.is_empty() {
+            true => PlaneReach::Unavailable("no channel".into()),
+            false => w.reaches.remove(0),
+        })
     }
 }
 
@@ -272,15 +279,15 @@ impl IdGenerator for Ids {
     }
 }
 
-struct Setup {
-    fake: Fake,
+pub(super) struct Setup {
+    pub(super) fake: Fake,
     staff: Arc<MemPlatform>,
     clock: Arc<Now>,
-    purge: PurgeService,
+    pub(super) purge: PurgeService,
     id: Uuid,
 }
 
-fn setup(dev_auth: bool) -> Setup {
+pub(super) fn setup(dev_auth: bool) -> Setup {
     let id = Uuid::from_u128(1);
     let fake = Fake::new(id);
     let staff = Arc::new(MemPlatform::default());
@@ -314,7 +321,7 @@ fn setup(dev_auth: bool) -> Setup {
 }
 
 /// A confirmed closure whose export window ended.
-async fn due_closure(s: &Setup) {
+pub(super) async fn due_closure(s: &Setup) {
     let past = s.clock.now() - Duration::days(40);
     let mut closure = Closure::request(None, s.id, "admin", "", past).unwrap();
     closure.confirm("root", past).unwrap();

@@ -11,6 +11,7 @@ import { AccountInvoices } from "./ledger/invoices";
 import { BillingOverview } from "./ledger/overview";
 import { useAccountBilling, useAccountCredits } from "./ledger/queries";
 import { useAccountUsage } from "./queries";
+import { suspendedFor } from "./suspension";
 import { SupportApprovals } from "./support-approvals";
 import { UsageView, useUsageQuery } from "./usage-view";
 
@@ -31,14 +32,21 @@ const TABS = [
   { value: "account", label: "Account" },
 ];
 
+/** What an account suspended for billing or at trial end can still call (x-while-suspended). */
+const WHILE_SUSPENDED = new Set(["overview", "invoices", "credits"]);
+
 /**
  * /account/billing (ADR-034): the plan, this cycle's rated amount, invoices,
  * credits, budgets and the payment method; metered usage; support-access
- * approvals and closure.
+ * approvals and closure. While billing suspends the account, only the plan,
+ * payment method, invoices and credits.
  */
 export function BillingPage() {
   const { get, patch } = useUrlState();
-  const tab = TABS.some((t) => t.value === get("tab")) ? get("tab")! : "overview";
+  const billing = useAccountBilling();
+  const suspended = suspendedFor(billing.data) !== null;
+  const tabs = suspended ? TABS.filter((t) => WHILE_SUSPENDED.has(t.value)) : TABS;
+  const tab = tabs.some((t) => t.value === get("tab")) ? get("tab")! : "overview";
   return (
     <PageBody>
       <PageHeader
@@ -50,19 +58,23 @@ export function BillingPage() {
         aria-label="Billing views"
         value={tab}
         onValueChange={(next) => patch({ tab: next === "overview" ? null : next, by: null, invoice: null }, "push")}
-        items={TABS}
+        items={tabs}
       >
         <TabPanel value="overview">{tab === "overview" ? <BillingOverview /> : null}</TabPanel>
         <TabPanel value="invoices">{tab === "invoices" ? <AccountInvoices /> : null}</TabPanel>
         <TabPanel value="credits">{tab === "credits" ? <AccountCredits /> : null}</TabPanel>
-        <TabPanel value="budgets">{tab === "budgets" ? <AccountBudgets /> : null}</TabPanel>
-        <TabPanel value="usage">{tab === "usage" ? <AccountUsage /> : null}</TabPanel>
-        <TabPanel value="support">
-          <SupportApprovals />
-        </TabPanel>
-        <TabPanel value="account">
-          <ClosureCard />
-        </TabPanel>
+        {suspended ? null : (
+          <>
+            <TabPanel value="budgets">{tab === "budgets" ? <AccountBudgets /> : null}</TabPanel>
+            <TabPanel value="usage">{tab === "usage" ? <AccountUsage /> : null}</TabPanel>
+            <TabPanel value="support">
+              <SupportApprovals />
+            </TabPanel>
+            <TabPanel value="account">
+              <ClosureCard />
+            </TabPanel>
+          </>
+        )}
       </Tabs>
     </PageBody>
   );

@@ -1,13 +1,30 @@
 //! Explicit reconcile of the serving engine's access setup (ADR-041
-//! default). Only `lake-clickhouse-reconcile` calls it; the agent never does
-//! this at start or as a side effect of a job.
+//! default) and the sweep of workspace databases no workspace owns any
+//! more (ADR-039 leftovers). Only `lake-clickhouse-reconcile` calls it; the
+//! agent never does this at start or as a side effect of a job.
 
 use super::clickhouse::{ClickHouse, ident, literal};
 use super::clickhouse_profile::{
     DDL_GRANTS, LOADER_GRANTS, READER_NAME_PATTERN, alter_profile, create_profile, host_clause,
     move_reader, user_grants,
 };
+use crate::domain::serving_orphans::{OrphanSweep, sweep};
 use crate::ports::ServingError;
+use crate::ports::purge::ServingPurge;
+use std::collections::BTreeSet;
+use uuid::Uuid;
+
+/// The serving engine's workspace databases (`ws_<32 hex>`).
+const WORKSPACE_DATABASE_PATTERN: &str = "^ws_[0-9a-f]{32}$";
+
+fn names(listing: &str) -> Vec<String> {
+    listing
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect()
+}
 
 impl ClickHouse {
     /// Creates or updates the split DDL and loader users as the bootstrap
@@ -66,5 +83,35 @@ impl ClickHouse {
             moved += 1;
         }
         Ok(moved)
+    }
+}
+
+impl ClickHouse {
+    /// Which workspace databases and readers have no workspace in `live`
+    /// (every metastore sharing this engine). Reads only.
+    pub async fn orphan_sweep(&self, live: &BTreeSet<Uuid>) -> Result<OrphanSweep, ServingError> {
+        let databases = self
+            .ddl(&format!(
+                "SELECT name FROM system.databases WHERE match(name, {}) ORDER BY name",
+                literal(WORKSPACE_DATABASE_PATTERN)
+            ))
+            .await?;
+        let readers = self
+            .ddl(&format!(
+                "SELECT name FROM system.users WHERE match(name, {}) ORDER BY name",
+                literal(READER_NAME_PATTERN)
+            ))
+            .await?;
+        Ok(sweep(&names(&databases), &names(&readers), live))
+    }
+
+    /// Drop every orphan's reader, database and staging tables (the
+    /// workspace purge's own statements, all IF EXISTS); returns how many
+    /// workspaces were dropped.
+    pub async fn drop_orphans(&self, found: &OrphanSweep) -> Result<usize, ServingError> {
+        for orphan in &found.orphans {
+            self.drop_workspace(&orphan.names).await?;
+        }
+        Ok(found.orphans.len())
     }
 }

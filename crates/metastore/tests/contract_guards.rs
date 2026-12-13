@@ -446,3 +446,30 @@ fn support_reads_are_exactly_the_x_support_read_marks() {
     );
     assert_eq!(ours, marked);
 }
+
+/// The billing exception of a suspended account admits exactly the
+/// operations marked `x-while-suspended: true` (business-spec tenancy
+/// rules, AC-TEN-03).
+#[test]
+fn while_suspended_operations_are_exactly_the_x_while_suspended_marks() {
+    use lake_metastore::application::platform::billing::WHILE_SUSPENDED_OPERATIONS;
+    let api = contract("openapi.yaml");
+    let mut marked = BTreeSet::new();
+    for (_, ops) in api["paths"].as_mapping().expect("paths") {
+        for (_, op) in ops.as_mapping().unwrap() {
+            if op["x-while-suspended"].as_bool() == Some(true) {
+                marked.insert(op["operationId"].as_str().unwrap().to_string());
+            }
+        }
+    }
+    let ours: BTreeSet<String> = WHILE_SUSPENDED_OPERATIONS
+        .iter()
+        .map(|o| o.to_string())
+        .collect();
+    assert_eq!(
+        ours.len(),
+        WHILE_SUSPENDED_OPERATIONS.len(),
+        "duplicate operation"
+    );
+    assert_eq!(ours, marked);
+}

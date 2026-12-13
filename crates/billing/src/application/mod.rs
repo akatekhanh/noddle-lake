@@ -6,13 +6,16 @@
 //! `Billing::tick` is the periodic pass: rate new usage, close the last
 //! cycle into drafts, finalize drafts past their review window, push
 //! invoices the provider has not got yet, dun unpaid invoices and finished
-//! trials, and evaluate budgets. Every step is idempotent, so a pass that
+//! trials, evaluate budgets, and refresh the accounts' list prices
+//! (system.billing.list_prices). Every step is idempotent, so a pass that
 //! fails half-way is simply run again.
 
 pub mod budgets;
+pub mod caps;
 pub mod credits;
 pub mod dunning;
 pub mod invoicing;
+pub mod list_prices;
 pub mod payments;
 pub mod prices;
 pub mod rating;
@@ -133,6 +136,8 @@ pub struct TickReport {
     pub pushed: AppResult<usize>,
     pub dunning: AppResult<dunning::DunningReport>,
     pub budget_alerts: AppResult<usize>,
+    /// List-price rows written.
+    pub list_prices: AppResult<u64>,
 }
 
 /// The billing services.
@@ -146,6 +151,7 @@ pub struct Billing {
     pub payments: payments::PaymentService,
     pub dunning: dunning::DunningService,
     pub views: views::ViewService,
+    pub list_prices: list_prices::ListPriceService,
     /// Currency of a price version that names none.
     pub default_currency: String,
 }
@@ -169,6 +175,7 @@ impl Billing {
             budgets: budgets::BudgetService::new(ctx.clone()),
             payments: payments::PaymentService::new(ctx.clone()),
             dunning: dunning::DunningService::new(ctx.clone()),
+            list_prices: list_prices::ListPriceService::new(ctx.clone()),
             views: views::ViewService::new(ctx),
         }
     }
@@ -187,6 +194,7 @@ impl Billing {
         let pushed = self.invoices.push_pending().await;
         let dunning = self.dunning.run().await;
         let budget_alerts = self.budgets.evaluate().await;
+        let list_prices = self.list_prices.sync().await;
         TickReport {
             rated,
             drafted,
@@ -194,6 +202,7 @@ impl Billing {
             pushed,
             dunning,
             budget_alerts,
+            list_prices,
         }
     }
 }
