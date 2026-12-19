@@ -5,10 +5,11 @@ use async_trait::async_trait;
 use uuid::Uuid;
 
 use crate::application::AppResult;
-use crate::domain::RelationTuple;
+use crate::domain::{RelationTuple, TupleOp};
 
 /// Read consistency for a check. Higher consistency skips caches; used for a
-/// short window after tuples change (data_paths.grant_change, R-09).
+/// short window after tuples change, by the checks they reach
+/// (data_paths.grant_change, R-09, application::freshness).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Consistency {
     MinimizeLatency,
@@ -51,6 +52,19 @@ pub trait Authorizer: Send + Sync {
         self.batch_check(account, tuples, context, consistency)
             .await
     }
+    /// Evaluate `tuples` again past every cache so the store caches their
+    /// current answers, which later cached checks then share
+    /// (application::freshness); the answers themselves are not used.
+    /// Whether it was done: an authorizer without caches to refresh, or one
+    /// that failed, returns false and those checks read fresh instead.
+    async fn refresh(
+        &self,
+        _account: Uuid,
+        _tuples: &[RelationTuple],
+        _context: &[RelationTuple],
+    ) -> AppResult<bool> {
+        Ok(false)
+    }
     /// Whether the model defines `relation` on `object_type` (grants of a
     /// privilege the model does not carry yet are refused).
     fn has_relation(&self, object_type: &str, relation: &str) -> bool;
@@ -86,5 +100,6 @@ pub trait TupleWriter: Send + Sync {
 /// Drains committed outbox entries of an account, in order, through a TupleWriter.
 #[async_trait]
 pub trait OutboxRelay: Send + Sync {
-    async fn flush(&self, account_id: Uuid) -> AppResult<()>;
+    /// The operations it applied to the store (none when nothing was pending).
+    async fn flush(&self, account_id: Uuid) -> AppResult<Vec<TupleOp>>;
 }

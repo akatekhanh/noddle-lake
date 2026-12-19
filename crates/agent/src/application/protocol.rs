@@ -1,6 +1,7 @@
 //! The agent stream (contracts/agent.proto) as plain types, so the
 //! application never sees generated gRPC code.
 
+use crate::domain::ai::AiUsage;
 use crate::domain::job::{ClaimedJob, JobKind};
 
 /// What the control plane sends.
@@ -51,6 +52,8 @@ pub enum Outbound {
         attempt: u32,
         message: String,
         fraction: f64,
+        /// A sql job's AI function counts so far (phase 14).
+        ai: Option<AiUsage>,
     },
     Complete {
         job_id: String,

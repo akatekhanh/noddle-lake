@@ -5,6 +5,7 @@ import { Button, Chip, DataTable, EmptyState, SlideOver, StatusPill, type Column
 import { useModelVersions } from "@/features/catalog/objects/queries";
 import { formatTimestamp } from "@/lib/format";
 import type { ModelVersion, RegisteredModel } from "@/lib/api/types";
+import { AgentVersionsSection } from "../agents/agent-versions-section";
 
 type Props = { name: string; model: RegisteredModel | undefined; onClose: () => void; onServe: (version: string) => void };
 
@@ -14,7 +15,7 @@ const STATUS: Record<ModelVersion["status"], { status: string; label: string }> 
   FAILED_REGISTRATION: { status: "failed", label: "Failed" },
 };
 
-/** Versions and aliases of one model, each with a Serve action (?model=). */
+/** Versions and aliases of one model, each with a Serve action (?model=); agent versions (kind agent) show their definition. */
 export function ModelVersionsPanel({ name, model, onClose, onServe }: Props) {
   const versions = useModelVersions(name);
   const aliases = model?.aliases ?? [];
@@ -25,7 +26,7 @@ export function ModelVersionsPanel({ name, model, onClose, onServe }: Props) {
       numeric: true,
       cell: (row) => <span className="font-medium text-ink">{row.version}</span>,
       sortValue: (row) => row.version,
-      flags: (row) => aliases.filter((a) => a.version_num === row.version).map((a) => `@${a.alias_name}`),
+      flags: (row) => [...aliases.filter((a) => a.version_num === row.version).map((a) => `@${a.alias_name}`), ...(row.kind === "agent" ? ["agent"] : [])],
     },
     { id: "status", header: "Status", cell: (row) => <StatusPill status={STATUS[row.status].status} label={STATUS[row.status].label} /> },
     { id: "created", header: "Created", flex: true, cell: (row) => formatTimestamp(row.created_at), sortValue: (row) => row.created_at ?? 0 },
@@ -76,6 +77,7 @@ export function ModelVersionsPanel({ name, model, onClose, onServe }: Props) {
           defaultSort={{ id: "version", desc: true }}
           empty={<EmptyState kind="no-data" compact title="No versions" description="Register a version on the model's catalog page." />}
         />
+        <AgentVersionsSection model={name} versions={versions.data} />
       </div>
     </SlideOver>
   );

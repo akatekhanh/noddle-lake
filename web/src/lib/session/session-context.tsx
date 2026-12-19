@@ -11,6 +11,11 @@ export function SessionProvider({ session, children }: { session: DevSession; ch
   return <SessionContext.Provider value={session}>{children}</SessionContext.Provider>;
 }
 
+/** The session when there is one: the platform console has no account session. */
+export function useOptionalSession(): DevSession | null {
+  return useContext(SessionContext);
+}
+
 export function useSession(): DevSession {
   const session = useContext(SessionContext);
   if (!session) throw new Error("useSession must be used inside <SessionProvider>");

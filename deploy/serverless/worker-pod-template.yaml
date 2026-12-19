@@ -54,6 +54,18 @@ template:
               secretKeyRef:
                 name: "<job-id>-token"
                 key: token
+          # Only for a sql job calling AI functions (agent.proto JobSpec.ai):
+          # the plane's AI gateway, the run-as data token and the defaults.
+          - name: LAKE_AI_GATEWAY_URL
+            value: "http://<ai-gateway-cluster-ip>:8487"
+          - name: LAKE_AI_TOKEN
+            valueFrom:
+              secretKeyRef:
+                name: "<job-id>-token"
+                key: ai_token
+                optional: true
+          - name: LAKE_AI_DEFAULTS
+            value: '{"chat_endpoint": null, "embedding_endpoint": null, "task_endpoints": {}}'
         resources:
           requests: { cpu: "4", memory: 8Gi, ephemeral-storage: 4Gi }
           limits: { cpu: "4", memory: 9Gi, ephemeral-storage: 20Gi }

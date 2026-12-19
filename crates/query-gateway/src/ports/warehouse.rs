@@ -4,6 +4,7 @@
 
 use crate::domain::credentials::Access;
 use crate::domain::statements::{HistoryEntry, Rows, StatementRecord};
+use lake_worker::ai_sql::AiDefaults;
 use serde_json::Value;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -101,6 +102,49 @@ pub trait ControlPlane: Send + Sync {
     ) -> Result<super::foreign::ForeignReads, ControlError> {
         Ok(super::foreign::ForeignReads::default())
     }
+    /// The token's workspace's AI function defaults (phase 14,
+    /// AiFunctionSettings, M1); a control plane without them has none.
+    async fn ai_function_settings(&self, _data_token: &str) -> Result<AiDefaults, ControlError> {
+        Ok(AiDefaults::default())
+    }
+    /// Which of `tables` (`catalog.schema.table`) are metric views (phase
+    /// 15), whether the token's principal may SELECT each and, only then,
+    /// its definition (M1); a control plane without them has none.
+    async fn metric_views(
+        &self,
+        _data_token: &str,
+        _tables: &[String],
+    ) -> Result<Vec<StatementMetricView>, ControlError> {
+        Ok(vec![])
+    }
+}
+
+/// A metric view a statement names, as the control plane answers it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatementMetricView {
+    /// `catalog.schema.name`, as asked.
+    pub full_name: String,
+    pub table_id: Uuid,
+    /// Whether the token's principal may SELECT it.
+    pub select: bool,
+    /// The definition; None unless `select`.
+    pub spec: Option<crate::domain::metric_view::MetricViewDef>,
+}
+
+/// What a statement that calls AI functions runs with (phase 14): the
+/// caller's data token (never logged) and the workspace's defaults.
+#[derive(Clone, PartialEq, Eq)]
+pub struct AiSession {
+    pub data_token: String,
+    pub defaults: AiDefaults,
+}
+
+impl std::fmt::Debug for AiSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AiSession")
+            .field("defaults", &self.defaults)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Stops a running statement: set once, observed by the engine.
@@ -181,6 +225,16 @@ pub enum EngineFailure {
 #[async_trait::async_trait]
 pub trait WarehouseEngine: Send + Sync {
     async fn run(&self, run: EngineRun, cancel: Cancel) -> Result<EngineOutput, EngineFailure>;
+    /// `run` with the AI functions (phase 14) calling the AI gateway as
+    /// `ai`'s principal; an engine without them ignores `ai`.
+    async fn run_with_ai(
+        &self,
+        run: EngineRun,
+        _ai: Option<AiSession>,
+        cancel: Cancel,
+    ) -> Result<EngineOutput, EngineFailure> {
+        self.run(run, cancel).await
+    }
 }
 
 /// The data plane's copy of every statement (text and profile, M2).

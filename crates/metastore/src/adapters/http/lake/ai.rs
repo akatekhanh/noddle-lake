@@ -33,12 +33,27 @@ pub struct EndpointDto {
     pub creator: String,
     pub caller_level: Option<&'static str>,
     pub created_at: i64,
+    /// Phase 13: full names of the endpoint's inference tables.
+    pub inference_tables: Option<InferenceTablesDto>,
+}
+
+#[derive(Serialize)]
+pub struct InferenceTablesDto {
+    pub payload_table: Option<String>,
+    pub traces_table: Option<String>,
 }
 
 impl From<EndpointView> for EndpointDto {
     fn from(v: EndpointView) -> Self {
         let e = v.endpoint;
+        let t = v.tables;
+        let inference_tables =
+            (t.payload.is_some() || t.traces.is_some()).then_some(InferenceTablesDto {
+                payload_table: t.payload,
+                traces_table: t.traces,
+            });
         EndpointDto {
+            inference_tables,
             id: e.id.to_string(),
             name: e.name,
             state: e.state.as_str(),

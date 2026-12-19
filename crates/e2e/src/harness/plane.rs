@@ -207,6 +207,11 @@ fn query_vars(spec: &GatewaySpec, env: &Env) -> Result<Vec<(String, String)>> {
         ),
         // Deleted scopes' values go quickly in tests.
         ("LAKE_SECRET_SWEEP_SECS".into(), "5".into()),
+        // AI functions in warehouse statements call this plane's AI gateway.
+        (
+            "LAKE_GATEWAY_AI_URL".into(),
+            format!("http://127.0.0.1:{}", spec.ai_port),
+        ),
     ]);
     // Database credentials: the operational Postgres the agents use.
     for key in ["LAKE_OLTP_PORT", "LAKE_OLTP_PASSWORD"] {

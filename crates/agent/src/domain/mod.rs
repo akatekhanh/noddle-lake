@@ -2,8 +2,10 @@
 //! lake side of change feeds, system-table batches, backoff, and the hybrid
 //! grant and metadata relay rules, vector index syncs, and stream ingest.
 
+pub mod ai;
 pub mod backoff;
 pub mod csv;
+pub mod evaluation;
 pub mod feed;
 pub mod gateway_log;
 pub mod grant;

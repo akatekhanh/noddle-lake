@@ -1,9 +1,14 @@
 "use client";
 
-import { Braces, Columns3, Folder, Library, Play, Square, Table2, TextSelect, Type, type LucideIcon } from "lucide-react";
-import { useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
+import { Braces, Columns3, Folder, Gauge, Library, Lock, MessageSquareText, Play, Square, Table2, TextSelect, Type, Variable, type LucideIcon } from "lucide-react";
+import { useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { Button } from "@/components/kit";
+import { useAccessResolver } from "../access/use-table-access";
+import type { AccessSummary } from "./codemirror/access-lint";
 import type { SqlEditorInstance } from "./codemirror/create-editor";
+import { AccessBadge } from "./access-badge";
+import { AiCostBadge } from "./ai-cost-badge";
+import { aiCallsIn } from "./ai-functions";
 import { tokenize } from "./sql-lexer";
 import { runnableText, splitStatements, statementAt } from "./statements";
 import type { Defaults, SuggestionKind } from "./suggestions";
@@ -13,6 +18,8 @@ import { useCatalogMetadata } from "./use-catalog-metadata";
 export type SqlEditorHandle = {
   /** Inserts `text` at the cursor (over the selection); false while the editor is still loading. */
   insert: (text: string) => boolean;
+  /** Inserts `text` after the selection (at the cursor), on a line of its own; false while loading. */
+  insertAfter: (text: string) => boolean;
   focus: () => void;
 };
 
@@ -32,6 +39,12 @@ type Props = {
   defaults?: Defaults;
   /** False while the target is not known yet (warehouses loading): Run waits. */
   ready?: boolean;
+  /** The selected text changed (empty: none). */
+  onSelect?: (selected: string) => void;
+  /** Shows "Explain" next to "Run selection" (the SQL assistant). */
+  onExplain?: (selected: string) => void;
+  /** More toolbar buttons, before the badges (the assistant toggle). */
+  actions?: ReactNode;
 };
 
 const IS_MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
@@ -42,19 +55,24 @@ const ICONS: Record<SuggestionKind, LucideIcon> = {
   schema: Folder,
   table: Table2,
   column: Columns3,
+  measure: Gauge,
   keyword: Type,
   function: Braces,
+  argument: Variable,
 };
 const KBD = "rounded border border-border px-1 font-mono text-[11px]";
+const NO_ISSUES: AccessSummary = { errors: 0, warnings: 0, messages: [] };
 
 /**
  * SQL editor on CodeMirror 6 (ADR-033), loaded as its own chunk. Cmd/Ctrl+Enter
  * runs the selection, else the statement at the cursor (statements split on
  * top-level semicolons); names complete from the catalog as you type a name
  * or a dot, or on Ctrl+Space. Undo, multi-cursor, folding, search (Cmd/Ctrl+F)
- * and bracket matching come from CodeMirror.
+ * and bracket matching come from CodeMirror. Tables the caller cannot
+ * resolve or use are marked as they type (access cues); Run still sends the
+ * statement - the server decides - and shows how many cues there are.
  */
-export function SqlEditor({ value, onChange, onRun, onCancel, running, cancelling = false, hint, placeholder, editorRef, defaults = NO_DEFAULTS, ready = true }: Props) {
+export function SqlEditor({ value, onChange, onRun, onCancel, running, cancelling = false, hint, placeholder, editorRef, defaults = NO_DEFAULTS, ready = true, onSelect, onExplain, actions }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const icons = useRef<HTMLDivElement>(null);
   const editor = useRef<SqlEditorInstance | null>(null);
@@ -63,15 +81,20 @@ export function SqlEditor({ value, onChange, onRun, onCancel, running, cancellin
   const [cursor, setCursor] = useState(0);
   const [selection, setSelection] = useState("");
   const catalog = useCatalogMetadata();
+  const resolve = useAccessResolver();
+  const [access, setAccess] = useState<AccessSummary>(NO_ISSUES);
 
   const statements = useMemo(() => splitStatements(value, tokenize(value)), [value]);
   const current = statementAt(statements, cursor);
   const canRun = ready && !running;
+  // AI functions in what Run would send (strings and comments do not count).
+  const runnable = runnableText(statements, cursor, selection);
+  const aiCalls = useMemo(() => aiCallsIn(tokenize(runnable)), [runnable]);
 
   // The editor is created once; its callbacks read the latest props through this ref.
-  const latest = useRef({ value, placeholder, defaults, onChange, onRun, canRun });
+  const latest = useRef({ value, placeholder, defaults, onChange, onRun, canRun, onSelect });
   useLayoutEffect(() => {
-    latest.current = { value, placeholder, defaults, onChange, onRun, canRun };
+    latest.current = { value, placeholder, defaults, onChange, onRun, canRun, onSelect };
   });
 
   useEffect(() => {
@@ -88,6 +111,7 @@ export function SqlEditor({ value, onChange, onRun, onCancel, running, cancellin
           onSelection: (at, selected) => {
             setCursor(at);
             setSelection(selected);
+            latest.current.onSelect?.(selected);
           },
           onRun: (text) => {
             if (latest.current.canRun) latest.current.onRun(text);
@@ -97,6 +121,14 @@ export function SqlEditor({ value, onChange, onRun, onCancel, running, cancellin
             metadata: catalog.metadata,
             load: catalog.load,
             icon: (kind) => icons.current?.querySelector(`[data-kind="${kind}"]`)?.cloneNode(true) ?? null,
+          },
+          access: {
+            context: () => {
+              const { defaults: d } = latest.current;
+              return d.marts ? null : { catalog: d.catalog, schema: d.schema };
+            },
+            resolve,
+            onSummary: setAccess,
           },
         },
       );
@@ -108,7 +140,11 @@ export function SqlEditor({ value, onChange, onRun, onCancel, running, cancellin
       created?.destroy();
       editor.current = null;
     };
-  }, [catalog, hintId]);
+  }, [catalog, hintId, resolve]);
+
+  // A new default catalog or schema changes what short names mean (marts: no cues at all).
+  const lintKey = defaults.marts ? "marts" : `${defaults.catalog}.${defaults.schema}`;
+  useEffect(() => editor.current?.relint(), [lintKey, loaded]);
 
   // Text changed from outside (schema browser insert without the editor, a restored tab).
   useEffect(() => editor.current?.setDoc(value), [value, loaded]);
@@ -122,14 +158,22 @@ export function SqlEditor({ value, onChange, onRun, onCancel, running, cancellin
         editor.current.insert(text);
         return true;
       },
+      insertAfter: (text) => {
+        const view = editor.current?.view;
+        if (!view) return false;
+        const at = view.state.selection.main.to;
+        const prefix = at === 0 || view.state.sliceDoc(at - 1, at) === "\n" ? "" : "\n";
+        view.dispatch({ changes: { from: at, insert: prefix + text }, selection: { anchor: at + prefix.length + text.length }, scrollIntoView: true, userEvent: "input.paste" });
+        view.focus();
+        return true;
+      },
       focus: () => editor.current?.focus(),
     }),
     [],
   );
 
   const run = () => {
-    const text = runnableText(statements, cursor, selection);
-    if (canRun && text !== "") onRun(text);
+    if (canRun && runnable !== "") onRun(runnable);
   };
 
   const position = statements.length > 1 && current ? `Statement ${statements.indexOf(current) + 1} of ${statements.length}` : null;
@@ -148,6 +192,7 @@ export function SqlEditor({ value, onChange, onRun, onCancel, running, cancellin
           {Object.entries(ICONS).map(([kind, Icon]) => (
             <Icon key={kind} data-kind={kind} aria-hidden />
           ))}
+          <Lock data-kind="locked" aria-hidden />
         </div>
       </div>
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -168,6 +213,14 @@ export function SqlEditor({ value, onChange, onRun, onCancel, running, cancellin
               Run selection
             </Button>
           ) : null}
+          {selection.trim() && onExplain ? (
+            <Button icon={MessageSquareText} onClick={() => onExplain(selection.trim())}>
+              Explain
+            </Button>
+          ) : null}
+          {actions}
+          <AiCostBadge functions={aiCalls} marts={Boolean(defaults.marts)} />
+          {defaults.marts ? null : <AccessBadge summary={access} />}
           <Button variant="primary" icon={Play} loading={running} disabled={value.trim() === "" || !ready} onClick={run}>
             Run
           </Button>

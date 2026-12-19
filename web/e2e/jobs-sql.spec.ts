@@ -82,10 +82,10 @@ test("a SQL job fills a table that a mart serves to the SQL area", async ({ page
   // Ctrl+Enter runs an edited query; a non-SELECT is refused with the gateway's reason.
   const editor = page.getByLabel("SQL", { exact: true });
   await editor.fill("SELECT id, amount FROM orders WHERE amount > 8 ORDER BY id");
-  await editor.press("Control+Enter");
+  await editor.press("ControlOrMeta+Enter");
   await expect(page.getByRole("status").filter({ hasText: "2 rows" })).toBeVisible();
   await editor.fill("DROP TABLE orders");
-  await editor.press("Control+Enter");
+  await editor.press("ControlOrMeta+Enter");
   await expect(page.getByRole("alert").filter({ hasText: "could not run" })).toContainText("only SELECT");
   await areaShot(page, testInfo, "sql", "04-gateway-error");
 

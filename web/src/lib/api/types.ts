@@ -24,6 +24,8 @@ export type PolicyDefinition = Schemas["PolicyDefinition"];
 export type ColumnMask = TablePolicies["column_masks"][number];
 export type ScimGroup = Schemas["ScimGroup"];
 export type ErrorCode = Schemas["ErrorResponse"]["error_code"];
+/** A securable a refusal was about (ErrorResponse.details, Statement.error.details). */
+export type RefusedSecurable = Schemas["RefusedSecurable"];
 
 /**
  * Securable types of business-spec securables that the console grants on

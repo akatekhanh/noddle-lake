@@ -1,12 +1,12 @@
 "use client";
 
-import { Network } from "lucide-react";
+import { Activity, AlertTriangle, Coins, Network, Timer } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import { Card, Chip, DataTable, EmptyState, ErrorBanner, PageBody, PageHeader, StatTile, type Column } from "@/components/kit";
 import { useWorkspaceRoute } from "@/consoles/workspace/workspace-context";
 import type { ServingEndpoint, UsageBucket } from "@/lib/api/endpoints/ai";
-import { formatCount } from "@/lib/format";
+import { formatCount, formatDuration } from "@/lib/format";
 import { useProviderConnections, useServingEndpoints, useUsageSummaries } from "../queries";
 import { gatewaySummary } from "../serving/gateway-form";
 import { servingHref } from "../serving/serving-page";
@@ -14,7 +14,11 @@ import { usageTotals, type UsageTotals } from "../serving/usage-tab";
 import { ServingStatePill } from "../shared/state";
 import { SdkSnippet } from "./sdk-snippet";
 
-type Row = { endpoint: ServingEndpoint; usage: UsageTotals | null };
+export type Row = { endpoint: ServingEndpoint; usage: UsageTotals | null };
+
+function count(usage: UsageTotals | null, pick: (u: UsageTotals) => number): string {
+  return usage ? formatCount(pick(usage)) : "-";
+}
 
 function columns(root: string): Column<Row>[] {
   return [
@@ -22,17 +26,20 @@ function columns(root: string): Column<Row>[] {
       id: "name",
       header: "Endpoint",
       cell: ({ endpoint }) => (
-        <Link href={servingHref(root, endpoint.name, "gateway")} className="font-medium break-all text-ink hover:text-accent hover:underline" aria-label={`Gateway settings of ${endpoint.name}`}>
-          {endpoint.name}
-        </Link>
+        <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <Link href={servingHref(root, endpoint.name, "gateway")} className="font-medium break-all text-ink hover:text-accent hover:underline" aria-label={`Gateway settings of ${endpoint.name}`}>
+            {endpoint.name}
+          </Link>
+          <ServingStatePill state={endpoint.state} />
+        </span>
       ),
       sortValue: ({ endpoint }) => endpoint.name,
       flags: ({ endpoint }) => [
         ...(endpoint.config.usage_tracking === false ? ["usage tracking off"] : []),
         ...(endpoint.config.payload_logging ? ["payload logging"] : []),
+        ...(endpoint.config.inference_table?.enabled ? ["inference table"] : []),
       ],
     },
-    { id: "state", header: "State", cell: ({ endpoint }) => <ServingStatePill state={endpoint.state} />, hideBelow: "sm" },
     {
       id: "settings",
       header: "Limits and guardrails",
@@ -50,30 +57,42 @@ function columns(root: string): Column<Row>[] {
         );
       },
     },
+    { id: "requests", header: "Requests 24 h", numeric: true, cell: ({ usage }) => count(usage, (u) => u.requests), sortValue: ({ usage }) => usage?.requests ?? -1 },
+    { id: "tokens", header: "Tokens 24 h", numeric: true, cell: ({ usage }) => count(usage, (u) => u.tokens), sortValue: ({ usage }) => usage?.tokens ?? -1, hideBelow: "sm" },
+    { id: "errors", header: "Errors 24 h", numeric: true, cell: ({ usage }) => count(usage, (u) => u.errors), sortValue: ({ usage }) => usage?.errors ?? -1, hideBelow: "md" },
     {
-      id: "requests",
-      header: "Requests 24 h",
+      id: "p95",
+      header: "p95 24 h",
       numeric: true,
-      cell: ({ usage }) => (usage ? formatCount(usage.requests) : "-"),
-      sortValue: ({ usage }) => usage?.requests ?? -1,
-    },
-    {
-      id: "errors",
-      header: "Errors 24 h",
-      numeric: true,
-      cell: ({ usage }) => (usage ? formatCount(usage.errors) : "-"),
-      sortValue: ({ usage }) => usage?.errors ?? -1,
-      hideBelow: "md",
+      headerHint: "Worst p95 latency of the day's buckets.",
+      cell: ({ usage }) => (usage?.p95 == null ? "-" : formatDuration(usage.p95)),
+      sortValue: ({ usage }) => usage?.p95 ?? -1,
+      hideBelow: "lg",
     },
   ];
 }
 
+/** Totals over every endpoint the caller can see; p95 is the worst endpoint's. */
+export function aggregateUsage(rows: Row[]): UsageTotals {
+  return rows.reduce<UsageTotals>(
+    (sum, { usage }) => ({
+      requests: sum.requests + (usage?.requests ?? 0),
+      tokens: sum.tokens + (usage?.tokens ?? 0),
+      errors: sum.errors + (usage?.errors ?? 0),
+      p95: usage?.p95 == null ? sum.p95 : Math.max(sum.p95 ?? 0, usage.p95),
+    }),
+    { requests: 0, tokens: 0, errors: 0, p95: null },
+  );
+}
+
 /**
  * /w/<workspace>/ai-gateway: the AI gateway of this workspace's data plane
- * (ADR-026) - every endpoint's rate limits, logging and guardrails with its
- * last-24-hours usage, the provider connections (BYOK), and how to call the
- * OpenAI-compatible surface from an SDK. Settings are changed on each
- * endpoint's Gateway tab.
+ * (ADR-026) - every endpoint's rate limits, fallback, logging and
+ * guardrails with its last-24-hours usage, the provider connections (BYOK),
+ * and how to call the OpenAI-compatible surface from an SDK. Aggregate
+ * counts only: payloads and traces stay on each endpoint (Inference table,
+ * Traces), behind SELECT on its tables. Settings are changed on each
+ * endpoint's Rate limits & guardrails tab.
  */
 export function GatewayPage() {
   const endpoints = useServingEndpoints();
@@ -86,11 +105,9 @@ export function GatewayPage() {
     const buckets = usage[i]?.data as UsageBucket[] | undefined;
     return { endpoint, usage: buckets ? usageTotals(buckets) : null };
   });
-  const totals = (rows ?? []).reduce(
-    (sum, row) => ({ requests: sum.requests + (row.usage?.requests ?? 0), tokens: sum.tokens + (row.usage?.tokens ?? 0), errors: sum.errors + (row.usage?.errors ?? 0) }),
-    { requests: 0, tokens: 0, errors: 0 },
-  );
+  const totals = aggregateUsage(rows ?? []);
   const guarded = (endpoints.data ?? []).filter((e) => e.config.guardrails).length;
+  const limited = (endpoints.data ?? []).filter((e) => (e.config.rate_limits?.length ?? 0) > 0).length;
   const loading = endpoints.isPending || usage.some((u) => u.isPending);
 
   return (
@@ -100,14 +117,22 @@ export function GatewayPage() {
         icon={Network}
         description="One OpenAI-compatible gateway in this workspace's data plane. Every endpoint call passes through it with rate limits, guardrails and usage counts; provider keys never leave the data plane."
       />
-      <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <StatTile label="Endpoints" value={formatCount(endpoints.data?.length ?? 0)} hint={`${guarded} with guardrails`} loading={endpoints.isPending} />
-        <StatTile label="Requests 24 h" value={formatCount(totals.requests)} loading={loading} />
-        <StatTile label="Tokens 24 h" value={formatCount(totals.tokens)} loading={loading} />
-        <StatTile label="Errors 24 h" value={formatCount(totals.errors)} loading={loading} />
-      </div>
+      <section aria-label="Usage, last 24 hours" className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
+        <StatTile label="Endpoints" icon={Network} value={formatCount(endpoints.data?.length ?? 0)} hint={`${guarded} with guardrails, ${limited} with rate limits`} loading={endpoints.isPending} />
+        <StatTile label="Requests 24 h" icon={Activity} value={formatCount(totals.requests)} loading={loading} />
+        <StatTile label="Tokens 24 h" icon={Coins} value={formatCount(totals.tokens)} hint="input and output" loading={loading} />
+        <StatTile
+          label="Errors 24 h"
+          icon={AlertTriangle}
+          value={formatCount(totals.errors)}
+          hint={totals.requests > 0 ? `${((totals.errors / totals.requests) * 100).toFixed(1)}% of requests` : undefined}
+          alert={totals.errors > 0}
+          loading={loading}
+        />
+        <StatTile label="p95 latency 24 h" icon={Timer} value={totals.p95 === null ? "-" : formatDuration(totals.p95)} hint="worst endpoint" loading={loading} />
+      </section>
       <div className="flex flex-col gap-4">
-        <Card title="Endpoints" description="Open one to change its gateway settings. Counts only; payloads are never part of usage." flush>
+        <Card title="Endpoints" description="Open one to change its rate limits and guardrails. Counts only: payloads and traces are never shown here." flush>
           <DataTable
             aria-label="Gateway settings by endpoint"
             columns={columns(root)}

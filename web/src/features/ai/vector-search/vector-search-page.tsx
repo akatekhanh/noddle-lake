@@ -3,7 +3,9 @@
 import { Plus, Search } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { Button, Card, DataTable, Dialog, EmptyState, ErrorBanner, Field, Input, PageBody, PageHeader, useToast, type Column } from "@/components/kit";
+import { Button, Card, DataTable, Dialog, ErrorBanner, Field, Input, PageBody, PageHeader, StatTile, Toolbar, useToast, type Column } from "@/components/kit";
+import { ListEmpty, PrincipalChip, useListShortcuts } from "@/components/patterns";
+import { includesText } from "@/lib/format";
 import { useWorkspaceRoute } from "@/consoles/workspace/workspace-context";
 import type { VectorSearchEndpoint } from "@/lib/api/endpoints/ai";
 import { isValidName } from "@/lib/session/dev-token";
@@ -35,7 +37,7 @@ function columns(open: (name: string) => void, me: string): Column<VectorSearchE
     { id: "state", header: "State", cell: (row) => <VectorEndpointStatePill state={row.state} />, sortValue: (row) => row.state },
     { id: "indexes", header: "Indexes", numeric: true, cell: (row) => row.index_count ?? 0, sortValue: (row) => row.index_count ?? 0 },
     { id: "level", header: "Your access", cell: (row) => <LevelChip level={row.caller_level} />, hideBelow: "sm" },
-    { id: "creator", header: "Creator", flex: true, cell: (row) => row.creator ?? "-", hideBelow: "md" },
+    { id: "creator", header: "Creator", flex: true, cell: (row) => <PrincipalChip name={row.creator} />, sortValue: (row) => row.creator ?? "", hideBelow: "md" },
   ];
 }
 
@@ -52,8 +54,18 @@ export function VectorSearchPage() {
   const { get, patch } = useUrlState();
   const [creatingEndpoint, setCreatingEndpoint] = useState(false);
   const [indexFor, setIndexFor] = useState<string | null>(null);
+  useListShortcuts({ onNew: () => setCreatingEndpoint(true) });
   const open = get("endpoint");
   const selected = endpoints.data?.find((e) => e.name === open);
+  const q = get("q") ?? "";
+  const all = endpoints.data;
+  const rows = all?.filter((e) => q === "" || includesText(e.name, q) || includesText(e.creator ?? "", q));
+  const loading = all === undefined && !endpoints.error;
+  const createEndpoint = (
+    <Button variant="primary" icon={Plus} onClick={() => setCreatingEndpoint(true)} aria-keyshortcuts="n">
+      Create endpoint
+    </Button>
+  );
 
   return (
     <PageBody>
@@ -66,31 +78,35 @@ export function VectorSearchPage() {
             <Button icon={Plus} onClick={() => setIndexFor("")}>
               Create index
             </Button>
-            <Button variant="primary" icon={Plus} onClick={() => setCreatingEndpoint(true)}>
-              Create endpoint
-            </Button>
+            {createEndpoint}
           </>
         }
       />
+      <div className="mb-3 grid grid-cols-2 gap-2 lg:grid-cols-4">
+        <StatTile label="Endpoints" loading={loading} value={all?.length ?? "-"} />
+        <StatTile label="Online" loading={loading} value={all?.filter((e) => e.state === "ONLINE").length ?? "-"} />
+        <StatTile label="Indexes" loading={loading} value={all?.reduce((sum, e) => sum + (e.index_count ?? 0), 0) ?? "-"} hint="Across all endpoints" />
+        <StatTile label="Created by you" loading={loading} value={all?.filter((e) => e.creator === principal).length ?? "-"} />
+      </div>
+      <Toolbar search={{ value: q, onChange: (value) => patch({ q: value || null, page: null }), placeholder: "Filter endpoints by name or creator" }} />
       <Card flush>
         <DataTable
           aria-label="Vector search endpoints"
           columns={columns((name) => patch({ endpoint: name }, "push"), principal)}
-          rows={endpoints.data}
+          rows={rows}
           rowKey={(row) => row.name}
+          onRowClick={(row) => patch({ endpoint: row.name }, "push")}
+          activeKey={open}
           error={endpoints.error}
           onRetry={() => void endpoints.refetch()}
           defaultSort={{ id: "name", desc: false }}
           empty={
-            <EmptyState
-              kind="no-data"
-              title="No vector search endpoints"
+            <ListEmpty
+              filtered={q !== ""}
+              noun="vector search endpoints"
+              onClear={() => patch({ q: null })}
               description="Create an endpoint, then build indexes on it from catalog tables."
-              action={
-                <Button variant="primary" icon={Plus} onClick={() => setCreatingEndpoint(true)}>
-                  Create endpoint
-                </Button>
-              }
+              action={createEndpoint}
             />
           }
         />

@@ -8,6 +8,23 @@
 //! - `POST index-session {name}`: the index table, its columns and a
 //!   short-lived catalog token (SELECT re-checked).
 //! - `POST usage {endpoint, request_id, ...}`: one call's M1 counts.
+//! - `POST trace-session {name}`: the endpoint's traces table and a catalog
+//!   token for the caller (CAN_VIEW checked; SELECT is the catalog's).
+//!
+//! - `POST catalog-session {}` (phase 16): a short-lived catalog token for
+//!   the data token's principal and workspace, expiring no later than the
+//!   data token, to read catalog metadata as the caller (grounding).
+//! - `POST qa-space-session {id}` (phase 16): a Q&A space's definition and
+//!   the caller's level on it (NOT_FOUND below CAN_VIEW).
+//!
+//! - `POST feature-session {endpoint, served_entity}` (phase 17, P17c): a
+//!   served feature spec's lookups (database, Postgres table, keys) and
+//!   on-demand functions (parameters, SQL body), after CAN_QUERY for the
+//!   caller and the creator's EXECUTE and SELECT (`ai_features`).
+//!
+//! Phase 13: the endpoint session also names the caller's groups that group
+//! rate limits mention, and, with an inference table enabled, the tables
+//! and a catalog token for the endpoint's creator to write them.
 
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
@@ -21,6 +38,7 @@ use super::AppState;
 use super::error::UcError;
 use super::gateway::caller;
 use crate::domain::ai::{ServingConfig, UsageEvent};
+use crate::domain::qa_spaces::Definition;
 
 const BASE: &str = "/internal/ai/v1";
 
@@ -29,6 +47,13 @@ pub fn routes() -> Router<AppState> {
         .route(&format!("{BASE}/endpoint-session"), post(endpoint_session))
         .route(&format!("{BASE}/index-session"), post(index_session))
         .route(&format!("{BASE}/usage"), post(usage))
+        .route(&format!("{BASE}/trace-session"), post(trace_session))
+        .route(&format!("{BASE}/catalog-session"), post(catalog_session))
+        .route(&format!("{BASE}/qa-space-session"), post(qa_space_session))
+        .route(
+            &format!("{BASE}/feature-session"),
+            post(super::ai_features::feature_session),
+        )
 }
 
 #[derive(Deserialize)]
@@ -50,6 +75,88 @@ pub struct EndpointSessionDto {
     pub name: String,
     pub config: ServingConfig,
     pub connections: Vec<ConnectionDto>,
+    pub groups: Vec<String>,
+    pub inference: Option<InferenceDto>,
+    /// Phase 17: served agent versions and their definitions.
+    pub agents: Vec<crate::application::ai::agents::ServedAgent>,
+}
+
+#[derive(Serialize)]
+pub struct InferenceDto {
+    pub payload_table: Option<String>,
+    pub traces_table: Option<String>,
+    pub catalog_token: String,
+}
+
+#[derive(Serialize)]
+pub struct TraceSessionDto {
+    pub principal: String,
+    pub endpoint_id: Uuid,
+    pub traces_table: String,
+    pub traces_table_id: Uuid,
+    pub catalog_token: String,
+}
+
+#[derive(Serialize)]
+pub struct CatalogSessionDto {
+    pub principal: String,
+    pub catalog_token: String,
+}
+
+async fn catalog_session(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<CatalogSessionDto>, UcError> {
+    let c = caller(&s, &headers).await?;
+    let t = s.services.ai.catalog_session(c).await?;
+    Ok(Json(CatalogSessionDto {
+        principal: t.principal,
+        catalog_token: t.catalog_token,
+    }))
+}
+
+#[derive(Deserialize)]
+pub struct IdRequest {
+    pub id: String,
+}
+
+#[derive(Serialize)]
+pub struct QaSpaceSessionDto {
+    pub principal: String,
+    pub space_id: Uuid,
+    pub level: &'static str,
+    pub definition: Definition,
+}
+
+async fn qa_space_session(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Json(b): Json<IdRequest>,
+) -> Result<Json<QaSpaceSessionDto>, UcError> {
+    let c = caller(&s, &headers).await?;
+    let q = s.services.qa_spaces.session(c, &b.id).await?;
+    Ok(Json(QaSpaceSessionDto {
+        principal: q.principal,
+        space_id: q.space_id,
+        level: q.level.name(),
+        definition: q.definition,
+    }))
+}
+
+async fn trace_session(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Json(b): Json<NameRequest>,
+) -> Result<Json<TraceSessionDto>, UcError> {
+    let c = caller(&s, &headers).await?;
+    let t = s.services.ai.trace_session(c, &b.name).await?;
+    Ok(Json(TraceSessionDto {
+        principal: t.principal,
+        endpoint_id: t.endpoint_id,
+        traces_table: t.traces_table,
+        traces_table_id: t.traces_table_id,
+        catalog_token: t.catalog_token,
+    }))
 }
 
 async fn endpoint_session(
@@ -73,6 +180,13 @@ async fn endpoint_session(
                 base_url: c.base_url,
             })
             .collect(),
+        groups: e.groups,
+        inference: e.inference.map(|w| InferenceDto {
+            payload_table: w.payload_table,
+            traces_table: w.traces_table,
+            catalog_token: w.catalog_token,
+        }),
+        agents: e.agents,
     }))
 }
 

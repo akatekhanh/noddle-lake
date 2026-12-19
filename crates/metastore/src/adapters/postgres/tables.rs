@@ -161,13 +161,16 @@ impl TableRepository for PgUnitOfWork {
     async fn compare_and_swap(&mut self, swap: &PointerSwap<'_>) -> AppResult<bool> {
         let done = sqlx::query(
             "UPDATE tables SET metadata_location = $3, metadata = $4, version = version + 1, state = 'active', \
-             updated_at = now(), updated_by = $5 WHERE id = $1 AND version = $2",
+             updated_at = now(), updated_by = $5, comment = CASE WHEN $6 THEN $7 ELSE comment END \
+             WHERE id = $1 AND version = $2",
         )
         .bind(swap.table_id)
         .bind(swap.expected_version)
         .bind(swap.metadata_location)
         .bind(swap.metadata)
         .bind(swap.updated_by)
+        .bind(swap.comment.is_some())
+        .bind(swap.comment.flatten())
         .execute(&mut *self.tx)
         .await
         .map_err(db_err)?;

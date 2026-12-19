@@ -6,16 +6,23 @@ import { EmptyState, ErrorBanner, Skeleton, useToast } from "@/components/kit";
 import { useNow } from "@/features/insights/format";
 import type { Compute } from "@/lib/api/endpoints/compute";
 import { formatDuration } from "@/lib/format";
+import { isApiError } from "@/lib/api/errors";
 import type { QueryResult } from "@/lib/gateway/run-query";
 import type { TabRun } from "../run/use-statement-runs";
 import { copyValue, selectionLabel, selectionText, type GridSelection } from "./grid-selection";
 import { QueryError } from "./query-error";
+import { RefusedStatement } from "./refused-statement";
 import { ResultSummary } from "./result-summary";
 import { ResultsGrid } from "./results-grid";
 import { SelectionBar } from "./selection-bar";
 import { ValuePanel } from "./value-panel";
 
-type Props = { run: TabRun | undefined; warehouse: Compute | undefined };
+type Props = {
+  run: TabRun | undefined;
+  warehouse: Compute | undefined;
+  /** "Fix with assistant" on a failed statement: its SQL and error (the SQL assistant). */
+  onFix?: (sql: string, error: string) => void;
+};
 
 /** What a running statement is doing, in words. */
 function runningLabel(run: TabRun, warehouse: Compute | undefined): string {
@@ -87,7 +94,7 @@ function Succeeded({ run, result }: { run: TabRun; result: QueryResult }) {
 }
 
 /** Status line, cancel state, errors, truncation notice, export, the grid and its selection of a tab's last run. */
-export function ResultsPanel({ run, warehouse }: Props) {
+export function ResultsPanel({ run, warehouse, onFix }: Props) {
   if (!run) {
     return (
       <EmptyState
@@ -99,7 +106,11 @@ export function ResultsPanel({ run, warehouse }: Props) {
     );
   }
   if (run.phase === "running") return <Running run={run} warehouse={warehouse} />;
-  if (run.phase === "failed") return <QueryError error={run.error} />;
+  if (run.phase === "failed") {
+    // A refusal is an access cue (which table, which privilege, whom to ask), not an error dump.
+    if (isApiError(run.error) && run.error.code === "PERMISSION_DENIED") return <RefusedStatement key={run.startedAt} run={run} error={run.error} />;
+    return <QueryError error={run.error} onFix={onFix ? (error) => onFix(run.sql, error) : undefined} />;
+  }
   if (run.phase === "cancelled") {
     return (
       <p role="status" className="flex items-center gap-1.5 text-xs text-muted">

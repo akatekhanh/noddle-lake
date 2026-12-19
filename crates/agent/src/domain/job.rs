@@ -33,6 +33,9 @@ pub enum JobKind {
     /// Remove a purged account's workspace from this data plane: its
     /// managed storage prefixes and its serving database (ADR-039).
     WorkspacePurge,
+    /// Score an evaluation dataset through the AI gateway and write the
+    /// run's result table (phase 17; spec as JSON in JobSpec.sql).
+    Evaluation,
 }
 
 impl JobKind {
@@ -49,6 +52,7 @@ impl JobKind {
             "vector_sync" => Some(Self::VectorSync),
             "stream_ingest" => Some(Self::StreamIngest),
             "workspace_purge" => Some(Self::WorkspacePurge),
+            "evaluation" => Some(Self::Evaluation),
             _ => None,
         }
     }
@@ -66,11 +70,12 @@ impl JobKind {
             Self::VectorSync => "vector_sync",
             Self::StreamIngest => "stream_ingest",
             Self::WorkspacePurge => "workspace_purge",
+            Self::Evaluation => "evaluation",
         }
     }
 
     /// Every kind this agent knows.
-    pub fn all() -> [Self; 11] {
+    pub fn all() -> [Self; 12] {
         [
             Self::Sql,
             Self::ServeCopy,
@@ -83,6 +88,7 @@ impl JobKind {
             Self::VectorSync,
             Self::StreamIngest,
             Self::WorkspacePurge,
+            Self::Evaluation,
         ]
     }
 
@@ -192,6 +198,8 @@ pub struct JobSpec {
     pub stream_ingest: Option<super::stream::StreamIngest>,
     /// agent.proto WorkspacePurge (kind workspace_purge, ADR-039).
     pub workspace_purge: Option<super::purge::WorkspacePurgeSpec>,
+    /// agent.proto AiAccess (kind sql calling AI functions, phase 14).
+    pub ai: Option<super::ai::AiAccess>,
 }
 
 impl JobSpec {
@@ -293,6 +301,7 @@ mod tests {
             vector_sync: None,
             stream_ingest: None,
             workspace_purge: None,
+            ai: None,
         };
         assert_eq!(spec.limits(), WorkerLimits::default());
         spec.compute = Some(ComputeSpec {

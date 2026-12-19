@@ -11,6 +11,7 @@ use uuid::Uuid;
 use super::db_err;
 use super::jobs::{JOB_COLS, JobRow, update_job};
 use crate::domain::compute::lifecycle::ComputeAdmission;
+use crate::domain::job_ai::AiUsage;
 use crate::domain::{Job, JobKind, JobStatus};
 use crate::ports::{Completion, JobLock, JobQueue, LockWait, Placement};
 use lake_kernel::application::AppResult;
@@ -147,6 +148,29 @@ impl JobQueue for PgJobQueue {
         .await
         .map_err(db_err)?;
         Ok(rows.into_iter().map(|(id,)| id).collect())
+    }
+
+    async fn record_ai_usage(
+        &self,
+        agent: &str,
+        id: Uuid,
+        attempt: u32,
+        usage: AiUsage,
+    ) -> AppResult<bool> {
+        let value = serde_json::to_value(usage)
+            .map_err(|e| lake_kernel::application::AppError::internal(format!("ai usage: {e}")))?;
+        let done = sqlx::query(
+            "UPDATE jobs SET ai_usage = $4 WHERE id = $1 AND claimed_by = $2 AND status = 'running' \
+             AND ($3 = 0 OR attempt = $3)",
+        )
+        .bind(id)
+        .bind(agent)
+        .bind(i64::from(attempt))
+        .bind(value)
+        .execute(&self.pool)
+        .await
+        .map_err(db_err)?;
+        Ok(done.rows_affected() > 0)
     }
 }
 

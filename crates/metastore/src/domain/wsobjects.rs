@@ -22,6 +22,10 @@ pub enum ObjectType {
     Tokens,
     ServingEndpoints,
     VectorSearchEndpoints,
+    /// Phase 15 (workspace_objects dashboard).
+    Dashboards,
+    /// Phase 16 (workspace_objects qa_space).
+    QaSpaces,
 }
 
 /// A level and what it allows, lowest first (getObjectPermissionLevels).
@@ -71,6 +75,38 @@ const VECTOR_LEVELS: [LevelDoc; 2] = [
     ("CAN_USE", "Create indexes on the endpoint."),
     ("CAN_MANAGE", "Also delete it and edit its permissions."),
 ];
+const DASHBOARD_LEVELS: [LevelDoc; 5] = [
+    (
+        "CAN_VIEW",
+        "See the published dashboard; its queries run as you.",
+    ),
+    ("CAN_RUN", "Also see and run the draft."),
+    ("CAN_EDIT", "Also change the draft and publish it."),
+    (
+        "CAN_MANAGE",
+        "Also delete the dashboard and edit its permissions.",
+    ),
+    ("IS_OWNER", "Owner; changed only by transferring ownership."),
+];
+const QA_SPACE_LEVELS: [LevelDoc; 5] = [
+    (
+        "CAN_VIEW",
+        "See the space, its assets and sample questions.",
+    ),
+    (
+        "CAN_RUN",
+        "Also ask questions; answers run as you and conversations stay yours.",
+    ),
+    (
+        "CAN_EDIT",
+        "Also change the space, run benchmarks and read feedback.",
+    ),
+    (
+        "CAN_MANAGE",
+        "Also delete the space and edit its permissions.",
+    ),
+    ("IS_OWNER", "Owner; changed only by transferring ownership."),
+];
 const TOKEN_LEVELS: [LevelDoc; 2] = [
     ("CAN_USE", "Create and use personal access tokens."),
     ("CAN_MANAGE", "List and revoke anyone's tokens."),
@@ -88,6 +124,8 @@ impl ObjectType {
             "tokens" => ObjectType::Tokens,
             "serving-endpoints" => ObjectType::ServingEndpoints,
             "vector-search-endpoints" => ObjectType::VectorSearchEndpoints,
+            "dashboards" => ObjectType::Dashboards,
+            "qa-spaces" => ObjectType::QaSpaces,
             other => {
                 return Err(DomainError::Invalid(format!(
                     "{other} is not an object type of the permissions API"
@@ -108,6 +146,8 @@ impl ObjectType {
             ObjectType::Tokens => "tokens",
             ObjectType::ServingEndpoints => "serving-endpoints",
             ObjectType::VectorSearchEndpoints => "vector-search-endpoints",
+            ObjectType::Dashboards => "dashboards",
+            ObjectType::QaSpaces => "qa-spaces",
         }
     }
 
@@ -122,6 +162,8 @@ impl ObjectType {
             ObjectType::Tokens => &TOKEN_LEVELS,
             ObjectType::ServingEndpoints => &SERVING_LEVELS,
             ObjectType::VectorSearchEndpoints => &VECTOR_LEVELS,
+            ObjectType::Dashboards => &DASHBOARD_LEVELS,
+            ObjectType::QaSpaces => &QA_SPACE_LEVELS,
         }
     }
 

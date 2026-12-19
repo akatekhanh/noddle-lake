@@ -117,8 +117,9 @@ async fn get_schema_follows_the_list_schemas_visibility() {
     assert_eq!(v["owner"], owner.as_str());
     assert!(v["created_at"].as_i64().is_some());
 
+    // business-spec errors: not browsable is NOT_FOUND, as a missing schema.
     let (s, v) = srv.get(&job(&bob), &path).await;
-    assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
+    assert_eq!(s, StatusCode::NOT_FOUND, "{v}");
     srv.grant(
         &job(&owner),
         ("schema", &format!("{c}.s")),
@@ -127,7 +128,7 @@ async fn get_schema_follows_the_list_schemas_visibility() {
     )
     .await;
     let (s, _) = srv.get(&job(&bob), &path).await;
-    assert_eq!(s, StatusCode::FORBIDDEN, "USE SCHEMA needs USE CATALOG");
+    assert_eq!(s, StatusCode::NOT_FOUND, "USE SCHEMA needs USE CATALOG");
     srv.grant(&job(&owner), ("catalog", &c), &bob, &["USE CATALOG"])
         .await;
     let (s, v) = srv.get(&job(&bob), &path).await;

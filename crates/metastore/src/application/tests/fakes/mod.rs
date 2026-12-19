@@ -2,17 +2,25 @@
 
 mod account_admins;
 mod ai;
+mod ai_functions;
 mod compute;
 mod daily;
+mod dashboards;
+mod evaluations;
 mod foreign;
 mod identity;
+mod metric_views;
 mod more;
 mod objects;
 mod oltp;
 mod platform;
 mod policies;
 mod ports;
+mod qa_spaces;
+mod quality;
 mod repos;
+mod search;
+pub(crate) mod sign_in;
 mod system;
 mod tenancy;
 mod workflows;
@@ -40,13 +48,14 @@ use lake_catalog::ports::{
 use lake_kernel::application::AppResult;
 use lake_kernel::domain::{AdminLevel, Grant, Tenant, TupleOp};
 use lake_kernel::ports::{
-    Clock, GroupDirectory, PrincipalRepository, TupleOutbox, WorkspaceDirectory,
+    Clock, GroupDirectory, OutboxRelay, PrincipalRepository, TupleOutbox, WorkspaceDirectory,
 };
 pub use platform::MemPlatform;
 pub use ports::{
-    Call, FakeAgents, FakeTokens, FakeVendor, FixedClock, MemFiles, MemQueue, NoopRelay,
-    RecordingAuthorizer, SeqIds,
+    Call, FakeAgents, FakeTokens, FakeVendor, FixedClock, MemFiles, MemQueue, RecordingAuthorizer,
+    SeqIds,
 };
+pub use quality::MemQualitySchedule;
 pub use system::{MemAudit, MemSystem};
 pub use tenancy::MemTenancy;
 pub use workflows::{MemWorkflowSchedule, UtcOnly};
@@ -63,6 +72,8 @@ pub struct Mem {
     /// (job, principal, level, stored subject)
     pub acl: Vec<(Uuid, String, AclLevel, String)>,
     pub outbox: Vec<TupleOp>,
+    /// Committed outbox operations the relay has not reported yet.
+    pub unrelayed: Vec<TupleOp>,
     pub workspaces: Vec<Workspace>,
     /// (workspace, principal, role, stored subject)
     pub members: Vec<(Uuid, String, AdminLevel, String)>,
@@ -74,6 +85,8 @@ pub struct Mem {
     pub principals: Vec<(Uuid, String)>,
     pub instances: Vec<crate::domain::DatabaseInstance>,
     pub synced: Vec<crate::domain::SyncedTable>,
+    /// Online tables (0047): (workspace, synced table, feature table).
+    pub online: Vec<(Uuid, Uuid, Uuid)>,
     pub feeds: Vec<crate::domain::ChangeFeed>,
     /// (instance, principal, level, stored subject)
     pub instance_acl: Vec<(Uuid, String, crate::domain::InstanceLevel, String)>,
@@ -94,8 +107,20 @@ pub struct Mem {
     pub phase9: objects::Phase9,
     /// Serving endpoints, vector search and feature tables (0017).
     pub ai: ai::Ai,
+    /// AI function defaults by workspace (0038).
+    pub ai_functions: Vec<(Uuid, crate::domain::ai_functions::AiFunctionSettings)>,
+    /// Dashboards and their ACL rows (0040).
+    pub dashboards: dashboards::Dashboards,
+    /// Q&A spaces and their ACL rows (0043).
+    pub qa_spaces: qa_spaces::QaSpaces,
+    /// Quality monitors and refreshes (0044).
+    pub quality: quality::Quality,
+    /// Evaluation datasets and runs (0046).
+    pub evaluations: evaluations::Evaluations,
     /// Managed storage drops left behind (0030).
     pub orphans: Vec<lake_catalog::domain::StorageOrphan>,
+    /// Metric view definitions (0041).
+    pub metric_views: Vec<lake_catalog::ports::StoredDefinition>,
 }
 
 pub struct MemUowFactory(pub Arc<Mutex<Mem>>);
@@ -109,6 +134,17 @@ impl UnitOfWorkFactory for MemUowFactory {
             work,
             tenant,
         }))
+    }
+}
+
+/// Reports what the committed units of work enqueued since its last flush,
+/// as the real relay reports what it applied.
+pub struct MemRelay(pub Arc<Mutex<Mem>>);
+
+#[async_trait]
+impl OutboxRelay for MemRelay {
+    async fn flush(&self, _account: Uuid) -> AppResult<Vec<TupleOp>> {
+        Ok(std::mem::take(&mut self.0.lock().unwrap().unrelayed))
     }
 }
 
@@ -159,6 +195,9 @@ impl CatalogUnitOfWork for MemUow {
     fn foreign(&mut self) -> &mut dyn lake_catalog::ports::ForeignRepository {
         self
     }
+    fn metric_views(&mut self) -> &mut dyn lake_catalog::ports::MetricViewRepository {
+        self
+    }
 }
 
 impl UnitOfWork for MemUow {
@@ -201,7 +240,28 @@ impl UnitOfWork for MemUow {
     fn ai(&mut self) -> &mut dyn crate::ports::AiRepository {
         self
     }
+    fn ai_functions(&mut self) -> &mut dyn crate::ports::AiFunctionRepository {
+        self
+    }
+    fn dashboards(&mut self) -> &mut dyn crate::ports::DashboardRepository {
+        self
+    }
+    fn qa_spaces(&mut self) -> &mut dyn crate::ports::QaSpaceRepository {
+        self
+    }
+    fn quality_monitors(&mut self) -> &mut dyn crate::ports::QualityMonitorRepository {
+        self
+    }
+    fn evaluations(&mut self) -> &mut dyn crate::ports::EvaluationRepository {
+        self
+    }
     fn account_admins(&mut self) -> &mut dyn crate::ports::AccountAdminRepository {
+        self
+    }
+    fn sign_in(&mut self) -> &mut dyn crate::ports::SignInRepository {
+        self
+    }
+    fn search(&mut self) -> &mut dyn crate::ports::SearchRepository {
         self
     }
 }
@@ -210,6 +270,7 @@ impl UnitOfWork for MemUow {
 impl TupleOutbox for MemUow {
     async fn enqueue(&mut self, ops: &[TupleOp]) -> AppResult<()> {
         self.work.outbox.extend_from_slice(ops);
+        self.work.unrelayed.extend_from_slice(ops);
         Ok(())
     }
 }
@@ -270,19 +331,22 @@ fn seed_tenancy(t: &MemTenancy, now: chrono::DateTime<Utc>) {
 }
 
 pub fn harness() -> Harness {
+    harness_with_auth(|_, _| crate::application::signin::AuthPorts::disabled())
+}
+
+/// The harness with sign-in ports built over its store and clock.
+pub fn harness_with_auth(
+    auth: impl FnOnce(&Arc<Mutex<Mem>>, Arc<FixedClock>) -> crate::application::signin::AuthPorts,
+) -> Harness {
     let mem = Arc::new(Mutex::new(Mem::default()));
     let authz = Arc::new(RecordingAuthorizer::default());
     let clock = Arc::new(FixedClock(Mutex::new(Utc::now())));
     let agents = Arc::new(FakeAgents::default());
     let tenancy = Arc::new(MemTenancy::new(mem.clone()));
     seed_tenancy(&tenancy, clock.now());
-    let services = Services::new(deps(
-        &mem,
-        authz.clone(),
-        clock.clone(),
-        agents.clone(),
-        &tenancy,
-    ));
+    let mut deps = deps(&mem, authz.clone(), clock.clone(), agents.clone(), &tenancy);
+    deps.auth = auth(&mem, clock.clone());
+    let services = Services::new(deps);
     Harness {
         services,
         authz,
@@ -303,7 +367,7 @@ fn deps(
 ) -> Deps {
     Deps {
         uow: Arc::new(MemUowFactory(mem.clone())),
-        relay: Arc::new(NoopRelay),
+        relay: Arc::new(MemRelay(mem.clone())),
         authorizer: authz,
         vendor: Arc::new(FakeVendor),
         metadata: Arc::new(MemFiles::default()),
@@ -316,6 +380,7 @@ fn deps(
         compute: Arc::new(MemFleet(mem.clone())),
         oltp_fleet: Arc::new(MemOltpFleet(mem.clone())),
         workflow_schedule: Arc::new(MemWorkflowSchedule(mem.clone())),
+        quality_schedule: Arc::new(MemQualitySchedule(mem.clone())),
         ai_fleet: Arc::new(ai::MemAiFleet(mem.clone())),
         secret_tombstones: Arc::new(identity::MemTombstones(mem.clone())),
         foreign_sync: Arc::new(foreign::MemForeignQueue),
@@ -327,6 +392,7 @@ fn deps(
             stores: tenancy.clone(),
         },
         platform: platform_ports(),
+        auth: crate::application::signin::AuthPorts::disabled(),
         settings: test_settings(),
     }
 }

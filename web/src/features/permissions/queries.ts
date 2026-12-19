@@ -28,8 +28,17 @@ export function useEffectivePermissions(type: SecurableType, name: string, princ
  * show; the server checks every call). False while loading or on error.
  */
 export function useHolds(type: SecurableType, name: string, privilege: string): boolean {
-  const effective = useEffectivePermissions(type, name);
-  return holdsPrivilege(effective.data, privilege);
+  return useHoldsCheck(type, name, privilege).holds;
+}
+
+/**
+ * useHolds for a gated action: `checking` while the answer is pending, so
+ * the action shows "Checking your access..." instead of a missing privilege
+ * (GatedButton's `checking`). A failed call settles as not held.
+ */
+export function useHoldsCheck(type: SecurableType, name: string, privilege: string): { holds: boolean; checking: boolean } {
+  const effective = useEffectivePermissions(type, name, "", name !== "");
+  return { holds: holdsPrivilege(effective.data, privilege), checking: name !== "" && effective.isPending };
 }
 
 export function useUpdatePermissions(type: SecurableType, name: string) {

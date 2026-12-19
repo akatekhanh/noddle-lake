@@ -11,8 +11,8 @@ function jobOf(id: string) {
 describe("DatabasesPage", () => {
   it("creates an instance and follows its provisioning job until it is available", async () => {
     const { user } = renderWithProviders(<DatabasesPage />, { url: "/w/default/oltp" });
-    expect(await screen.findByText("No database instances")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Create instance" }));
+    expect(await screen.findByText("No database instances yet")).toBeInTheDocument();
+    await user.click(screen.getAllByRole("button", { name: "Create instance" })[0]!);
     await user.type(screen.getByLabelText("Name"), "Bad-Name");
     await user.click(screen.getByRole("button", { name: "Create" }));
     expect(screen.getByText(/Lowercase letters, digits and underscores/)).toBeInTheDocument();

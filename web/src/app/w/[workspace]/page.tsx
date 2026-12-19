@@ -1,8 +1,9 @@
-import { redirect } from "next/navigation";
+import type { Metadata } from "next";
+import { WorkspaceHome } from "@/consoles/workspace/workspace-home";
 
-type Props = { params: Promise<{ workspace: string }> };
+export const metadata: Metadata = { title: "Home" };
 
-export default async function Page({ params }: Props) {
-  const { workspace } = await params;
-  redirect(`/w/${workspace}/catalog`);
+/** The workspace console's start page (sign-in and the brand mark land here; the switcher opens the catalog). */
+export default function Page() {
+  return <WorkspaceHome />;
 }

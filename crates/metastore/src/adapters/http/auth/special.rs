@@ -1,5 +1,6 @@
 //! The callers of the operations that take another token than a principal's:
-//! the platform plane (`devplatform:`), byoc deployments (`deployment:`)
+//! the platform plane (a staff platform token, or `devplatform:` with
+//! LAKE_DEV_AUTH), byoc deployments (`deployment:`)
 //! and resolvePolicies (a data token).
 
 use axum::extract::FromRequestParts;
@@ -14,7 +15,8 @@ use crate::application::tenancy::require_active;
 use lake_kernel::application::AppError;
 use lake_kernel::domain::Tenant;
 
-/// A platform admin's token (`devplatform:<name>`) on the /1.0/platform
+/// A staff member's platform token (audience noddle-lake-platform), or a
+/// `devplatform:<name>` token with LAKE_DEV_AUTH, on the /1.0/platform
 /// operations; nothing else is accepted there. A byoc deployment has no
 /// platform plane: every such call is UNAUTHENTICATED.
 pub struct PlatformCaller(pub String);
@@ -27,18 +29,31 @@ impl FromRequestParts<AppState> for PlatformCaller {
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
         let token = parse_token(header(parts)).map_err(|m| unauthenticated(false, m))?;
-        let Token::Platform(name) = token else {
-            return Err(unauthenticated(
-                false,
-                "the platform operations take a devplatform token",
-            ));
-        };
-        if !state.dev_auth || !state.services.platform.serves_platform() {
+        if !state.services.platform.serves_platform() {
             return Err(unauthenticated(
                 false,
                 "this deployment has no platform plane",
             ));
         }
+        let name = match token {
+            // A staff platform token (audience noddle-lake-platform); an
+            // account token never verifies here (AC-AUTH-02).
+            Token::Signed(raw) => state
+                .services
+                .sign_in
+                .authenticate_staff(&raw)
+                .map_err(|e| match e {
+                    AppError::Unauthenticated(m) => unauthenticated(false, &m),
+                    other => internal_response(false, other),
+                })?,
+            Token::Platform(name) if state.dev_auth => name,
+            _ => {
+                return Err(unauthenticated(
+                    false,
+                    "the platform operations take a staff platform token",
+                ));
+            }
+        };
         fill(
             parts,
             AuditCaller {

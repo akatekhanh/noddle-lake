@@ -147,6 +147,41 @@ impl OltpRepository for MemUow {
     async fn delete_synced(&mut self, id: Uuid) -> AppResult<bool> {
         Ok(remove(&mut self.work.synced, |x| x.id == id))
     }
+    async fn insert_online(
+        &mut self,
+        synced_table: Uuid,
+        feature_table: Uuid,
+        _created_by: &str,
+    ) -> AppResult<()> {
+        let ws = self.tenant.workspace_id;
+        if self
+            .work
+            .online
+            .iter()
+            .any(|(w, _, f)| *w == ws && *f == feature_table)
+        {
+            return Err(dup());
+        }
+        self.work.online.push((ws, synced_table, feature_table));
+        Ok(())
+    }
+    async fn online_tables(&mut self) -> AppResult<Vec<SyncedTable>> {
+        let ws = self.tenant.workspace_id;
+        // Like the foreign key's ON DELETE CASCADE: a deleted synced table is gone.
+        let mut out: Vec<SyncedTable> = self
+            .work
+            .online
+            .iter()
+            .filter(|(w, _, _)| *w == ws)
+            .filter_map(|(_, s, _)| self.work.synced.iter().find(|t| t.id == *s).cloned())
+            .collect();
+        out.sort_by(|a, b| a.source_table.cmp(&b.source_table));
+        Ok(out)
+    }
+    async fn online_table(&mut self, feature_table: Uuid) -> AppResult<Option<SyncedTable>> {
+        let all = self.online_tables().await?;
+        Ok(all.into_iter().find(|t| t.source_table_id == feature_table))
+    }
     async fn insert_feed(&mut self, f: &ChangeFeed) -> AppResult<()> {
         let w = &mut self.work.feeds;
         let clash = |x: &ChangeFeed| {

@@ -1,9 +1,10 @@
 "use client";
 
-import { useParams, useRouter } from "next/navigation";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { useState, type ReactNode } from "react";
-import { decodeSegment, type CatalogPath } from "../paths";
+import { decodeSegment, objectKind } from "../paths";
 import { CatalogTree } from "../tree/catalog-tree";
+import type { SelectedPath } from "../tree/tree-shell";
 import { TreeSheet } from "../tree/tree-sheet";
 
 /**
@@ -13,11 +14,14 @@ import { TreeSheet } from "../tree/tree-sheet";
 export function CatalogExplorer({ children }: { children: ReactNode }) {
   const params = useParams<{ catalog?: string; schema?: string; table?: string }>();
   const router = useRouter();
+  const search = useSearchParams();
   const [drawer, setDrawer] = useState(false);
-  const selected: CatalogPath = {
+  const selected: SelectedPath = {
     catalog: decodeSegment(params.catalog),
     schema: decodeSegment(params.schema),
     table: decodeSegment(params.table),
+    // Volumes, functions and models share the object route; ?type= names the kind.
+    kind: params.table ? objectKind(search.get("type") ?? undefined) : null,
   };
   const navigate = (href: string) => {
     setDrawer(false);
@@ -26,8 +30,11 @@ export function CatalogExplorer({ children }: { children: ReactNode }) {
 
   return (
     <div className="flex min-h-full">
-      <aside aria-label="Catalog browser pane" className="hidden w-72 shrink-0 border-r border-border bg-subtle md:block">
-        <div className="sticky top-0 h-dvh overflow-y-auto">
+      <aside aria-label="Catalog browser pane" className="hidden w-76 shrink-0 border-r border-border bg-surface md:block">
+        <div className="sticky top-0 h-[calc(100dvh-var(--spacing-topbar))] overflow-y-auto">
+          <div className="flex h-10 items-center border-b border-border px-3">
+            <h2 className="text-body font-semibold text-ink">Catalog explorer</h2>
+          </div>
           <CatalogTree selected={selected} navigate={navigate} />
         </div>
       </aside>

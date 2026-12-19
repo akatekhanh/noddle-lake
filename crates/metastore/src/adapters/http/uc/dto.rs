@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use lake_catalog::application::browse::Browsed;
 use lake_catalog::domain::{Catalog, Metastore, Schema, Table};
 use lake_kernel::domain::PrivilegeAssignment;
 
@@ -126,6 +127,18 @@ impl From<Catalog> for CatalogInfo {
     }
 }
 
+/// The read forms: browse_only as the application layer computed it for
+/// the caller (lake_catalog::application::browse). A bare Catalog (create,
+/// update) is its creator's or manager's: never browse-only.
+impl From<Browsed<Catalog>> for CatalogInfo {
+    fn from(b: Browsed<Catalog>) -> Self {
+        CatalogInfo {
+            browse_only: b.browse_only,
+            ..b.item.into()
+        }
+    }
+}
+
 #[derive(Serialize)]
 pub struct ListCatalogsResponse {
     pub catalogs: Vec<CatalogInfo>,
@@ -177,6 +190,18 @@ impl From<Schema> for SchemaInfo {
             created_by: s.audit.created_by,
             updated_at: s.audit.updated_at.map(ms),
             updated_by: s.audit.updated_by,
+        }
+    }
+}
+
+/// The read forms: browse_only as the application layer computed it for
+/// the caller (lake_catalog::application::browse). A bare Schema (create,
+/// update) is its creator's or manager's: never browse-only.
+impl From<Browsed<Schema>> for SchemaInfo {
+    fn from(b: Browsed<Schema>) -> Self {
+        SchemaInfo {
+            browse_only: b.browse_only,
+            ..b.item.into()
         }
     }
 }
@@ -314,6 +339,18 @@ impl From<Table> for TableInfo {
             created_by: t.audit.created_by,
             updated_at: t.audit.updated_at.map(ms),
             updated_by: t.audit.updated_by,
+        }
+    }
+}
+
+/// The read forms: browse_only as the application layer computed it for
+/// the caller (lake_catalog::application::browse). A bare Table (create,
+/// update) is its creator's or manager's: never browse-only.
+impl From<Browsed<Table>> for TableInfo {
+    fn from(b: Browsed<Table>) -> Self {
+        TableInfo {
+            browse_only: b.browse_only,
+            ..b.item.into()
         }
     }
 }

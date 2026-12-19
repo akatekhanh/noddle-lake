@@ -4,6 +4,7 @@ import { Plus } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { Button, Card, DataTable, EmptyState, Toolbar, type Column } from "@/components/kit";
 import { LoadMore } from "@/components/kit/load-more";
+import { BrowseOnlyName, CopyButton, NameCell, ObjectIcon, PrincipalChip } from "@/components/patterns";
 import { formatTimestamp, includesText } from "@/lib/format";
 import type { SchemaInfo } from "@/lib/api/types";
 import { useUrlState } from "@/lib/url-state";
@@ -15,11 +16,10 @@ const columns: Column<SchemaInfo>[] = [
   {
     id: "name",
     header: "Name",
-    cell: (row) => <span className="font-medium text-ink">{row.name}</span>,
+    cell: (row) => <NameCell icon={<ObjectIcon kind="schema" size="md" tile browseOnly={row.browse_only} />} name={<BrowseOnlyName name={row.name} browseOnly={row.browse_only} />} />,
     sortValue: (row) => row.name,
-    flags: (row) => (row.browse_only ? ["browse only"] : []),
   },
-  { id: "owner", header: "Owner", cell: (row) => row.owner, sortValue: (row) => row.owner, hideBelow: "sm" },
+  { id: "owner", header: "Owner", cell: (row) => <PrincipalChip name={row.owner} />, sortValue: (row) => row.owner, hideBelow: "sm" },
   { id: "comment", header: "Comment", flex: true, cell: (row) => row.comment ?? <span className="text-muted">-</span> },
   { id: "created", header: "Created", numeric: true, cell: (row) => formatTimestamp(row.created_at), sortValue: (row) => row.created_at, hideBelow: "md" },
 ];
@@ -35,7 +35,7 @@ export function SchemasList({ catalog, canCreate, onCreate }: Props) {
   const rows = schemas.rows?.filter((s) => includesText(s.name, filter));
 
   if (schemas.isError && !schemas.rows) {
-    return <QueryFailure error={schemas.error} onRetry={() => void schemas.refetch()} what="catalog's schemas" privilege="USE CATALOG" />;
+    return <QueryFailure error={schemas.error} onRetry={() => void schemas.refetch()} what="catalog's schemas" privilege="USE CATALOG" securable={catalog} type="catalog" />;
   }
   return (
     <>
@@ -47,6 +47,7 @@ export function SchemasList({ catalog, canCreate, onCreate }: Props) {
           rows={rows}
           rowKey={(row) => row.name}
           onRowClick={(row) => router.push(catalogHref(catalog, row.name))}
+          rowActions={(row) => <CopyButton value={`${catalog}.${row.name}`} label={`Copy full name of ${row.name}`} />}
           defaultSort={{ id: "name", desc: false }}
           empty={
             filter ? (

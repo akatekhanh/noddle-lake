@@ -91,6 +91,7 @@ pub(super) fn export_job(export: Option<SystemExport>) -> ClaimedJob {
             vector_sync: None,
             stream_ingest: None,
             workspace_purge: None,
+            ai: None,
         },
     }
 }

@@ -6,7 +6,7 @@ description: Catalog tables with a primary key and an optional timestamp key, fo
 A **feature table** is a catalog table with a primary key and, optionally, a timestamp key. It holds features - values computed per entity, such as a customer's spend over the last 30 days - for training sets and lookups.
 
 :::note[Status]
-Feature tables are specified in the contract (phase 10) and built in the web console's **Feature tables** area; the server answers them once the phase-10 backend ships.
+Built (phase 10). To serve features at request time, publish a feature table online - see [Online feature serving](/guides/ai/online-feature-serving/).
 :::
 
 ## What makes a table a feature table
@@ -22,4 +22,8 @@ Creating a feature table needs `CREATE TABLE` on the schema, with `USE CATALOG` 
 
 ## In the console
 
-**Feature tables** lists the feature tables you hold `SELECT` on, with their keys, owner and comment. Each name links to the table's catalog page for columns, permissions and policies.
+**Feature tables** lists the feature tables you hold `SELECT` on, with their keys, owner, comment and online state. Each name links to the table's catalog page for columns, permissions and policies.
+
+## Next steps
+
+- [Online feature serving](/guides/ai/online-feature-serving/) - online tables, feature specs and feature-spec endpoints.

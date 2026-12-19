@@ -49,13 +49,29 @@ test("the SQL editor's tree shows kinds, columns with types, and inserts names",
 });
 
 test("the tree pages the root level and keeps the system catalog last", async ({ page }, testInfo) => {
-  qa(testInfo, "sql-ui-tree-paging", "With many catalogs the tree loads 50 at a time with Load more; the filter looks a catalog up on the server");
+  qa(testInfo, "sql-ui-tree-paging", "The tree loads catalogs 50 at a time (Load more only when the server has a next page); the System section comes last");
+  // Catalog lists are trimmed to what the caller may browse (architecture.yaml#web_app.access_cues), so the
+  // personas no longer see the dev DB's ~1.5k test catalogs: admin (metastore admin) sees the most, with system.
+  await signInPersona(page, "admin");
+  const pages: { url: string; next: boolean }[] = [];
+  page.on("response", async (response) => {
+    if (!/\/api\/2\.1\/unity-catalog\/catalogs\?/.test(response.url())) return;
+    const body = (await response.json().catch(() => ({}))) as { next_page_token?: string };
+    pages.push({ url: response.url(), next: Boolean(body.next_page_token) });
+  });
   await page.goto(at("/sql"));
   const tree = await openTree(page, isMobile(testInfo));
+  const system = tree.getByRole("treeitem", { name: "system", exact: true });
+  await expect(system).toBeVisible({ timeout: 60_000 });
+  await expect.poll(() => pages.length).toBeGreaterThan(0);
+  for (const { url } of pages) expect(new URL(url).searchParams.get("max_results")).toBe("50");
   const more = tree.getByRole("button", { name: "Load more catalogs" });
-  await expect(more).toBeVisible({ timeout: 60_000 });
-  await more.scrollIntoViewIfNeeded();
-  await qaShot(page, testInfo, "sql-ui-tree-paging", more);
+  await expect(more).toHaveCount(pages.at(-1)!.next ? 1 : 0);
+  // System is the last section, after the lake and database catalogs.
+  const sections = await tree.getByRole("button", { name: /^(Lakehouse|Databases|Foreign|System) \d+$/ }).allInnerTexts();
+  // Section labels are upper-cased by CSS (innerText).
+  expect(sections.at(-1)).toMatch(/^system/i);
+  await qaShot(page, testInfo, "sql-ui-tree-paging", tree);
 });
 
 test("the Catalog explorer uses the same tree", async ({ page }, testInfo) => {

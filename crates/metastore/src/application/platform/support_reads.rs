@@ -56,6 +56,12 @@ pub const SUPPORT_READ_OPERATIONS: &[&str] = &[
     "getWorkflowPermissions",
     "listWorkflowRuns",
     "getWorkflowRun",
+    // Dashboard definitions (M1; their rows never reach the control plane).
+    "listDashboards",
+    "getDashboard",
+    // Q&A space definitions (M1; questions and answers stay in the data plane).
+    "listQaSpaces",
+    "getQaSpace",
     "listEngines",
     "listComputes",
     "getCompute",
@@ -77,6 +83,7 @@ pub const SUPPORT_READ_OPERATIONS: &[&str] = &[
     "listVectorSearchEndpoints",
     "listVectorIndexes",
     "getVectorIndex",
+    "getAiFunctionSettings",
     // Audit, system tables (the listing) and the account's own billing area.
     "listAuditEvents",
     "listWorkspaceAuditEvents",

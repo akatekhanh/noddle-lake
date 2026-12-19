@@ -8,6 +8,7 @@ use super::{
     MAX_OLTP_ITEMS, OltpService, current_snapshot, instance_by_id, instance_by_name, parse_id,
     queue, queue_cleanup,
 };
+use crate::application::Core;
 use crate::domain::oltp::pg_table;
 use crate::domain::{CleanupTarget, DatabaseInstance, JobKind, SyncMode, SyncedTable};
 use crate::ports::UnitOfWork;
@@ -71,6 +72,37 @@ pub(super) async fn refuse_policies(uow: &mut dyn UnitOfWork, t: &Table) -> AppR
     )))
 }
 
+/// Record a synced table of `t` on `instance` and queue its first copy at
+/// the source's current snapshot, run as the caller; the caller's checks
+/// and the policy refusal are made (createSyncedTable, createOnlineTable).
+pub(super) async fn insert_synced_in(
+    core: &Core,
+    uow: &mut dyn UnitOfWork,
+    p: &Principal,
+    (t, instance): (&Table, &DatabaseInstance),
+    (target_table, mode): (String, SyncMode),
+) -> AppResult<SyncedTable> {
+    let mut synced = SyncedTable {
+        id: core.new_id(),
+        workspace_id: p.tenant.workspace_id,
+        instance_id: instance.id,
+        source_table_id: t.id,
+        source_table: t.full_name(),
+        target_table,
+        mode,
+        snapshot_id: current_snapshot(t)?,
+        synced_snapshot_id: None,
+        last_job_id: Uuid::nil(),
+        created_by: p.name.clone(),
+        created_at: core.now(),
+        synced_at: None,
+    };
+    let payload = sync_payload(&synced, instance, &t.catalog_name);
+    synced.last_job_id = queue(core, uow, p, &p.name, (JobKind::SyncTable, payload)).await?;
+    uow.oltp().insert_synced(&synced).await?;
+    Ok(synced)
+}
+
 async fn load(uow: &mut dyn UnitOfWork, id: &str) -> AppResult<SyncedTable> {
     let uuid = parse_id(id, Missing::SyncedTable)?;
     uow.oltp()
@@ -106,31 +138,14 @@ impl OltpService {
         )
         .await?;
         refuse_policies(uow.as_mut(), &t).await?;
-        let mut synced = SyncedTable {
-            id: self.core.new_id(),
-            workspace_id: p.tenant.workspace_id,
-            instance_id: instance.id,
-            source_table_id: t.id,
-            source_table: t.full_name(),
-            target_table,
-            mode,
-            snapshot_id: current_snapshot(&t)?,
-            synced_snapshot_id: None,
-            last_job_id: Uuid::nil(),
-            created_by: p.name.clone(),
-            created_at: self.core.now(),
-            synced_at: None,
-        };
-        let payload = sync_payload(&synced, &instance, &t.catalog_name);
-        synced.last_job_id = queue(
+        let synced = insert_synced_in(
             &self.core,
             uow.as_mut(),
             p,
-            &p.name,
-            (JobKind::SyncTable, payload),
+            (&t, &instance),
+            (target_table, mode),
         )
         .await?;
-        uow.oltp().insert_synced(&synced).await?;
         self.core.commit(uow, p.tenant).await?;
         Ok(synced)
     }

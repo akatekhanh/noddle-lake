@@ -19,6 +19,7 @@ use super::oltp::claims::{self, InternalSpec, Rebuilt};
 pub use super::oltp::claims::{ChangeFeedSpec, OltpProvisionSpec, ServeCopySpec, SyncTableSpec};
 pub use super::system::SystemExportSpec;
 use crate::domain::compute::{ComputeSpec, lifecycle};
+use crate::domain::job_ai::AiUsage;
 use crate::domain::{ExportRange, Job, JobKind, JobStatus, JobTokenClaims};
 use crate::ports::{Completion, JobPlacement, LockWait, Placement, ServedSnapshot};
 pub use history::{JobPlace, job_entry};
@@ -55,6 +56,8 @@ pub struct JobSpec {
     pub stream_ingest: Option<super::stream::StreamIngestSpec>,
     /// ADR-039: a workspace_purge job's work (agent.proto WorkspacePurge).
     pub workspace_purge: Option<crate::ports::purge::WorkspacePurge>,
+    /// Phase 14: a sql job's AI gateway access (agent.proto AiAccess).
+    pub ai: Option<super::ai::job_access::JobAiAccess>,
 }
 
 /// Outcome of ClaimJob (AC-JOB-01: at most one agent is granted).
@@ -236,6 +239,9 @@ impl SchedulerService {
         };
         let mut spec = self.spec(&job, place.account_id, now, internal)?;
         spec.compute = compute;
+        spec.ai = self.ai_access(&job, &spec.sql, place.account_id).await;
+        // The counts are the attempt's own (openapi Job.ai_usage).
+        job.ai_usage = None;
         lock.save(&job, None).await?;
         Ok(Claim {
             granted: true,
@@ -263,7 +269,7 @@ impl SchedulerService {
         let claims = JobTokenClaims::new(&job.run_as, tenant, job.id, (now + ttl).timestamp());
         let token = self.core.deps.tokens.sign_job(&claims)?;
         let (catalog, sql) = if rebuilt_at_claim(job.kind) {
-            (internal.catalog, String::new())
+            (internal.catalog, internal.evaluation.unwrap_or_default())
         } else {
             (text(&job.payload, "catalog"), text(&job.payload, "sql"))
         };
@@ -283,7 +289,48 @@ impl SchedulerService {
             vector_sync: internal.vector_sync,
             stream_ingest: internal.stream_ingest,
             workspace_purge: internal.workspace_purge,
+            ai: None,
         })
+    }
+
+    /// A sql job's AI access when its statement may call AI functions
+    /// (P14c). One that cannot be minted is logged and left out: the job
+    /// still runs and its AI functions fail with FAILED_PRECONDITION.
+    async fn ai_access(
+        &self,
+        job: &Job,
+        sql: &str,
+        account: Uuid,
+    ) -> Option<super::ai::job_access::JobAiAccess> {
+        if !super::ai::job_access::wants_ai(job, sql) {
+            return None;
+        }
+        match super::ai::job_access::for_job(&self.core, job, account).await {
+            Ok(access) => access,
+            Err(e) => {
+                tracing::warn!(job = %job.id, error = %e, "no AI access for the job");
+                None
+            }
+        }
+    }
+
+    /// Keep a running job's AI function counts (agent.proto
+    /// JobProgress.ai); false when `agent` no longer holds that attempt.
+    pub async fn ai_progress(
+        &self,
+        agent: &str,
+        job_id: &str,
+        attempt: u32,
+        usage: AiUsage,
+    ) -> AppResult<bool> {
+        let Ok(id) = Uuid::parse_str(job_id) else {
+            return Ok(false);
+        };
+        self.core
+            .deps
+            .queue
+            .record_ai_usage(agent, id, attempt, usage)
+            .await
     }
 
     /// Renew the leases of the listed jobs the agent holds.
@@ -312,8 +359,13 @@ impl SchedulerService {
         result_json: &str,
     ) -> AppResult<bool> {
         let result = serde_json::from_str::<Value>(result_json).ok();
+        // A sql job's final AI counts ride in its summary (agent.proto CompleteJob).
+        let ai = result.as_ref().and_then(AiUsage::from_summary);
         self.transition(agent, job_id, attempt, |job, now| {
             job.result = result.clone();
+            if ai.is_some() {
+                job.ai_usage = ai;
+            }
             job.complete(now).is_ok()
         })
         .await

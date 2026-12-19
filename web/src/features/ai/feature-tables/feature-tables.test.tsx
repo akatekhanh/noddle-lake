@@ -1,6 +1,8 @@
 import { screen, within } from "@testing-library/react";
+import { http, HttpResponse } from "msw";
 import { ai } from "@/test/msw/fake-ai";
 import { seedCatalog, seedSchema } from "@/test/msw/fake-db";
+import { server } from "@/test/msw/server";
 import { renderWithProviders } from "@/test/render";
 import { FeatureTablesPage } from "./feature-tables-page";
 
@@ -12,6 +14,9 @@ async function pick(user: User, label: string, option: string) {
 }
 
 describe("FeatureTablesPage", () => {
+  // Phase 17 (P17c): the page also lists online tables (none here).
+  beforeEach(() => server.use(http.get("*/api/1.0/lake/online-tables", () => HttpResponse.json({ online_tables: [] }))));
+
   it("lists feature tables with keys and a link to the catalog table page", async () => {
     ai.current.featureTables.push({ full_name: "main.fs.customers", primary_keys: ["customer_id"], timestamp_key: "ts", owner: "ann", comment: "Spend per customer" });
     renderWithProviders(<FeatureTablesPage />, { url: "/w/default/features" });

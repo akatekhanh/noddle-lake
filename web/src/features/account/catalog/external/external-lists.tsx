@@ -3,8 +3,9 @@
 import type { UseQueryResult } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
 import { useState, type ReactNode } from "react";
-import { Button, Card, Chip, DataTable, EmptyState, Toolbar, type Column } from "@/components/kit";
-import { formatTimestamp, includesText } from "@/lib/format";
+import { Button, Card, Chip, DataTable, Toolbar, type Column } from "@/components/kit";
+import { CopyButton, ListEmpty, NameCell, PrincipalChip, RelativeTime, useListShortcuts } from "@/components/patterns";
+import { includesText } from "@/lib/format";
 import type { Connection, ExternalLocation, ServiceCredential, StorageCredential } from "@/lib/api/types";
 import { useUrlState } from "@/lib/url-state";
 import { CreateConnectionDialog } from "./create-connection-dialog";
@@ -31,14 +32,18 @@ type FrameProps<T extends Base> = {
 function ExternalListFrame<T extends Base>({ kind, label, query, columns, createLabel, empty, dialog }: FrameProps<T>) {
   const { get, patch } = useUrlState();
   const [creating, setCreating] = useState(false);
+  useListShortcuts({ onNew: () => setCreating(true) });
   const filter = get("q") ?? "";
-  const rows = query.data?.filter((row) => includesText(row.name ?? "", filter));
+  const rows = query.data?.filter((row) => includesText(row.name ?? "", filter) || includesText(row.comment ?? "", filter) || includesText(row.owner ?? "", filter));
+  const create = (
+    <Button size="sm" variant="primary" icon={Plus} onClick={() => setCreating(true)} aria-keyshortcuts="n">
+      {createLabel}
+    </Button>
+  );
   return (
     <>
-      <Toolbar search={{ value: filter, onChange: (value) => patch({ q: value, page: null }), placeholder: `Filter ${label.toLowerCase()}` }}>
-        <Button size="sm" variant="primary" icon={Plus} onClick={() => setCreating(true)}>
-          {createLabel}
-        </Button>
+      <Toolbar search={{ value: filter, onChange: (value) => patch({ q: value, page: null }), placeholder: `Filter ${label.toLowerCase()} by name, owner or comment` }}>
+        {create}
       </Toolbar>
       <Card flush>
         <DataTable
@@ -50,14 +55,10 @@ function ExternalListFrame<T extends Base>({ kind, label, query, columns, create
           error={query.error}
           onRetry={() => void query.refetch()}
           onRowClick={(row) => patch({ [ITEM_PARAM]: row.name ?? null }, "push")}
+          activeKey={get(ITEM_PARAM)}
+          rowActions={(row) => (row.name ? <CopyButton value={row.name} label={`Copy name ${row.name}`} /> : null)}
           defaultSort={{ id: "name", desc: false }}
-          empty={
-            filter ? (
-              <EmptyState kind="no-matches" description={`No name contains "${filter}".`} />
-            ) : (
-              <EmptyState kind="no-data" title={`No ${label.toLowerCase()}`} description={empty} />
-            )
-          }
+          empty={<ListEmpty filtered={filter !== ""} noun={label.toLowerCase()} onClear={() => patch({ q: null })} description={empty} />}
         />
       </Card>
       {dialog(creating, setCreating, (name) => patch({ [ITEM_PARAM]: name }, "push"))}
@@ -69,18 +70,18 @@ function name<T extends Base>(flags: (row: T) => string[] = () => []): Column<T>
   return {
     id: "name",
     header: "Name",
-    cell: (row) => <span className="font-medium break-all text-ink">{row.name}</span>,
+    cell: (row) => <NameCell name={<span className="break-all">{row.name}</span>} secondary={row.comment ? <span className="break-words">{row.comment}</span> : undefined} />,
     sortValue: (row) => row.name ?? "",
     flags,
   };
 }
 
 function owner<T extends Base>(): Column<T> {
-  return { id: "owner", header: "Owner", cell: (row) => row.owner ?? "-", sortValue: (row) => row.owner ?? "", hideBelow: "sm" };
+  return { id: "owner", header: "Owner", cell: (row) => <PrincipalChip name={row.owner} />, sortValue: (row) => row.owner ?? "", hideBelow: "sm" };
 }
 
 function created<T extends Base>(): Column<T> {
-  return { id: "created", header: "Created", numeric: true, cell: (row) => formatTimestamp(row.created_at), sortValue: (row) => row.created_at ?? 0, hideBelow: "md" };
+  return { id: "created", header: "Created", cell: (row) => <RelativeTime ms={row.created_at} />, sortValue: (row) => row.created_at ?? 0, hideBelow: "md" };
 }
 
 const mono = (text: string | null | undefined) => <span className="font-mono text-xs break-all">{text || "-"}</span>;

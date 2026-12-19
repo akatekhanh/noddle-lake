@@ -355,12 +355,40 @@ async fn drive_later_phases(h: &Harness, op: &str, p: &Principal, ids: &Seeded) 
         outcome = super::workflows::drive_workflows(h, op, p, &ids.workflows).await;
     }
     if outcome.is_none() {
-        outcome = super::ai::drive_ai(h, op, p).await;
+        outcome = drive_ai_phases(h, op, p, ids).await;
     }
     if outcome.is_none() {
         outcome = super::catalog_drop::drive_catalog_drop(h, op, p).await;
     }
     outcome
+}
+
+/// Drivers of the AI operations: phase 10's, then phase 14's, then the
+/// later phases' (dashboards, Q&A spaces, quality monitors).
+async fn drive_ai_phases(h: &Harness, op: &str, p: &Principal, ids: &Seeded) -> Outcome {
+    if let Some(outcome) = super::ai::drive_ai(h, op, p).await {
+        return Some(outcome);
+    }
+    let ws = ids.workspace.as_str();
+    if let Some(outcome) = super::ai_functions::drive_ai_functions(h, op, p, ws).await {
+        return Some(outcome);
+    }
+    if let Some(outcome) = super::search::drive_search(h, op, p).await {
+        return Some(outcome);
+    }
+    if let Some(outcome) = super::dashboards::drive_dashboards(h, op, p).await {
+        return Some(outcome);
+    }
+    if let Some(outcome) = super::qa_spaces::drive_qa_spaces(h, op, p).await {
+        return Some(outcome);
+    }
+    if let Some(outcome) = super::evaluations::drive_evaluations(h, op, p).await {
+        return Some(outcome);
+    }
+    if let Some(outcome) = super::feature_serving::drive_feature_serving(h, op, p).await {
+        return Some(outcome);
+    }
+    super::quality::drive_quality(h, op, p).await
 }
 
 /// Run one operation through its service, in every scenario that exercises a
@@ -384,7 +412,7 @@ async fn drive(h: &Harness, op: &str, ids: &Seeded) {
         outcome = drive_later_phases(h, op, p, ids).await;
     }
     if outcome.is_none() {
-        outcome = super::phase9::drive_phase9(h, op, p, ids).await;
+        outcome = super::metric_views::drive_phase9_and_later(h, op, p, ids).await;
     }
     let Some(r) = outcome else {
         panic!("no driver for {op}: add one when adding an operation");
@@ -450,7 +478,12 @@ async fn every_operation_makes_exactly_its_declared_checks() {
         }
         // The client-credentials grant has no caller principal (it is how
         // one is obtained), so no guard runs; tests/phase9_ac.rs covers it.
-        if *op == "issueOAuthToken" {
+        // Nor do the sign-in operations (ADR-016; lake-auth's tests and
+        // tests/sign_in.rs cover them).
+        if matches!(
+            *op,
+            "issueOAuthToken" | "exchangeToken" | "listSignInAccounts"
+        ) {
             continue;
         }
         h.authz.take();

@@ -1,8 +1,10 @@
-import { screen, within } from "@testing-library/react";
-import { db, seedMart } from "@/test/msw/fake-db";
+import { screen, waitFor, within } from "@testing-library/react";
+import { http, HttpResponse } from "msw";
+import { db, seedCatalog, seedMart, seedSchema, seedTable } from "@/test/msw/fake-db";
 import { gateway } from "@/test/msw/fake-gateway";
 import { currentUrl } from "@/test/navigation-mock";
 import { renderWithProviders } from "@/test/render";
+import { server } from "@/test/msw/server";
 import { findSqlEditor, sqlText, typeSql } from "./editor/codemirror/testing";
 import { SqlWorkbench } from "./sql-workbench";
 
@@ -26,6 +28,37 @@ function serve(name: string, truncated = false) {
 }
 
 describe("SqlWorkbench", () => {
+  it("opens a catalog table from the Catalog explorer in a new tab without running it", async () => {
+    renderWithProviders(<SqlWorkbench />, { url: `${PATH}?table=sales.raw.orders` });
+    await findSqlEditor();
+    await waitFor(() => expect(sqlText()).toBe("select * from sales.raw.orders limit 100"));
+    expect(screen.getByRole("tab", { name: /orders/ })).toHaveAttribute("aria-selected", "true");
+    expect(currentUrl().search).toBe("");
+    expect(screen.queryByRole("table", { name: "Query results" })).not.toBeInTheDocument();
+  });
+
+  it("opens a metric view on its first dimension and measure, grouped (G1)", async () => {
+    seedCatalog("sales");
+    seedSchema("sales", "raw");
+    const table = seedTable("sales", "raw", "sales_metrics");
+    table.table_type = "METRIC_VIEW";
+    const spec = {
+      version: "0.1",
+      source: "sales.raw.orders",
+      dimensions: [
+        { name: "region", expr: "source.region" },
+        { name: "day", expr: "source.day" },
+      ],
+      measures: [{ name: "revenue", expr: "SUM(source.amount)" }],
+    };
+    const view = { table_id: table.table_id, name: "sales_metrics", catalog_name: "sales", schema_name: "raw", full_name: "sales.raw.sales_metrics", owner: "ann", definition: "", spec, sources: [], created_at: 1 };
+    server.use(http.get("*/api/2.1/unity-catalog/metric-views/:name", () => HttpResponse.json(view)));
+    renderWithProviders(<SqlWorkbench />, { url: `${PATH}?table=sales.raw.sales_metrics` });
+    await findSqlEditor();
+    await waitFor(() => expect(sqlText()).toBe("SELECT region, MEASURE(revenue) FROM sales.raw.sales_metrics GROUP BY ALL LIMIT 100"));
+    expect(screen.getByRole("tab", { name: /sales_metrics/ })).toHaveAttribute("aria-selected", "true");
+  });
+
   it("opens a mart from the Marts area in a new tab on the serving target and shows a dense grid", async () => {
     seedMart("orders", "sales.raw.orders");
     serve("orders");
@@ -71,13 +104,22 @@ describe("SqlWorkbench", () => {
     expect(onUnauthenticated).not.toHaveBeenCalled();
   });
 
-  it("shows gateway errors in business-spec words", async () => {
+  it("shows a refused mart query as an access cue, the server's words in a disclosure", async () => {
     seedMart("orders", "sales.raw.orders");
-    gateway.force = { status: 403, code: "PERMISSION_DENIED", message: "no SELECT on sales.raw.orders" };
+    gateway.force = { status: 403, code: "PERMISSION_DENIED", message: "PERMISSION_DENIED: you do not have SELECT on this table." };
     renderWithProviders(<SqlWorkbench />, { url: MART_LINK("orders") });
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("Permission denied");
     expect(alert).toHaveTextContent("you do not have SELECT on this table.");
+    expect(within(alert).getByText("Server message")).toBeInTheDocument();
+  });
+
+  it("keeps the server's sentence for a refusal that is not about a table", async () => {
+    seedMart("orders", "sales.raw.orders");
+    gateway.force = { status: 403, code: "PERMISSION_DENIED", message: "PERMISSION_DENIED: this query gateway serves another account." };
+    renderWithProviders(<SqlWorkbench />, { url: MART_LINK("orders") });
+    const alert = await screen.findByRole("alert");
+    expect(within(alert).getAllByText(/this query gateway serves another account/)[0]).toBeVisible();
   });
 
   it("has no marts pane: the side panel is the catalog tree, and mart names complete on the serving target", async () => {

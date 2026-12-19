@@ -7,9 +7,12 @@ use super::http_statements::{
     self as statements, CANCEL, CREDENTIALS, PROFILE, STATEMENT, STATEMENTS,
 };
 use crate::application::credentials::CredentialService;
-use crate::application::query::{QueryError, QueryRequest, QueryService, UNAVAILABLE_MESSAGE};
+use crate::application::query::{
+    DetailedError, QueryError, QueryRequest, QueryService, UNAVAILABLE_MESSAGE,
+};
 use crate::application::secrets::SecretService;
 use crate::application::statements::StatementService;
+use crate::domain::refusal::RefusedSecurable;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -70,6 +73,9 @@ pub struct QueryResponse {
 pub struct ErrorBody {
     pub error_code: &'static str,
     pub message: String,
+    /// The securables a refusal was about (G1); omitted when none is known.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub details: Vec<RefusedSecurable>,
 }
 
 /// The gateway's routes behind the CORS allowlist (`cors::apply`).
@@ -132,6 +138,12 @@ pub(super) fn bearer(headers: &HeaderMap) -> Option<String> {
 }
 
 pub(super) fn error(e: QueryError) -> Response {
+    detailed_error(e.into())
+}
+
+/// An error with the securables it was about (ErrorResponse.details).
+pub(super) fn detailed_error(d: DetailedError) -> Response {
+    let DetailedError { error: e, details } = d;
     let (status, error_code) = match &e {
         QueryError::Unauthenticated(_) => (StatusCode::UNAUTHORIZED, "UNAUTHENTICATED"),
         QueryError::PermissionDenied(_) => (StatusCode::FORBIDDEN, "PERMISSION_DENIED"),
@@ -149,6 +161,7 @@ pub(super) fn error(e: QueryError) -> Response {
     let body = ErrorBody {
         error_code,
         message,
+        details,
     };
     (status, Json(body)).into_response()
 }
@@ -169,5 +182,21 @@ mod tests {
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(body["error_code"], "TEMPORARILY_UNAVAILABLE");
         assert_eq!(body["message"], UNAVAILABLE_MESSAGE);
+        assert!(body.get("details").is_none());
+    }
+
+    // G1: a refusal about a named securable says which, the message unchanged.
+    #[tokio::test]
+    async fn a_refusal_names_its_securable_in_details() {
+        let response = detailed_error(DetailedError::no_select("main.sales.mv"));
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let bytes = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error_code"], "PERMISSION_DENIED");
+        assert_eq!(body["message"], crate::application::query::NO_SELECT);
+        let expected = RefusedSecurable::select_on("main.sales.mv");
+        assert_eq!(body["details"], serde_json::json!([expected]));
     }
 }

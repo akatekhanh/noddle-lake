@@ -2,6 +2,8 @@
 # storage endpoint (ADR-020); no ingress, no other egress - not the
 # Kubernetes API, not other workers, not the internet. The agent passes
 # both endpoints as cluster addresses, so no name resolution is needed.
+# Phase 14 (AI functions in sql jobs) adds one more: the data plane's AI
+# gateway, which checks the job's run-as data token on every call.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -32,3 +34,12 @@ spec:
               app.kubernetes.io/name: lake-storage
       ports:
         - { protocol: TCP, port: 9000 }
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: lake-data-plane
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: lake-ai-gateway
+      ports:
+        - { protocol: TCP, port: 8487 }

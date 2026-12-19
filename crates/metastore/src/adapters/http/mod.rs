@@ -3,21 +3,31 @@
 //! (P-AUTHZ-02). Handlers are thin: parse, call one service, map the result.
 //! One audit layer wraps every route and the fallback (P-AUDIT-01).
 
+mod ai_features;
 mod ai_gateway;
+mod ai_gateway_eval;
 pub mod audit;
 pub mod auth;
 mod billing;
+mod dashboards;
 pub mod error;
+mod evaluations;
 pub mod gate;
 mod gateway;
 mod gateway_foreign;
+mod gateway_metric_views;
 mod iceberg;
 mod lake;
+mod metric_views;
 mod phase11;
 mod phase9;
 mod platform;
+mod qa_spaces;
+mod quality;
 mod routes;
 mod scim;
+mod search;
+mod signin;
 mod uc;
 
 use std::sync::Arc;
@@ -85,6 +95,13 @@ pub fn all_routes() -> impl Iterator<Item = &'static Route> {
         .chain(phase9::ROUTES9)
         .chain(phase11::ROUTES11)
         .chain(billing::ROUTES_BILLING)
+        .chain(signin::ROUTES_SIGNIN)
+        .chain(search::ROUTES_SEARCH)
+        .chain(dashboards::ROUTES_DASHBOARDS)
+        .chain(qa_spaces::ROUTES_QA_SPACES)
+        .chain(quality::ROUTES_QUALITY)
+        .chain(evaluations::ROUTES_EVALUATIONS)
+        .chain(metric_views::ROUTES_METRIC_VIEWS)
 }
 
 /// The full router: every route under `/api`, nothing else registered; a
@@ -107,7 +124,9 @@ pub fn router(state: AppState) -> anyhow::Result<Router> {
         // as one (it carries no caller request; see gateway.rs).
         .merge(gateway::routes())
         .merge(gateway_foreign::routes())
+        .merge(gateway_metric_views::routes())
         // The AI gateway's channel (phase 10), likewise.
-        .merge(ai_gateway::routes());
+        .merge(ai_gateway::routes())
+        .merge(ai_gateway_eval::routes());
     Ok(router.with_state(state))
 }

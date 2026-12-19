@@ -59,9 +59,10 @@ async fn group_membership_comes_from_the_directory_not_from_tokens() {
 
     let claiming = job_token_claiming(&srv, &dave, &group);
     let (s, v) = srv.get(&claiming, &t).await;
+    // Not browsable to dave: NOT_FOUND (business-spec errors).
     assert_eq!(
         s,
-        StatusCode::FORBIDDEN,
+        StatusCode::NOT_FOUND,
         "a group claim in the token changes nothing: {v}"
     );
 
@@ -81,10 +82,10 @@ async fn group_membership_comes_from_the_directory_not_from_tokens() {
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(
         srv.get(&job(&dave), &t).await.0,
-        StatusCode::FORBIDDEN,
+        StatusCode::NOT_FOUND,
         "revoked on the next request"
     );
-    assert_eq!(srv.get(&claiming, &t).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(srv.get(&claiming, &t).await.0, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

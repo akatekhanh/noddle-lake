@@ -6,7 +6,9 @@ use std::collections::BTreeMap;
 use uuid::Uuid;
 
 use super::{WorkspaceObjectService, ai_acl};
+use crate::application::dashboards;
 use crate::application::identity::principal_type;
+use crate::application::qa_spaces;
 use crate::domain::identity::ObjectAclRow;
 use crate::domain::wsobjects::{LevelDoc, ObjectType, grant_relation};
 use crate::ports::UnitOfWork;
@@ -120,6 +122,20 @@ async fn require_manage(g: &Guard<'_>, p: &Principal, t: ObjectType, id: Uuid) -
         },
         t.as_str()
     )))
+}
+
+/// The direct entries of a dashboard or a Q&A space (each keeps its own
+/// ACL table).
+async fn analytics_direct(
+    uow: &mut dyn UnitOfWork,
+    (g, p): (&Guard<'_>, &Principal),
+    t: ObjectType,
+    id: &str,
+) -> AppResult<Vec<PrivilegeAssignment>> {
+    if t == ObjectType::QaSpaces {
+        return qa_spaces::acl::direct(uow, (g, p), id).await;
+    }
+    dashboards::acl::direct(uow, (g, p), id).await
 }
 
 fn group_rows(rows: Vec<ObjectAclRow>) -> Vec<PrivilegeAssignment> {
@@ -271,6 +287,10 @@ impl WorkspaceObjectService {
                 let mut uow = self.core.begin(p.tenant).await?;
                 ai_acl::direct(uow.as_mut(), (g, p), t, id).await
             }
+            ObjectType::Dashboards | ObjectType::QaSpaces => {
+                let mut uow = self.core.begin(p.tenant).await?;
+                analytics_direct(uow.as_mut(), (g, p), t, id).await
+            }
             _ => {
                 let mut uow = self.core.begin(p.tenant).await?;
                 let oid = own_object(uow.as_mut(), p, t, id).await?;
@@ -298,7 +318,9 @@ impl WorkspaceObjectService {
             | ObjectType::Computes
             | ObjectType::DatabaseInstances
             | ObjectType::ServingEndpoints
-            | ObjectType::VectorSearchEndpoints => {
+            | ObjectType::VectorSearchEndpoints
+            | ObjectType::Dashboards
+            | ObjectType::QaSpaces => {
                 let current = self.direct(&g, p, t, id).await?;
                 Some(delegated_changes(&current, &want, mode))
             }
@@ -324,6 +346,10 @@ impl WorkspaceObjectService {
             ObjectType::Workflows => self.workflows.update_permissions(p, id, changes).await,
             ObjectType::Computes => self.compute.update_permissions(p, id, changes).await,
             t if ai_acl::is_ai(t) => self.change_ai((g, p), (t, id), &changes).await,
+            ObjectType::Dashboards => {
+                dashboards::acl::change(&self.core, (g, p), id, &changes).await
+            }
+            ObjectType::QaSpaces => qa_spaces::acl::change(&self.core, (g, p), id, &changes).await,
             _ => self.oltp.update_permissions(p, id, changes).await,
         }
     }

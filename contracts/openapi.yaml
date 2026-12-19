@@ -41,6 +41,8 @@ tags:
   - name: insights
   - name: ai
   - name: billing
+  - name: dashboards
+  - name: qa_spaces
     description: The account's usage, rated usage, plan, invoices, credits, budgets, payment method, support-access approvals and account closure (ADR-034).
 security:
   - platformToken: []
@@ -243,6 +245,7 @@ paths:
       operationId: listSchemas
       tags: [catalog]
       x-authz: [check catalog BROWSE, filter schema READ METADATA]
+      description: A caller who may not browse it answers NOT_FOUND; from a workspace an ISOLATED catalog is not bound to, PERMISSION_DENIED (business-spec errors).
       parameters:
         - { name: catalog_name, in: query, required: true, schema: { type: string } }
         - $ref: "#/components/parameters/MaxResults"
@@ -281,6 +284,7 @@ paths:
       operationId: listTables
       tags: [catalog]
       x-authz: [check schema READ METADATA, filter table READ METADATA]
+      description: A caller who may not browse it answers NOT_FOUND; from a workspace an ISOLATED catalog is not bound to, PERMISSION_DENIED (business-spec errors).
       parameters:
         - { name: catalog_name, in: query, required: true, schema: { type: string } }
         - { name: schema_name, in: query, required: true, schema: { type: string } }
@@ -303,6 +307,7 @@ paths:
       operationId: getTable
       tags: [catalog]
       x-authz: [check table READ METADATA]
+      description: A caller who may not browse it answers NOT_FOUND; from a workspace an ISOLATED catalog is not bound to, PERMISSION_DENIED (business-spec errors).
       parameters:
         - { name: full_name, in: path, required: true, schema: { type: string }, description: catalog.schema.table }
       responses:
@@ -311,6 +316,332 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/TableInfo" }
+        default: { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: updateTable
+      tags: [catalog]
+      x-authz: [check table MODIFY]
+      x-audit-request-body: true
+      description: >-
+        Phase 14 - set the table's comment and its columns' comments
+        (business-spec catalog_search.drafted_comments). One Iceberg commit:
+        the comment property and a new current schema whose fields carry the
+        column docs, so every engine reading the metadata sees the same text;
+        a lost race with another commit is retried. An empty string clears a
+        comment; a column name matches exactly, else case-insensitively, and
+        an unknown one is INVALID_PARAMETER_VALUE (checked after MODIFY, so
+        no column name leaks). Foreign tables and the system catalog are
+        refused with PERMISSION_DENIED. The table's owner holds MODIFY.
+      parameters:
+        - { name: full_name, in: path, required: true, schema: { type: string }, description: catalog.schema.table }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdateTable" }
+      responses:
+        "200":
+          description: The table after the change.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TableInfo" }
+        default: { $ref: "#/components/responses/Error" }
+  /2.1/unity-catalog/tables/{full_name}/monitor:
+    get:
+      operationId: getQualityMonitor
+      tags: [catalog]
+      x-authz: [check table READ METADATA]
+      x-product: lakehouse
+      description: >-
+        Phase 17 (business-spec quality_monitors) - the table's quality
+        monitor: its definition, metric table names, schedule and latest
+        refresh. NOT_FOUND when the table has none (or the caller may not
+        browse the table, as getTable).
+      parameters:
+        - { name: full_name, in: path, required: true, schema: { type: string }, description: catalog.schema.table }
+      responses:
+        "200":
+          description: The monitor.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/QualityMonitor" }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createQualityMonitor
+      tags: [catalog]
+      x-authz: [check table MANAGE, check schema CREATE TABLE]
+      x-product: lakehouse
+      x-audit-request-body: true
+      description: >-
+        Phase 17 (AC-AI17-21) - create the table's quality monitor. Needs
+        MANAGE on the table (its owner holds it) and CREATE TABLE on the
+        output schema, a schema of the table's catalog. The creator owns the
+        monitor and its two metric tables, <table>_profile_metrics and
+        <table>_drift_metrics, created empty in the output schema. A table
+        has at most one monitor (ALREADY_EXISTS); an invalid definition is
+        INVALID_PARAMETER_VALUE naming the field. With a schedule, the first
+        refresh is queued at its next slot; otherwise call
+        runQualityMonitorRefresh.
+      parameters:
+        - { name: full_name, in: path, required: true, schema: { type: string }, description: catalog.schema.table }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateQualityMonitor" }
+      responses:
+        "200":
+          description: The new monitor.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/QualityMonitor" }
+        default: { $ref: "#/components/responses/Error" }
+    put:
+      operationId: updateQualityMonitor
+      tags: [catalog]
+      x-authz: [check table MANAGE]
+      x-product: lakehouse
+      x-audit-request-body: true
+      description: >-
+        Phase 17 (AC-AI17-22) - replace the monitor's definition (every field
+        but the output schema, which is fixed at creation). Needs MANAGE on
+        the table; validated as on create. A changed schedule is re-armed.
+        Metric rows already written are kept; the next refresh writes the
+        new definition's windows.
+      parameters:
+        - { name: full_name, in: path, required: true, schema: { type: string }, description: catalog.schema.table }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/QualityMonitorDefinition" }
+      responses:
+        "200":
+          description: The monitor after the change.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/QualityMonitor" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteQualityMonitor
+      tags: [catalog]
+      x-authz: [check table MANAGE]
+      x-product: lakehouse
+      description: >-
+        Phase 17 - delete the monitor and its refresh history. Its metric
+        tables are kept (drop them with the table operations); refresh jobs
+        still running finish.
+      parameters:
+        - { name: full_name, in: path, required: true, schema: { type: string }, description: catalog.schema.table }
+      responses:
+        "200": { description: Deleted. }
+        default: { $ref: "#/components/responses/Error" }
+  /2.1/unity-catalog/tables/{full_name}/monitor/refreshes:
+    get:
+      operationId: listQualityMonitorRefreshes
+      tags: [catalog]
+      x-authz: [check table READ METADATA]
+      x-product: lakehouse
+      description: >-
+        Phase 17 - the monitor's refreshes, newest first (at most 100), each
+        with its state derived from its jobs. Counts and states only; metric
+        rows are read from the metric tables through a SQL warehouse.
+      parameters:
+        - { name: full_name, in: path, required: true, schema: { type: string }, description: catalog.schema.table }
+      responses:
+        "200":
+          description: The refreshes.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [refreshes]
+                properties:
+                  refreshes: { type: array, items: { $ref: "#/components/schemas/QualityMonitorRefresh" } }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: runQualityMonitorRefresh
+      tags: [catalog]
+      x-authz: [check table MANAGE]
+      x-product: lakehouse
+      description: >-
+        Phase 17 (AC-AI17-22) - queue a refresh now: the profile and drift
+        SQL rendered from the definition and the table's current schema, as
+        two sql jobs on the workspace's default compute that run as the
+        monitor's owner (the caller owns the jobs). FAILED_PRECONDITION while
+        another refresh of the monitor is pending or running.
+      parameters:
+        - { name: full_name, in: path, required: true, schema: { type: string }, description: catalog.schema.table }
+      responses:
+        "200":
+          description: The queued refresh.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/QualityMonitorRefresh" }
+        default: { $ref: "#/components/responses/Error" }
+  /2.1/unity-catalog/metric-views:
+    get:
+      operationId: listMetricViews
+      tags: [catalog]
+      x-authz: [check schema READ METADATA, filter table READ METADATA]
+      description: >-
+        Phase 15 (business-spec metric_views) - the metric views of one
+        schema the caller may see (READ METADATA), by name, with their parsed
+        definitions. A metric view is a table entry with table_type
+        METRIC_VIEW, so listTables lists it too. A schema the caller may not
+        browse answers NOT_FOUND, as listTables does.
+      parameters:
+        - { name: catalog_name, in: query, required: true, schema: { type: string } }
+        - { name: schema_name, in: query, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: The schema's metric views the caller may see.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [metric_views]
+                properties:
+                  metric_views: { type: array, items: { $ref: "#/components/schemas/MetricView" } }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createMetricView
+      tags: [catalog]
+      x-authz: [check schema CREATE TABLE, check table SELECT]
+      x-audit-request-body: true
+      description: >-
+        Phase 15 (business-spec metric_views, AC-AI15-01) - create a metric
+        view from a YAML definition. Needs CREATE TABLE on the schema (with
+        USE CATALOG and USE SCHEMA) and SELECT on every source the definition
+        reads (its source, its joins and the tables of a SQL source); the
+        creator owns it. An invalid definition is INVALID_PARAMETER_VALUE
+        naming the field (validateMetricView lists every problem); a source
+        that does not exist is NOT_FOUND; a metric view as a source is
+        INVALID_PARAMETER_VALUE.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateMetricView" }
+      responses:
+        "200":
+          description: The new metric view.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MetricView" }
+        default: { $ref: "#/components/responses/Error" }
+  /2.1/unity-catalog/metric-views/validate:
+    post:
+      operationId: validateMetricView
+      tags: [catalog]
+      x-authz: [authenticated]
+      description: >-
+        Phase 15 - check a metric view definition without saving anything:
+        every problem with the YAML path it is at, the parsed definition when
+        there is none, and the sources it reads. Reads no catalog object, so
+        it says nothing about sources' existence or privileges (create and
+        update check those).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [definition]
+              additionalProperties: false
+              properties:
+                definition: { type: string, maxLength: 65536, description: The YAML definition. }
+      responses:
+        "200":
+          description: The validation result.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MetricViewValidation" }
+        default: { $ref: "#/components/responses/Error" }
+  /2.1/unity-catalog/metric-views/{full_name}:
+    get:
+      operationId: getMetricView
+      tags: [catalog]
+      x-authz: [check table READ METADATA]
+      description: The metric view with its YAML and parsed definition; a caller who may not browse it answers NOT_FOUND, as getTable does.
+      parameters:
+        - { name: full_name, in: path, required: true, schema: { type: string }, description: catalog.schema.metric_view }
+      responses:
+        "200":
+          description: The metric view.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MetricView" }
+        default: { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: updateMetricView
+      tags: [catalog]
+      x-authz: [check table MANAGE, check table SELECT]
+      x-audit-request-body: true
+      description: >-
+        Phase 15 (AC-AI15-04) - replace the definition and/or the comment.
+        Needs MANAGE on the metric view (its owner holds it); a new
+        definition also needs SELECT on every source it reads, and is
+        validated as on create.
+      parameters:
+        - { name: full_name, in: path, required: true, schema: { type: string }, description: catalog.schema.metric_view }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdateMetricView" }
+      responses:
+        "200":
+          description: The metric view after the change.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MetricView" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteMetricView
+      tags: [catalog]
+      x-authz: [check table MANAGE]
+      description: Drops the metric view, its grants and tuples. Its sources are not touched.
+      parameters:
+        - { name: full_name, in: path, required: true, schema: { type: string }, description: catalog.schema.metric_view }
+      responses:
+        "200": { description: Deleted. }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/search:
+    get:
+      operationId: searchObjects
+      tags: [catalog]
+      x-authz:
+        - filter catalog BROWSE
+        - filter schema READ METADATA
+        - filter table READ METADATA
+        - filter volume READ METADATA
+        - filter function READ METADATA
+        - filter registered_model READ METADATA
+        - filter serving_endpoint CAN_VIEW
+        - filter table SELECT
+      description: >-
+        Phase 14 - search catalogs, schemas, tables, views, volumes,
+        functions, registered models, serving endpoints and vector indexes by
+        name, comment and column names (business-spec catalog_search). A
+        word with a dot matches full names, any other word the object's own
+        name, column names or comment; every word must match. Results are
+        security-trimmed with each type's listing rule in one batch check per
+        type (BROWSE / READ METADATA; CAN_VIEW on endpoints; SELECT on
+        indexes) and ranked exact > prefix > token > name > column >
+        comment. Facets count the visible matches of every type, whatever
+        `types` asks for. M1 only: no row values.
+      parameters:
+        - { name: q, in: query, required: true, schema: { type: string, minLength: 1, maxLength: 200 }, description: "At most 8 words." }
+        - { name: types, in: query, schema: { type: string }, description: "Comma-separated SearchResult types to return; all when absent." }
+        - { name: max_results, in: query, schema: { type: integer, minimum: 1, maximum: 50, default: 20 } }
+        - { name: mode, in: query, schema: { type: string, enum: [keyword], default: keyword }, description: "keyword only; a semantic mode over the same trimmed candidates is a later phase's seam." }
+      responses:
+        "200":
+          description: The best visible matches and the facet counts.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SearchResults" }
         default: { $ref: "#/components/responses/Error" }
   /2.1/unity-catalog/permissions/{securable_type}/{full_name}:
     get:
@@ -885,6 +1216,60 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/WorkspaceMembers" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/workspaces/{id}/ai-functions:
+    get:
+      operationId: getAiFunctionSettings
+      tags: [ai]
+      x-product: ai
+      x-support-read: true
+      x-authz: [check workspace MEMBER]
+      description: >-
+        Phase 14 (business-spec ai.ai_functions) - the serving endpoints the
+        SQL task functions (ai_gen, ai_classify, ai_extract, ai_summarize,
+        ai_translate, ai_mask, ai_analyze_sentiment, ai_fix_grammar,
+        ai_similarity) call in this workspace. Endpoint names only (M1);
+        callers still need CAN_QUERY on the endpoint a function calls.
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+      responses:
+        "200":
+          description: The workspace's defaults; unset fields mean no default.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AiFunctionSettings" }
+        default: { $ref: "#/components/responses/Error" }
+    put:
+      operationId: updateAiFunctionSettings
+      tags: [ai]
+      x-product: ai
+      x-authz: [check workspace WORKSPACE_ADMIN]
+      x-audit-request-body: true
+      description: >-
+        Replace the workspace's AI function defaults. Every named endpoint
+        must be a serving endpoint of this workspace (NOT_FOUND otherwise);
+        task_endpoints keys are task function names (INVALID_PARAMETER_VALUE
+        otherwise). Setting a default grants nothing: each caller of a task
+        function needs CAN_QUERY on its endpoint.
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                chat_endpoint: { type: [string, "null"] }
+                embedding_endpoint: { type: [string, "null"] }
+                task_endpoints: { type: object, additionalProperties: { type: string } }
+      responses:
+        "200":
+          description: The settings after the change.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AiFunctionSettings" }
         default: { $ref: "#/components/responses/Error" }
   /2.0/preview/scim/v2/Groups:
     get:
@@ -1608,7 +1993,11 @@ paths:
         placed in the calling workspace, so ALL PRIVILEGES expansion and its
         exclusions, the USE CATALOG / USE SCHEMA requirements and catalog
         bindings all apply; sources only explain it (an empty list means none
-        was found). Served for metastore, catalog, schema and table.
+        was found). Served for metastore, catalog, schema and table, and
+        (G1) for volume, function and registered_model with the same rules -
+        their sources include grants on their schema and catalog; a model
+        version has no grants of its own, so ask about its registered model.
+        Other types are INVALID_PARAMETER_VALUE.
       parameters:
         - $ref: "#/components/parameters/SecurableType"
         - $ref: "#/components/parameters/FullName"
@@ -1629,6 +2018,7 @@ paths:
         One schema by full name (catalog.schema), visible with READ METADATA
         on it - granted, inherited, implied by BROWSE on its catalog or by
         USE SCHEMA; no usage on the catalog is needed.
+        A caller who may not browse it answers NOT_FOUND; from a workspace an ISOLATED catalog is not bound to, PERMISSION_DENIED (business-spec errors).
       parameters:
         - { name: full_name, in: path, required: true, schema: { type: string }, description: catalog.schema }
       responses:
@@ -2591,6 +2981,24 @@ paths:
         FAILED with error_code PERMISSION_DENIED and the business-spec copy
         message; engine text, internal URLs and hostnames never reach the
         caller.
+        Phase 14 (business-spec ai.ai_functions): the statement may call the
+        AI functions (ai_query and the task functions) and read
+        vector_search(index => ..., query_text => ...), the only table
+        function accepted. They call this data plane's AI gateway with the
+        same data token; an AI refusal ends the statement FAILED with the
+        gateway's code (PERMISSION_DENIED names the serving endpoint), and a
+        statement past its AI row guard is INVALID_PARAMETER_VALUE.
+        Phase 15 (business-spec metric_views): a SELECT over a metric view
+        (`SELECT region, MEASURE(revenue) FROM c.s.mv ... GROUP BY ALL`) is
+        expanded into plain SQL over the view's sources before any table
+        check - SELECT on the metric view, then every source read as the
+        caller with its policies as above; an unknown dimension or measure is
+        INVALID_PARAMETER_VALUE naming it.
+        G1: a refusal of SELECT on a table the statement names - a metric
+        view or foreign table at submit (ErrorResponse.details), or a table
+        the catalog refused while the statement ran (Statement.error.details,
+        only when the table is certain) - lists it with the privilege; the
+        message stays the copy.
       requestBody:
         required: true
         content:
@@ -2889,7 +3297,19 @@ paths:
       x-product: ai
       x-served-by: ai_gateway
       x-authz: [check serving_endpoint CAN_QUERY]
-      description: Served by the AI gateway in the workspace's data plane (ADR-026); rate limits and guardrails apply; the payload never reaches the control plane.
+      description: >-
+        Served by the AI gateway in the workspace's data plane (ADR-026); rate
+        limits and guardrails apply; the payload never reaches the control
+        plane. Phase 17 (P17c, business-spec ai.feature_serving) - when the
+        served entity is a feature spec, the body is {dataframe_records:
+        [{field: value}]} (at most 1000 records) and the answer is {outputs:
+        [{output: value}]} in record order: each lookup reads its online table
+        in the operational Postgres with a read-only role (a key that is not
+        there gives nulls), then each on-demand function is evaluated; a
+        record without a lookup key or binding field is
+        INVALID_PARAMETER_VALUE. Lookups run with the endpoint creator's
+        rights (SELECT on each feature table, EXECUTE on the spec and its
+        functions, checked again per call), like a served model.
       security:
         - dataToken: []
       parameters:
@@ -2902,9 +3322,20 @@ paths:
       responses:
         "200":
           description: The model's answer.
+          headers:
+            x-lake-served-entity: { description: "Phase 13 - the served entity that answered (after any fallback).", schema: { type: string } }
+            x-lake-fallback-from: { description: "Phase 13 - comma-separated served entities tried first that answered 429 or 5xx or were unreachable.", schema: { type: string } }
+            x-lake-trace-id: { description: "Phase 13 - trace id of the gateway's span for this request (from traceparent when sent).", schema: { type: string } }
           content:
             application/json:
               schema: { type: object }
+        "429":
+          description: "Phase 13 - a rate limit is used up (RESOURCE_EXHAUSTED); Retry-After gives the seconds until it has room."
+          headers:
+            Retry-After: { schema: { type: integer } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
         default: { $ref: "#/components/responses/Error" }
   /1.0/ai/v1/chat/completions:
     post:
@@ -2913,7 +3344,14 @@ paths:
       x-product: ai
       x-served-by: ai_gateway
       x-authz: [check serving_endpoint CAN_QUERY]
-      description: OpenAI-compatible surface of the gateway, so OpenAI SDKs work by changing the base URL; model = serving endpoint name.
+      description: >-
+        OpenAI-compatible surface of the gateway, so OpenAI SDKs work by
+        changing the base URL; model = serving endpoint name. Phase 17
+        (business-spec ai.agents) - when the served entity the split picks is
+        an agent version, the gateway runs the agent's tool-calling loop as
+        the caller and answers a chat.completion with an extra steps array
+        (AgentRunStep); with stream true the answer is a text/event-stream of
+        step events, then one completion event, then data [DONE].
       security:
         - dataToken: []
       requestBody:
@@ -2924,9 +3362,20 @@ paths:
       responses:
         "200":
           description: OpenAI-compatible chat completion (or an SSE stream).
+          headers:
+            x-lake-served-entity: { description: "Phase 13 - the served entity that answered (after any fallback).", schema: { type: string } }
+            x-lake-fallback-from: { description: "Phase 13 - comma-separated served entities tried first that answered 429 or 5xx or were unreachable.", schema: { type: string } }
+            x-lake-trace-id: { description: "Phase 13 - trace id of the gateway's span for this request (from traceparent when sent).", schema: { type: string } }
           content:
             application/json:
               schema: { type: object }
+        "429":
+          description: "Phase 13 - a rate limit is used up (RESOURCE_EXHAUSTED); Retry-After gives the seconds until it has room."
+          headers:
+            Retry-After: { schema: { type: integer } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
         default: { $ref: "#/components/responses/Error" }
   /1.0/ai/v1/embeddings:
     post:
@@ -2945,9 +3394,98 @@ paths:
       responses:
         "200":
           description: OpenAI-compatible embeddings.
+          headers:
+            x-lake-served-entity: { description: "Phase 13 - the served entity that answered (after any fallback).", schema: { type: string } }
+            x-lake-fallback-from: { description: "Phase 13 - comma-separated served entities tried first that answered 429 or 5xx or were unreachable.", schema: { type: string } }
+            x-lake-trace-id: { description: "Phase 13 - trace id of the gateway's span for this request (from traceparent when sent).", schema: { type: string } }
           content:
             application/json:
               schema: { type: object }
+        "429":
+          description: "Phase 13 - a rate limit is used up (RESOURCE_EXHAUSTED); Retry-After gives the seconds until it has room."
+          headers:
+            Retry-After: { schema: { type: integer } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        default: { $ref: "#/components/responses/Error" }
+  # Phase 13 - traces of serving endpoints (OpenTelemetry GenAI spans), kept
+  # in the endpoint's <table_prefix>_traces lake table by the AI gateway.
+  /1.0/ai/serving-endpoints/{name}/traces:
+    post:
+      operationId: exportServingEndpointTraces
+      tags: [ai]
+      x-product: ai
+      x-served-by: ai_gateway
+      x-authz: [check serving_endpoint CAN_QUERY]
+      description: >-
+        OTLP/HTTP JSON trace export (an OpenTelemetry ExportTraceServiceRequest
+        with Content-Type application/json; protobuf is refused), sent with the
+        caller's data token as the bearer. The spans are linked to the endpoint
+        and queued for its traces table (FAILED_PRECONDITION when the endpoint
+        has no inference table enabled); the payload never reaches the control
+        plane. Spans beyond the per-request cap are rejected and counted in
+        partialSuccess.
+      security:
+        - dataToken: []
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [resourceSpans], properties: { resourceSpans: { type: array, items: { type: object } } } }
+      responses:
+        "200":
+          description: Accepted (OTLP ExportTraceServiceResponse).
+          content:
+            application/json:
+              schema: { type: object, properties: { partialSuccess: { type: object, properties: { rejectedSpans: { type: integer }, errorMessage: { type: string } } } } }
+        default: { $ref: "#/components/responses/Error" }
+    get:
+      operationId: listServingEndpointTraces
+      tags: [ai]
+      x-product: ai
+      x-served-by: ai_gateway
+      x-authz: [check table SELECT]
+      description: >-
+        Recent traces of the endpoint, newest first, read from its traces table
+        through the catalog as the caller (SELECT on that table; CAN_VIEW on the
+        endpoint to find it).
+      security:
+        - dataToken: []
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+        - { name: start_time, in: query, schema: { type: integer }, description: Epoch milliseconds; default 24 hours ago. }
+        - { name: end_time, in: query, schema: { type: integer }, description: Epoch milliseconds; default now. }
+        - { name: max_results, in: query, schema: { type: integer, minimum: 1, maximum: 200 } }
+        - { name: errors_only, in: query, schema: { type: boolean } }
+      responses:
+        "200":
+          description: Trace summaries.
+          content:
+            application/json:
+              schema: { type: object, properties: { traces: { type: array, items: { $ref: "#/components/schemas/TraceSummary" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/ai/serving-endpoints/{name}/traces/{trace_id}:
+    get:
+      operationId: getServingEndpointTrace
+      tags: [ai]
+      x-product: ai
+      x-served-by: ai_gateway
+      x-authz: [check table SELECT]
+      description: Every span of one trace, by start time, for the console's waterfall.
+      security:
+        - dataToken: []
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+        - { name: trace_id, in: path, required: true, schema: { type: string, pattern: "^[0-9a-f]{32}$" } }
+      responses:
+        "200":
+          description: The trace's spans.
+          content:
+            application/json:
+              schema: { type: object, required: [trace_id, spans], properties: { trace_id: { type: string }, spans: { type: array, items: { $ref: "#/components/schemas/TraceSpan" } } } }
         default: { $ref: "#/components/responses/Error" }
   /1.0/lake/vector-search/endpoints:
     get:
@@ -3121,6 +3659,110 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/FeatureTable" }
+        default: { $ref: "#/components/responses/Error" }
+  # Phase 17 (P17c) - online feature serving (business-spec
+  # ai.feature_serving): online tables, feature specs, and serving
+  # endpoints of entity_type feature_spec (queryServingEndpoint).
+  /1.0/lake/online-tables:
+    get:
+      operationId: listOnlineTables
+      tags: [ai]
+      x-product: ai
+      x-authz: [filter table SELECT]
+      description: >-
+        Online tables of the calling workspace whose feature table the caller
+        holds SELECT on, each with its synced table, state and freshness.
+        Refreshing (TRIGGERED) and removing one use refreshSyncedTable and
+        deleteSyncedTable on its synced_table.
+      responses:
+        "200":
+          description: The online tables, by feature table.
+          content:
+            application/json:
+              schema: { type: object, required: [online_tables], properties: { online_tables: { type: array, items: { $ref: "#/components/schemas/OnlineTable" } } } }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createOnlineTable
+      tags: [ai]
+      x-product: ai
+      x-authz: [check table MANAGE, check database_instance CAN_MANAGE]
+      x-audit-request-body: true
+      description: >-
+        Publish a feature table (one with primary keys) to a database
+        instance of the workspace as a read-only synced table - createSyncedTable's
+        rules apply (MANAGE on the table, CAN_MANAGE on the instance, no row
+        filter or column mask, a snapshot to copy) and its first copy is
+        queued. One online table per feature table and workspace
+        (ALREADY_EXISTS); a table that is not a feature table is
+        INVALID_PARAMETER_VALUE.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateOnlineTable" }
+      responses:
+        "201":
+          description: The online table; its first copy is queued.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OnlineTable" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/feature-specs:
+    get:
+      operationId: listFeatureSpecs
+      tags: [ai]
+      x-product: ai
+      x-authz: [filter function READ METADATA]
+      description: >-
+        Feature specs of the metastore the caller may browse. A feature spec
+        is a function securable (listFunctions shows it with routine_body
+        EXTERNAL and data_type FEATURE_SPEC); it is renamed, granted, transferred
+        and dropped with the function operations.
+      responses:
+        "200":
+          description: The feature specs, by full name.
+          content:
+            application/json:
+              schema: { type: object, required: [feature_specs], properties: { feature_specs: { type: array, items: { $ref: "#/components/schemas/FeatureSpec" } } } }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createFeatureSpec
+      tags: [ai]
+      x-product: ai
+      x-authz: [check schema CREATE FUNCTION, check table SELECT, check function EXECUTE]
+      x-audit-request-body: true
+      description: >-
+        Register a feature spec in a schema: lookups into feature tables and
+        on-demand SQL functions over request fields and earlier features.
+        Needs CREATE FUNCTION on the schema, SELECT on each lookup table and
+        EXECUTE on each on-demand function, checked as the caller, who owns
+        the spec.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateFeatureSpec" }
+      responses:
+        "201":
+          description: The feature spec.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FeatureSpec" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/feature-specs/{name}:
+    get:
+      operationId: getFeatureSpec
+      tags: [ai]
+      x-product: ai
+      x-authz: [check function READ METADATA]
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string }, description: catalog.schema.spec }
+      responses:
+        "200":
+          description: The feature spec.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FeatureSpec" }
         default: { $ref: "#/components/responses/Error" }
   # Phase 9 - UC completeness (business-spec securables, privileges).
   /2.1/unity-catalog/volumes:
@@ -3386,6 +4028,36 @@ paths:
       responses:
         "200":
           description: The new version (PENDING_REGISTRATION until its files are finalized).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ModelVersion" }
+        default: { $ref: "#/components/responses/Error" }
+  /2.1/unity-catalog/models/{full_name}/agent-versions:
+    post:
+      operationId: createAgentVersion
+      tags: [catalog]
+      x-product: ai
+      x-authz: [check registered_model CREATE MODEL VERSION]
+      description: >-
+        Phase 17 (business-spec ai.agents, AC-AI17-01) - register the next
+        version of the model as an agent: a definition (system prompt, chat
+        endpoint, tools, max steps) the AI gateway runs as a tool-calling
+        loop when a serving endpoint serves this version. No files: the
+        version is READY at once, kind agent. A version is immutable - a
+        changed agent is a new version. The definition is M1 and is not
+        audited (it may be long); tool references are checked for shape
+        only, the caller's rights on each tool are checked when the agent
+        runs, as the caller.
+      parameters:
+        - { name: full_name, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [agent], properties: { agent: { $ref: "#/components/schemas/AgentConfig" }, comment: { type: string } } }
+      responses:
+        "200":
+          description: The new version (READY, kind agent).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ModelVersion" }
@@ -4059,7 +4731,7 @@ paths:
       x-authz: [check workspace MEMBER]
       description: The object's ACL with inherited entries (business-spec permissions_api); needs the object type's CAN_MANAGE (MANAGE for secret scopes).
       parameters:
-        - { name: object_type, in: path, required: true, schema: { type: string, enum: [jobs, workflows, computes, compute-policies, database-instances, secret-scopes, tokens, serving-endpoints, vector-search-endpoints] } }
+        - { name: object_type, in: path, required: true, schema: { type: string, enum: [jobs, workflows, computes, compute-policies, database-instances, secret-scopes, tokens, serving-endpoints, vector-search-endpoints, dashboards, qa-spaces] } }
         - { name: object_id, in: path, required: true, schema: { type: string } }
       responses:
         "200":
@@ -4075,7 +4747,7 @@ paths:
       x-audit-request-body: true
       description: Replaces every direct entry; levels must be the type's; inherited entries stay.
       parameters:
-        - { name: object_type, in: path, required: true, schema: { type: string, enum: [jobs, workflows, computes, compute-policies, database-instances, secret-scopes, tokens, serving-endpoints, vector-search-endpoints] } }
+        - { name: object_type, in: path, required: true, schema: { type: string, enum: [jobs, workflows, computes, compute-policies, database-instances, secret-scopes, tokens, serving-endpoints, vector-search-endpoints, dashboards, qa-spaces] } }
         - { name: object_id, in: path, required: true, schema: { type: string } }
       requestBody:
         required: true
@@ -4096,7 +4768,7 @@ paths:
       x-audit-request-body: true
       description: Adds entries; never lowers or removes one.
       parameters:
-        - { name: object_type, in: path, required: true, schema: { type: string, enum: [jobs, workflows, computes, compute-policies, database-instances, secret-scopes, tokens, serving-endpoints, vector-search-endpoints] } }
+        - { name: object_type, in: path, required: true, schema: { type: string, enum: [jobs, workflows, computes, compute-policies, database-instances, secret-scopes, tokens, serving-endpoints, vector-search-endpoints, dashboards, qa-spaces] } }
         - { name: object_id, in: path, required: true, schema: { type: string } }
       requestBody:
         required: true
@@ -4117,7 +4789,7 @@ paths:
       x-support-read: true
       x-authz: [check workspace MEMBER]
       parameters:
-        - { name: object_type, in: path, required: true, schema: { type: string, enum: [jobs, workflows, computes, compute-policies, database-instances, secret-scopes, tokens, serving-endpoints, vector-search-endpoints] } }
+        - { name: object_type, in: path, required: true, schema: { type: string, enum: [jobs, workflows, computes, compute-policies, database-instances, secret-scopes, tokens, serving-endpoints, vector-search-endpoints, dashboards, qa-spaces] } }
         - { name: object_id, in: path, required: true, schema: { type: string } }
       responses:
         "200":
@@ -5197,10 +5869,6 @@ paths:
       responses:
         "200": { description: The assignment., content: { application/json: { schema: { $ref: "#/components/schemas/PlanAssignment" } } } }
         default: { $ref: "#/components/responses/Error" }
-x-planned-operations:
-  # Specified, not implemented. A PR that implements one moves the whole
-  # block into `paths`; the guard then requires a real route for it.
-  # Phase 12 (architecture.yaml#rollout.phase_12, ADR-016):
   /1.0/unity-control/auth/tokens:
     post:
       operationId: exchangeToken
@@ -5269,6 +5937,971 @@ x-planned-operations:
             application/json:
               schema: { type: object, required: [accounts], properties: { accounts: { type: array, items: { type: object, required: [name], properties: { name: { type: string }, deployment_mode: { type: string } } } } } }
         default: { $ref: "#/components/responses/Error" }
+  # Phase 15 (P15c) - dashboards (business-spec dashboards, workspace_objects
+  # dashboard). The definition is M1; dataset queries go from the browser to
+  # the query gateway's executeStatement as the viewer (data_paths
+  # dashboard_query), so no row reaches the metastore. Bodies carry SQL and
+  # are never kept in the audit log; the ACL changes through the permissions
+  # API (object_type dashboards), whose bodies are.
+  /1.0/lake/dashboards:
+    get:
+      operationId: listDashboards
+      tags: [dashboards]
+      x-support-read: true
+      x-product: lakehouse
+      x-authz: [check workspace MEMBER]
+      description: Dashboards of the calling workspace the caller holds at least CAN_VIEW on, by title.
+      parameters:
+        - { name: page_token, in: query, schema: { type: string } }
+        - { name: max_results, in: query, schema: { type: integer, minimum: 1, maximum: 200 } }
+      responses:
+        "200":
+          description: Dashboards by title.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [dashboards]
+                properties:
+                  dashboards: { type: array, items: { $ref: "#/components/schemas/DashboardSummary" } }
+                  next_page_token: { type: [string, "null"] }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createDashboard
+      tags: [dashboards]
+      x-product: lakehouse
+      x-authz: [check workspace MEMBER]
+      description: >-
+        Creates a dashboard whose draft is the body; the caller becomes
+        IS_OWNER. The warehouse, when named, must be a SQL warehouse of the
+        workspace the caller holds CAN_USE on; names, references and the
+        refresh schedule are checked (INVALID_PARAMETER_VALUE). Nothing is
+        published until publishDashboard.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DashboardDefinition" }
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Dashboard" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/dashboards/{id}:
+    get:
+      operationId: getDashboard
+      tags: [dashboards]
+      x-support-read: true
+      x-product: lakehouse
+      x-authz: [check dashboard CAN_VIEW]
+      description: The dashboard with its published version; the draft only for CAN_RUN and above (null otherwise).
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: The dashboard.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Dashboard" }
+        default: { $ref: "#/components/responses/Error" }
+    put:
+      operationId: updateDashboard
+      tags: [dashboards]
+      x-product: lakehouse
+      x-authz: [check dashboard CAN_EDIT]
+      description: Replaces the draft (same checks as createDashboard, a changed warehouse needs the editor's CAN_USE); the published version stays until the next publish.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DashboardDefinition" }
+      responses:
+        "200":
+          description: The dashboard after the change.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Dashboard" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteDashboard
+      tags: [dashboards]
+      x-product: lakehouse
+      x-authz: [check dashboard CAN_MANAGE]
+      description: Deletes the dashboard, its draft, published version and ACL.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "204": { description: Deleted. }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/dashboards/{id}/publish:
+    post:
+      operationId: publishDashboard
+      tags: [dashboards]
+      x-product: lakehouse
+      x-authz: [check dashboard CAN_EDIT]
+      description: Copies the current draft into the published version every CAN_VIEW holder sees; the draft is checked again first.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: The dashboard, published.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Dashboard" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/ai/assistant/chat:
+    post:
+      operationId: askSqlAssistant
+      tags: [ai]
+      x-product: ai
+      x-served-by: ai_gateway
+      x-authz: [check serving_endpoint CAN_QUERY, filter table READ METADATA]
+      description: >-
+        Phase 15 (business-spec ai.sql_assistant, AC-AI15-11, AC-AI15-12) -
+        the SQL editor's assistant: chat, generate, explain, fix (from the
+        statement's error), optimize or complete. The gateway grounds the
+        prompt in catalog metadata it reads as the caller (getTable,
+        listTables, getMetricView with a catalog token for the data token's
+        principal: a securable the caller may not browse is never seen) -
+        names, types, comments and metric view fields only, never row
+        values - builds the prompt from its own templates and calls the
+        named endpoint, else the workspace's chat default
+        (getAiFunctionSettings), as the caller: CAN_QUERY, rate limits,
+        guardrails, usage, payload logging, inference tables and traces
+        apply as on createChatCompletion. It never runs SQL. Refusals
+        before the answer starts are JSON errors; the answer is a
+        text/event-stream of AssistantEvent - one context, delta events,
+        then done (or error). Conversations stay in the browser (M2).
+      security:
+        - dataToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AssistantRequest" }
+      responses:
+        "200":
+          description: Server-sent events (`event:` the type, `data:` its JSON).
+          headers:
+            x-lake-served-entity: { description: The served entity that answered (after any fallback)., schema: { type: string } }
+            x-lake-trace-id: { description: Trace id of the gateway's span for this request., schema: { type: string } }
+          content:
+            text/event-stream:
+              schema: { $ref: "#/components/schemas/AssistantEvent" }
+        "429":
+          description: A rate limit of the endpoint is used up (RESOURCE_EXHAUSTED); Retry-After gives the seconds until it has room.
+          headers:
+            Retry-After: { schema: { type: integer } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/qa-spaces:
+    get:
+      operationId: listQaSpaces
+      tags: [qa_spaces]
+      x-support-read: true
+      x-product: ai
+      x-authz: [check workspace MEMBER]
+      description: Phase 16 - Q&A spaces of the calling workspace the caller holds at least CAN_VIEW on, by title (business-spec ai.qa_spaces).
+      parameters:
+        - { name: page_token, in: query, schema: { type: string } }
+        - { name: max_results, in: query, schema: { type: integer, minimum: 1, maximum: 200 } }
+      responses:
+        "200":
+          description: Q&A spaces by title.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [spaces]
+                properties:
+                  spaces: { type: array, items: { $ref: "#/components/schemas/QaSpaceSummary" } }
+                  next_page_token: { type: [string, "null"] }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createQaSpace
+      tags: [qa_spaces]
+      x-product: ai
+      x-authz: [check workspace MEMBER]
+      description: >-
+        Phase 16 - creates a Q&A space from the body; the caller becomes
+        IS_OWNER. The warehouse, when named, must be a SQL warehouse of the
+        workspace the caller holds CAN_USE on; asset names, trusted query
+        parameters and sizes are checked (INVALID_PARAMETER_VALUE). Only the
+        definition (M1) is kept: conversations live in the AI gateway.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/QaSpaceDefinition" }
+      responses:
+        "201":
+          description: The new space.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/QaSpace" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/qa-spaces/{id}:
+    get:
+      operationId: getQaSpace
+      tags: [qa_spaces]
+      x-support-read: true
+      x-product: ai
+      x-authz: [check qa_space CAN_VIEW]
+      description: The space; instructions, trusted queries and benchmarks only for CAN_EDIT and above (curation_visible). A caller without CAN_VIEW gets NOT_FOUND.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: The space.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/QaSpace" }
+        default: { $ref: "#/components/responses/Error" }
+    put:
+      operationId: updateQaSpace
+      tags: [qa_spaces]
+      x-product: ai
+      x-authz: [check qa_space CAN_EDIT]
+      description: Replaces the definition (same checks as createQaSpace; a changed warehouse needs the editor's CAN_USE).
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/QaSpaceDefinition" }
+      responses:
+        "200":
+          description: The space after the change.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/QaSpace" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteQaSpace
+      tags: [qa_spaces]
+      x-product: ai
+      x-authz: [check qa_space CAN_MANAGE]
+      description: Deletes the space and its ACL. Its conversations in the AI gateway are no longer reachable (every gateway call asks the control plane for the space first).
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "204": { description: Deleted. }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/ai/qa-spaces/{space_id}/conversations:
+    post:
+      operationId: createQaConversation
+      tags: [qa_spaces]
+      x-product: ai
+      x-served-by: ai_gateway
+      x-authz: [check qa_space CAN_RUN]
+      description: Phase 16 - starts a conversation of the caller in the space. Conversations are M2, kept by the AI gateway in the data plane and readable by their asker only.
+      security:
+        - dataToken: []
+      parameters:
+        - { name: space_id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, properties: { title: { type: string, maxLength: 200 } } }
+      responses:
+        "201":
+          description: The new conversation (no messages yet).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/QaConversation" }
+        default: { $ref: "#/components/responses/Error" }
+    get:
+      operationId: listQaConversations
+      tags: [qa_spaces]
+      x-product: ai
+      x-served-by: ai_gateway
+      x-authz: [check qa_space CAN_RUN]
+      description: The caller's own conversations in the space, newest first, without their messages.
+      security:
+        - dataToken: []
+      parameters:
+        - { name: space_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: The caller's conversations.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [conversations]
+                properties:
+                  conversations: { type: array, items: { $ref: "#/components/schemas/QaConversation" } }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/ai/qa-spaces/{space_id}/conversations/{conversation_id}:
+    get:
+      operationId: getQaConversation
+      tags: [qa_spaces]
+      x-product: ai
+      x-served-by: ai_gateway
+      x-authz: [check qa_space CAN_RUN]
+      description: One of the caller's conversations with its messages; another asker's conversation is NOT_FOUND.
+      security:
+        - dataToken: []
+      parameters:
+        - { name: space_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: conversation_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: The conversation.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/QaConversation" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/ai/qa-spaces/{space_id}/conversations/{conversation_id}/messages:
+    post:
+      operationId: askQaSpace
+      tags: [qa_spaces]
+      x-product: ai
+      x-served-by: ai_gateway
+      x-authz: [check qa_space CAN_RUN, check serving_endpoint CAN_QUERY, filter table READ METADATA]
+      description: >-
+        Phase 16 (business-spec ai.qa_spaces, AC-AI16-02, AC-AI16-03) - asks
+        the space a question in one of the caller's conversations. A
+        question that closely matches a trusted query is answered with that
+        query, marked trusted, without calling a model. Otherwise the
+        gateway grounds the prompt in the space's assets as the caller
+        (getTable and getMetricView with a catalog token for the data
+        token's principal - an asset the caller may not browse is left out
+        and never named), its instructions, trusted queries as examples and
+        the conversation's earlier turns, and calls the space's chat
+        endpoint, else the workspace's chat default, as the caller
+        (CAN_QUERY, rate limits, guardrails, usage as on
+        createChatCompletion). The gateway never runs SQL: the result event
+        tells the browser to run the answer's SQL on the space's warehouse
+        through the query gateway as the asker (data_paths
+        qa_space_answer), so rows never reach the AI gateway or the control
+        plane. Refusals before the answer starts are JSON errors; the answer
+        is a text/event-stream of QaEvent - status, context, sql, result,
+        chart, then done (or error).
+      security:
+        - dataToken: []
+      parameters:
+        - { name: space_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: conversation_id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/QaAskRequest" }
+      responses:
+        "200":
+          description: Server-sent events (`event:` the type, `data:` its JSON). The stream starts once the asker is admitted; grounding and the model call follow on it.
+          content:
+            text/event-stream:
+              schema: { $ref: "#/components/schemas/QaEvent" }
+        "429":
+          description: A rate limit of the endpoint is used up (RESOURCE_EXHAUSTED); Retry-After gives the seconds until it has room.
+          headers:
+            Retry-After: { schema: { type: integer } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/ai/qa-spaces/{space_id}/conversations/{conversation_id}/messages/{message_id}/feedback:
+    post:
+      operationId: rateQaMessage
+      tags: [qa_spaces]
+      x-product: ai
+      x-served-by: ai_gateway
+      x-authz: [check qa_space CAN_RUN]
+      description: Rates one answer of the caller's own conversation (replacing an earlier rating). Kept with the conversation in the data plane; curators read it with listQaFeedback.
+      security:
+        - dataToken: []
+      parameters:
+        - { name: space_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: conversation_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: message_id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/QaFeedbackRequest" }
+      responses:
+        "200":
+          description: The message with its feedback.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/QaMessage" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/ai/qa-spaces/{space_id}/feedback:
+    get:
+      operationId: listQaFeedback
+      tags: [qa_spaces]
+      x-product: ai
+      x-served-by: ai_gateway
+      x-authz: [check qa_space CAN_EDIT]
+      description: Phase 16 - every rated answer of the space, newest first, for its curators (question, SQL, rating, comment, asker; never rows).
+      security:
+        - dataToken: []
+      parameters:
+        - { name: space_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Rated answers.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [feedback]
+                properties:
+                  feedback: { type: array, items: { $ref: "#/components/schemas/QaFeedbackItem" } }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/ai/qa-spaces/{space_id}/benchmarks/run:
+    post:
+      operationId: runQaBenchmarks
+      tags: [qa_spaces]
+      x-product: ai
+      x-served-by: ai_gateway
+      x-authz: [check qa_space CAN_EDIT, check serving_endpoint CAN_QUERY, filter table READ METADATA]
+      description: >-
+        Phase 16 (AC-AI16-04) - answers every benchmark question of the
+        space as the caller, exactly as askQaSpace would (trusted match
+        first, else the model), without keeping a conversation. The gateway
+        returns the generated SQL next to the expected SQL; the console runs
+        both on the space's warehouse through the query gateway as the
+        curator and scores result-set equality (business-spec
+        ai.qa_spaces), so no row reaches the AI gateway or the control plane.
+      security:
+        - dataToken: []
+      parameters:
+        - { name: space_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: One result per benchmark, in order.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [results]
+                properties:
+                  results: { type: array, items: { $ref: "#/components/schemas/QaBenchmarkAnswer" } }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/ai/mcp/functions/{catalog}/{schema}:
+    post:
+      operationId: mcpFunctions
+      tags: [ai]
+      x-product: ai
+      x-served-by: ai_gateway
+      x-authz: [filter function EXECUTE, check compute CAN_USE, check table SELECT, check serving_endpoint CAN_QUERY]
+      description: >-
+        Phase 16 (business-spec ai.mcp, AC-AI16-21 to 25) - a managed MCP
+        server: Streamable HTTP, JSON-RPC 2.0, protocol revision 2026-07-28
+        (per-request _meta, server/discover, MCP-Protocol-Version, Mcp-Method
+        and Mcp-Name headers checked against the body) and the handshake
+        revisions 2025-11-25, 2025-06-18 and 2025-03-26 (initialize; no
+        session id); methods initialize, server/discover, ping, tools/list,
+        tools/call; each POST is one request or notification (202).
+        Tools: each SQL function of the schema the caller may EXECUTE, named
+        as the function, described by its comment, with a JSON schema from
+        its typed parameters. tools/call reads the function as the caller,
+        checks EXECUTE, binds the arguments as typed statement parameters
+        and runs its SQL body on a SQL warehouse through the query gateway
+        as the caller (CAN_USE, and SELECT with row filters and column masks
+        on what the body reads); never spliced into SQL text.
+        GET and DELETE answer 405 (no server-initiated stream, no session).
+        Every call acts for the bearer's own principal - a data token, or a
+        personal access token, OAuth token or platform token that the
+        gateway exchanges for a data token of the same principal and
+        workspace (createDataToken as that token); there is no shared
+        identity. tools/list is security-trimmed: listings are read with a
+        catalog session of the caller and a tool is listed only when the
+        caller may run it. Refusals are JSON-RPC errors (-31003) naming the
+        privilege in data.privilege; a tool's own failure is a result with
+        isError. Query options - endpoint: the serving endpoint whose CAN_QUERY,
+        rate limits, guardrails, usage, inference table and traces govern
+        tools/call (the tool recorded as served entity mcp:<scope>/<tool>);
+        warehouse_id: the SQL warehouse functions and SQL run on.
+      security:
+        - dataToken: []
+        - platformToken: []
+      parameters:
+        - { name: catalog, in: path, required: true, schema: { type: string } }
+        - { name: schema, in: path, required: true, schema: { type: string } }
+        - { name: endpoint, in: query, schema: { type: string }, description: The serving endpoint that governs tool calls (CAN_QUERY needed). }
+        - { name: warehouse_id, in: query, schema: { type: string, format: uuid }, description: The SQL warehouse calls run on; default a running warehouse the caller may use. }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/McpMessage" }
+      responses:
+        "200":
+          description: The JSON-RPC response (a result, or an error naming the refused privilege in data.privilege).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/McpResponse" }
+        "202": { description: A notification was accepted (no body). }
+        "400": { description: "Malformed JSON-RPC (-32700, -32600), a current-revision request whose MCP headers do not match its body (-32020) or lack _meta (-32602), or an unsupported protocol version (-32022, data.supported).", content: { application/json: { schema: { $ref: "#/components/schemas/McpResponse" } } } }
+        "401": { description: "No or a refused bearer token (-31001); WWW-Authenticate Bearer.", content: { application/json: { schema: { $ref: "#/components/schemas/McpResponse" } } } }
+        "403": { description: An Origin header the gateway's allowlist does not name. }
+        "404": { description: "A current-revision request for a method the server does not implement (-32601).", content: { application/json: { schema: { $ref: "#/components/schemas/McpResponse" } } } }
+        "429":
+          description: The caller's MCP call rate or the governing endpoint's rate limit is used up (-31029); Retry-After gives the seconds until it has room.
+          headers:
+            Retry-After: { schema: { type: integer } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/McpResponse" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/ai/mcp/vector-search/{catalog}/{schema}:
+    post:
+      operationId: mcpVectorSearch
+      tags: [ai]
+      x-product: ai
+      x-served-by: ai_gateway
+      x-authz: [filter table SELECT, check serving_endpoint CAN_QUERY]
+      description: >-
+        Phase 16 (business-spec ai.mcp, AC-AI16-21 to 25) - a managed MCP
+        server: Streamable HTTP, JSON-RPC 2.0, protocol revision 2026-07-28
+        (per-request _meta, server/discover, MCP-Protocol-Version, Mcp-Method
+        and Mcp-Name headers checked against the body) and the handshake
+        revisions 2025-11-25, 2025-06-18 and 2025-03-26 (initialize; no
+        session id); methods initialize, server/discover, ping, tools/list,
+        tools/call; each POST is one request or notification (202).
+        Tools: each vector index of the schema the caller may SELECT, a
+        similarity search (query_text or query_vector, num_results, columns,
+        filters) answered as queryVectorIndex answers it, as the caller.
+        GET and DELETE answer 405 (no server-initiated stream, no session).
+        Every call acts for the bearer's own principal - a data token, or a
+        personal access token, OAuth token or platform token that the
+        gateway exchanges for a data token of the same principal and
+        workspace (createDataToken as that token); there is no shared
+        identity. tools/list is security-trimmed: listings are read with a
+        catalog session of the caller and a tool is listed only when the
+        caller may run it. Refusals are JSON-RPC errors (-31003) naming the
+        privilege in data.privilege; a tool's own failure is a result with
+        isError. Query options - endpoint: the serving endpoint whose CAN_QUERY,
+        rate limits, guardrails, usage, inference table and traces govern
+        tools/call (the tool recorded as served entity mcp:<scope>/<tool>);
+        warehouse_id: the SQL warehouse functions and SQL run on.
+      security:
+        - dataToken: []
+        - platformToken: []
+      parameters:
+        - { name: catalog, in: path, required: true, schema: { type: string } }
+        - { name: schema, in: path, required: true, schema: { type: string } }
+        - { name: endpoint, in: query, schema: { type: string }, description: The serving endpoint that governs tool calls (CAN_QUERY needed). }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/McpMessage" }
+      responses:
+        "200":
+          description: The JSON-RPC response (a result, or an error naming the refused privilege in data.privilege).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/McpResponse" }
+        "202": { description: A notification was accepted (no body). }
+        "400": { description: "Malformed JSON-RPC (-32700, -32600), a current-revision request whose MCP headers do not match its body (-32020) or lack _meta (-32602), or an unsupported protocol version (-32022, data.supported).", content: { application/json: { schema: { $ref: "#/components/schemas/McpResponse" } } } }
+        "401": { description: "No or a refused bearer token (-31001); WWW-Authenticate Bearer.", content: { application/json: { schema: { $ref: "#/components/schemas/McpResponse" } } } }
+        "403": { description: An Origin header the gateway's allowlist does not name. }
+        "404": { description: "A current-revision request for a method the server does not implement (-32601).", content: { application/json: { schema: { $ref: "#/components/schemas/McpResponse" } } } }
+        "429":
+          description: The caller's MCP call rate or the governing endpoint's rate limit is used up (-31029); Retry-After gives the seconds until it has room.
+          headers:
+            Retry-After: { schema: { type: integer } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/McpResponse" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/ai/mcp/sql:
+    post:
+      operationId: mcpSql
+      tags: [ai]
+      x-product: ai
+      x-served-by: ai_gateway
+      x-authz: [filter compute CAN_USE, check table SELECT, check serving_endpoint CAN_QUERY]
+      description: >-
+        Phase 16 (business-spec ai.mcp, AC-AI16-21 to 25) - a managed MCP
+        server: Streamable HTTP, JSON-RPC 2.0, protocol revision 2026-07-28
+        (per-request _meta, server/discover, MCP-Protocol-Version, Mcp-Method
+        and Mcp-Name headers checked against the body) and the handshake
+        revisions 2025-11-25, 2025-06-18 and 2025-03-26 (initialize; no
+        session id); methods initialize, server/discover, ping, tools/list,
+        tools/call; each POST is one request or notification (202).
+        Tools: execute_sql - one read-only statement on a SQL warehouse the
+        caller may use (listed only when there is one), run through the
+        query gateway's executeStatement as the caller; rows capped by the
+        gateway (LAKE_AI_GATEWAY_MCP_MAX_ROWS) and at 512 KiB of JSON.
+        GET and DELETE answer 405 (no server-initiated stream, no session).
+        Every call acts for the bearer's own principal - a data token, or a
+        personal access token, OAuth token or platform token that the
+        gateway exchanges for a data token of the same principal and
+        workspace (createDataToken as that token); there is no shared
+        identity. tools/list is security-trimmed: listings are read with a
+        catalog session of the caller and a tool is listed only when the
+        caller may run it. Refusals are JSON-RPC errors (-31003) naming the
+        privilege in data.privilege; a tool's own failure is a result with
+        isError. Query options - endpoint: the serving endpoint whose CAN_QUERY,
+        rate limits, guardrails, usage, inference table and traces govern
+        tools/call (the tool recorded as served entity mcp:<scope>/<tool>);
+        warehouse_id: the SQL warehouse functions and SQL run on.
+      security:
+        - dataToken: []
+        - platformToken: []
+      parameters:
+        - { name: endpoint, in: query, schema: { type: string }, description: The serving endpoint that governs tool calls (CAN_QUERY needed). }
+        - { name: warehouse_id, in: query, schema: { type: string, format: uuid }, description: The SQL warehouse calls run on; default a running warehouse the caller may use. }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/McpMessage" }
+      responses:
+        "200":
+          description: The JSON-RPC response (a result, or an error naming the refused privilege in data.privilege).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/McpResponse" }
+        "202": { description: A notification was accepted (no body). }
+        "400": { description: "Malformed JSON-RPC (-32700, -32600), a current-revision request whose MCP headers do not match its body (-32020) or lack _meta (-32602), or an unsupported protocol version (-32022, data.supported).", content: { application/json: { schema: { $ref: "#/components/schemas/McpResponse" } } } }
+        "401": { description: "No or a refused bearer token (-31001); WWW-Authenticate Bearer.", content: { application/json: { schema: { $ref: "#/components/schemas/McpResponse" } } } }
+        "403": { description: An Origin header the gateway's allowlist does not name. }
+        "404": { description: "A current-revision request for a method the server does not implement (-32601).", content: { application/json: { schema: { $ref: "#/components/schemas/McpResponse" } } } }
+        "429":
+          description: The caller's MCP call rate or the governing endpoint's rate limit is used up (-31029); Retry-After gives the seconds until it has room.
+          headers:
+            Retry-After: { schema: { type: integer } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/McpResponse" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/ai/mcp/qa-spaces/{space_id}:
+    post:
+      operationId: mcpQaSpace
+      tags: [ai]
+      x-product: ai
+      x-served-by: ai_gateway
+      x-authz: [check qa_space CAN_RUN, check serving_endpoint CAN_QUERY]
+      description: >-
+        Phase 16 (business-spec ai.mcp, AC-AI16-21 to 25) - a managed MCP
+        server: Streamable HTTP, JSON-RPC 2.0, protocol revision 2026-07-28
+        (per-request _meta, server/discover, MCP-Protocol-Version, Mcp-Method
+        and Mcp-Name headers checked against the body) and the handshake
+        revisions 2025-11-25, 2025-06-18 and 2025-03-26 (initialize; no
+        session id); methods initialize, server/discover, ping, tools/list,
+        tools/call; each POST is one request or notification (202).
+        Tools: ask - a question to the Q&A space, listed for CAN_RUN holders;
+        answered through askQaSpace as the caller (a new conversation, or
+        conversation_id) with the SQL, its explanation, the trusted mark and
+        the space's warehouse. The gateway never runs the answer's SQL
+        (AC-AI16-03); the client runs it with the sql server's execute_sql.
+        GET and DELETE answer 405 (no server-initiated stream, no session).
+        Every call acts for the bearer's own principal - a data token, or a
+        personal access token, OAuth token or platform token that the
+        gateway exchanges for a data token of the same principal and
+        workspace (createDataToken as that token); there is no shared
+        identity. tools/list is security-trimmed: listings are read with a
+        catalog session of the caller and a tool is listed only when the
+        caller may run it. Refusals are JSON-RPC errors (-31003) naming the
+        privilege in data.privilege; a tool's own failure is a result with
+        isError. Query options - endpoint: the serving endpoint whose CAN_QUERY,
+        rate limits, guardrails, usage, inference table and traces govern
+        tools/call (the tool recorded as served entity mcp:<scope>/<tool>);
+        warehouse_id: the SQL warehouse functions and SQL run on.
+      security:
+        - dataToken: []
+        - platformToken: []
+      parameters:
+        - { name: space_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: endpoint, in: query, schema: { type: string }, description: The serving endpoint that governs tool calls (CAN_QUERY needed). }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/McpMessage" }
+      responses:
+        "200":
+          description: The JSON-RPC response (a result, or an error naming the refused privilege in data.privilege).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/McpResponse" }
+        "202": { description: A notification was accepted (no body). }
+        "400": { description: "Malformed JSON-RPC (-32700, -32600), a current-revision request whose MCP headers do not match its body (-32020) or lack _meta (-32602), or an unsupported protocol version (-32022, data.supported).", content: { application/json: { schema: { $ref: "#/components/schemas/McpResponse" } } } }
+        "401": { description: "No or a refused bearer token (-31001); WWW-Authenticate Bearer.", content: { application/json: { schema: { $ref: "#/components/schemas/McpResponse" } } } }
+        "403": { description: An Origin header the gateway's allowlist does not name. }
+        "404": { description: "A current-revision request for a method the server does not implement (-32601).", content: { application/json: { schema: { $ref: "#/components/schemas/McpResponse" } } } }
+        "429":
+          description: The caller's MCP call rate or the governing endpoint's rate limit is used up (-31029); Retry-After gives the seconds until it has room.
+          headers:
+            Retry-After: { schema: { type: integer } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/McpResponse" }
+        default: { $ref: "#/components/responses/Error" }
+  # Phase 17 (P17a, business-spec ai.evaluation and ai.review_app) -
+  # evaluation datasets and runs (definitions here, M1), scoring and labels
+  # in the AI gateway (M2).
+  /1.0/lake/ai/evaluation-datasets:
+    get:
+      operationId: listEvaluationDatasets
+      tags: [ai]
+      x-product: ai
+      x-authz: [check workspace MEMBER, filter table SELECT]
+      description: Datasets registered in the calling workspace whose table the caller may SELECT.
+      responses:
+        "200":
+          description: The datasets.
+          content:
+            application/json:
+              schema: { type: object, required: [datasets], properties: { datasets: { type: array, items: { $ref: "#/components/schemas/EvaluationDataset" } } } }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createEvaluationDataset
+      tags: [ai]
+      x-product: ai
+      x-authz: [check workspace MEMBER]
+      x-audit-request-body: true
+      description: >-
+        Register a lake table as an evaluation dataset. With create true the
+        table is created empty with the evaluation columns, owned by the
+        caller (CREATE TABLE on its schema, checked as the caller); otherwise
+        it must exist, have a string request column and be readable by the
+        caller (SELECT). A table is registered once per workspace
+        (ALREADY_EXISTS). Rows are added in the data plane - by any writer of
+        the table, from traces in the console, or from the review app
+        (appendEvaluationRows) - never through the control plane.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [table], properties: { table: { type: string, description: catalog.schema.table }, create: { type: boolean, default: false } } }
+      responses:
+        "201":
+          description: The dataset.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EvaluationDataset" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/ai/evaluation-datasets/{id}:
+    delete:
+      operationId: deleteEvaluationDataset
+      tags: [ai]
+      x-product: ai
+      x-authz: [check workspace MEMBER]
+      description: Unregister a dataset (its creator or a WORKSPACE_ADMIN); the table and its runs' result tables stay.
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "204": { description: Unregistered. }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/ai/evaluation-runs:
+    get:
+      operationId: listEvaluationRuns
+      tags: [ai]
+      x-product: ai
+      x-authz: [check workspace MEMBER, filter job CAN_VIEW]
+      description: Runs of the calling workspace whose job the caller may view, newest first; dataset_id narrows to one dataset (the comparison matrix reads results per scorer from here).
+      parameters:
+        - { name: dataset_id, in: query, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: The runs.
+          content:
+            application/json:
+              schema: { type: object, required: [runs], properties: { runs: { type: array, items: { $ref: "#/components/schemas/EvaluationRun" } } } }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createEvaluationRun
+      tags: [ai]
+      x-product: ai
+      x-authz: [check workspace MEMBER]
+      x-audit-request-body: true
+      description: >-
+        Queue an evaluation run: a job of kind evaluation, run as the caller
+        on a job compute of the workspace's data plane (CAN_USE on compute_id,
+        else the workspace default), that reads the dataset's rows (at most
+        max_rows) through the catalog as the caller, calls the candidate
+        endpoint for each through the AI gateway as the caller, scores the
+        answer with the run's scorers (scoreEvaluationExample) and writes
+        one row per example to <dataset>_eval_<run>, created by the job as
+        the caller. Checked here as the caller - SELECT on the dataset's
+        table, CREATE TABLE on its schema, CAN_QUERY on the candidate and,
+        when an LLM judge is used, on the judge endpoint. The job reports
+        per-scorer counts only (M1); judge prompts, answers and rationales
+        stay in the data plane.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [dataset_id, candidate_endpoint, scorers]
+              properties:
+                dataset_id: { type: string, format: uuid }
+                candidate_endpoint: { type: string }
+                judge_endpoint: { type: [string, "null"], description: "Needed by correctness, groundedness, relevance, safety and guidelines." }
+                scorers: { type: array, minItems: 1, maxItems: 20, items: { $ref: "#/components/schemas/EvaluationScorer" } }
+                label: { type: [string, "null"], maxLength: 100 }
+                max_rows: { type: integer, minimum: 1, maximum: 5000, default: 500 }
+                compute_id: { type: [string, "null"], format: uuid }
+      responses:
+        "201":
+          description: The run, pending.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EvaluationRun" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/lake/ai/evaluation-runs/{id}:
+    get:
+      operationId: getEvaluationRun
+      tags: [ai]
+      x-product: ai
+      x-authz: [check job CAN_VIEW]
+      description: The run, its job's state and, once it succeeded, its per-scorer counts.
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "200":
+          description: The run.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EvaluationRun" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/ai/evaluations/score:
+    post:
+      operationId: scoreEvaluationExample
+      tags: [ai]
+      x-product: ai
+      x-served-by: ai_gateway
+      x-authz: [check serving_endpoint CAN_QUERY]
+      description: >-
+        Phase 17 (AC-AI17-04) - score one example: call the candidate
+        endpoint with the request as the caller (CAN_QUERY, rate limits,
+        guardrails, usage and traces as on any call), then run the scorers -
+        assertions in the gateway, LLM judges on the judge endpoint as the
+        caller with the gateway's own judge prompts. Used by evaluation jobs
+        (with the run-as principal's data token) and by the console. Nothing
+        of it reaches the control plane.
+      security:
+        - dataToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [candidate_endpoint, scorers, example]
+              properties:
+                candidate_endpoint: { type: string }
+                judge_endpoint: { type: [string, "null"] }
+                scorers: { type: array, minItems: 1, maxItems: 20, items: { $ref: "#/components/schemas/EvaluationScorer" } }
+                example: { $ref: "#/components/schemas/EvaluationExample" }
+      responses:
+        "200":
+          description: The candidate's answer and every scorer's verdict.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EvaluationResult" }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/ai/evaluation-datasets/{table}/rows:
+    post:
+      operationId: appendEvaluationRows
+      tags: [ai]
+      x-product: ai
+      x-served-by: ai_gateway
+      x-authz: [check table MODIFY]
+      description: >-
+        Phase 17 - append examples to an evaluation dataset's table as the
+        caller (MODIFY, checked by the control plane's dataset session and
+        by the catalog when the batch commits). Rows are queued and written
+        in batches within seconds (202); only the evaluation columns the
+        table has are written.
+      security:
+        - dataToken: []
+      parameters:
+        - { name: table, in: path, required: true, schema: { type: string }, description: catalog.schema.table }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [rows], properties: { rows: { type: array, minItems: 1, maxItems: 500, items: { $ref: "#/components/schemas/EvaluationExample" } } } }
+      responses:
+        "202":
+          description: Queued.
+          content:
+            application/json:
+              schema: { type: object, required: [queued], properties: { queued: { type: integer } } }
+        default: { $ref: "#/components/responses/Error" }
+  /1.0/ai/serving-endpoints/{name}/assessments:
+    post:
+      operationId: createTraceAssessment
+      tags: [ai]
+      x-product: ai
+      x-served-by: ai_gateway
+      x-authz: [check serving_endpoint CAN_QUERY]
+      description: >-
+        Phase 17 (AC-AI17-06) - label one trace of the endpoint (thumbs up
+        or down, a rationale, an expected answer). The label goes to the
+        endpoint's <table_prefix>_assessments table next to its traces
+        table - created by the control plane on the first label, owned by
+        the endpoint's creator - written by the AI gateway in the data
+        plane. With dataset, the request and the expected answer (else the
+        response of an up-rated trace) are also appended to that dataset's
+        table as the labeler (MODIFY). Needs an inference table on the
+        endpoint (FAILED_PRECONDITION otherwise).
+      security:
+        - dataToken: []
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [trace_id, rating]
+              properties:
+                trace_id: { type: string, pattern: "^[0-9a-f]{32}$" }
+                rating: { type: string, enum: [up, down] }
+                rationale: { type: [string, "null"], maxLength: 8000 }
+                expected_response: { type: [string, "null"], maxLength: 65536 }
+                request: { type: [string, "null"], maxLength: 65536 }
+                response: { type: [string, "null"], maxLength: 65536 }
+                dataset: { type: [string, "null"], description: An evaluation dataset's table to append the example to. }
+      responses:
+        "202":
+          description: Queued.
+          content:
+            application/json:
+              schema: { type: object, required: [assessment_id], properties: { assessment_id: { type: string }, appended_to: { type: [string, "null"] } } }
+        default: { $ref: "#/components/responses/Error" }
+    get:
+      operationId: listTraceAssessments
+      tags: [ai]
+      x-product: ai
+      x-served-by: ai_gateway
+      x-authz: [check table SELECT]
+      description: Labels of the endpoint's traces, newest first, read from its assessments table through the catalog as the caller (SELECT on that table); empty before the first label (no table yet). Needs CAN_VIEW on the endpoint to find the table and an inference table on it (FAILED_PRECONDITION otherwise).
+      security:
+        - dataToken: []
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+        - { name: trace_id, in: query, schema: { type: string, pattern: "^[0-9a-f]{32}$" } }
+        - { name: max_results, in: query, schema: { type: integer, minimum: 1, maximum: 500 } }
+      responses:
+        "200":
+          description: The labels.
+          content:
+            application/json:
+              schema: { type: object, required: [assessments], properties: { assessments: { type: array, items: { $ref: "#/components/schemas/TraceAssessment" } } } }
+        default: { $ref: "#/components/responses/Error" }
+x-planned-operations: {}
+  # Specified, not implemented. A PR that implements one moves the whole
+  # block into `paths`; the guard then requires a real route for it.
   # x-product (business-spec product_rules): an operation that belongs to one
   # product carries `x-product: lakehouse` or `x-product: ai`; the gate
   # refuses it with PERMISSION_DENIED in a workspace without that product.
@@ -5423,6 +7056,22 @@ components:
           type: string
           enum: [PERMISSION_DENIED, NOT_FOUND, ALREADY_EXISTS, INVALID_PARAMETER_VALUE, FAILED_PRECONDITION, UNAUTHENTICATED, RESOURCE_EXHAUSTED, TEMPORARILY_UNAVAILABLE, INTERNAL_ERROR]
         message: { type: string }
+        details:
+          type: array
+          items: { $ref: "#/components/schemas/RefusedSecurable" }
+          description: >-
+            G1, additive: on a PERMISSION_DENIED or NOT_FOUND about a
+            securable the caller named (served so far by the query gateway's
+            executeStatement), the securables it was about, so a console
+            names the object and the privilege without guessing; absent when
+            none is known. The message is unchanged.
+    RefusedSecurable:
+      type: object
+      required: [securable_type, full_name, privilege]
+      properties:
+        securable_type: { type: string, description: A business-spec securable type (table for tables and metric views). }
+        full_name: { type: string }
+        privilege: { type: string, description: The privilege the caller lacks on it (business-spec privileges). }
     IcebergErrorResponse:
       type: object
       required: [error]
@@ -5475,7 +7124,7 @@ components:
           type: string
           enum: [OPEN, ISOLATED]
           description: Extension (ADR-003 layer 3).
-        browse_only: { type: boolean }
+        browse_only: { type: boolean, description: "True when the caller holds none of the privileges beyond metadata on the object - catalog: USE CATALOG; schema: USE SCHEMA; table/view: SELECT; volume: READ VOLUME; function/model: EXECUTE; MANAGE or ownership always counts. Effective privileges, as getEffectivePermissions reports them." }
         connection_name: { type: [string, "null"], description: The connection a FOREIGN_CATALOG reads through; null for other catalogs and for a database instance's catalog. }
         database_instance_id: { type: [string, "null"], format: uuid, description: "Set on a database instance's catalog (oltp_<instance>); null otherwise." }
         options: { type: object, additionalProperties: { type: string }, description: "Foreign catalog options, e.g. database." }
@@ -5506,7 +7155,7 @@ components:
         owner: { type: string }
         comment: { type: string }
         properties: { type: object, additionalProperties: { type: string } }
-        browse_only: { type: boolean }
+        browse_only: { type: boolean, description: "True when the caller holds none of the privileges beyond metadata on the object - catalog: USE CATALOG; schema: USE SCHEMA; table/view: SELECT; volume: READ VOLUME; function/model: EXECUTE; MANAGE or ownership always counts. Effective privileges, as getEffectivePermissions reports them." }
         created_at: { type: integer }
         created_by: { type: string }
         updated_at: { type: integer }
@@ -5521,6 +7170,49 @@ components:
         position: { type: integer }
         nullable: { type: boolean }
         comment: { type: string }
+    UpdateTable:
+      type: object
+      description: Phase 14 - at least one of comment and columns.
+      properties:
+        comment: { type: string, maxLength: 4096, description: "The table's comment; empty clears it." }
+        columns:
+          type: array
+          items:
+            type: object
+            required: [name, comment]
+            properties:
+              name: { type: string }
+              comment: { type: string, maxLength: 4096, description: "Empty clears it." }
+    SearchResult:
+      type: object
+      required: [type, name, full_name, match, matched_columns, browse_only]
+      properties:
+        type: { type: string, enum: [catalog, schema, table, view, volume, function, registered_model, serving_endpoint, vector_index] }
+        name: { type: string }
+        full_name: { type: string }
+        catalog_name: { type: string }
+        schema_name: { type: string }
+        comment: { type: string }
+        owner: { type: string }
+        table_type: { type: string }
+        match: { type: string, enum: [exact, prefix, token, name, column, comment] }
+        matched_columns: { type: array, items: { type: string }, description: "Column names a word matched (at most 5)." }
+        browse_only: { type: boolean }
+        updated_at: { type: integer, format: int64 }
+    SearchResults:
+      type: object
+      required: [results, facets, truncated]
+      properties:
+        results: { type: array, items: { $ref: "#/components/schemas/SearchResult" } }
+        facets:
+          type: array
+          items:
+            type: object
+            required: [type, count]
+            properties:
+              type: { type: string }
+              count: { type: integer }
+        truncated: { type: boolean, description: "A type had more candidates than were examined; refine the query." }
     TableInfo:
       type: object
       required: [name, catalog_name, schema_name, table_type, data_source_format, owner]
@@ -5531,20 +7223,227 @@ components:
         schema_name: { type: string }
         table_type:
           type: string
-          enum: [MANAGED, EXTERNAL, VIEW]
+          enum: [MANAGED, EXTERNAL, VIEW, METRIC_VIEW]
         data_source_format:
           type: string
-          enum: [ICEBERG, DELTA, PARQUET, CSV, JSON]
+          enum: [ICEBERG, DELTA, PARQUET, CSV, JSON, YAML]
+          description: YAML for a metric view (its definition; no data files).
         columns: { type: array, items: { $ref: "#/components/schemas/ColumnInfo" } }
         storage_location: { type: [string, "null"] }
         owner: { type: string }
         comment: { type: string }
         properties: { type: object, additionalProperties: { type: string } }
-        browse_only: { type: boolean }
+        browse_only: { type: boolean, description: "True when the caller holds none of the privileges beyond metadata on the object - catalog: USE CATALOG; schema: USE SCHEMA; table/view: SELECT; volume: READ VOLUME; function/model: EXECUTE; MANAGE or ownership always counts. Effective privileges, as getEffectivePermissions reports them." }
         created_at: { type: integer }
         created_by: { type: string }
         updated_at: { type: integer }
         updated_by: { type: string }
+    QualityMonitorTimeSeries:
+      type: object
+      description: Rows bucketed into windows by a timestamp column.
+      required: [timestamp_col, granularities]
+      additionalProperties: false
+      properties:
+        timestamp_col: { type: string, description: "A date or timestamp column of the table." }
+        granularities:
+          type: array
+          minItems: 1
+          maxItems: 3
+          items: { type: string, enum: ["1 hour", "1 day", "1 week"] }
+    QualityMonitorInferenceLog:
+      type: object
+      description: >-
+        A model's requests (an inference table, or any table of predictions):
+        time series windows plus model quality per model id (an automatic
+        slice). Labels are optional; quality metrics come from labelled rows.
+      required: [timestamp_col, granularities, model_id_col, prediction_col, problem_type]
+      additionalProperties: false
+      properties:
+        timestamp_col: { type: string }
+        granularities:
+          type: array
+          minItems: 1
+          maxItems: 3
+          items: { type: string, enum: ["1 hour", "1 day", "1 week"] }
+        model_id_col: { type: string }
+        prediction_col: { type: string }
+        label_col: { type: [string, "null"] }
+        problem_type: { type: string, enum: [classification, regression] }
+        latency_col: { type: [string, "null"], description: A numeric column of request latency (milliseconds). }
+        token_cols: { type: array, maxItems: 4, items: { type: string }, description: Numeric token count columns. }
+    QualityMonitorCustomMetric:
+      type: object
+      required: [name, definition]
+      additionalProperties: false
+      properties:
+        name: { type: string, description: "An identifier ([a-z_][a-z0-9_]*), unique in the monitor." }
+        definition: { type: string, maxLength: 4096, description: "One aggregate SQL expression over the table's columns, e.g. avg(amount) / nullif(max(amount), 0)." }
+    QualityMonitorSchedule:
+      type: object
+      required: [cron]
+      additionalProperties: false
+      properties:
+        cron: { type: string, description: "5-field Unix cron, the Quartz form or a macro (as WorkflowTrigger.cron)." }
+        timezone: { type: string, default: UTC }
+        paused: { type: boolean, default: false }
+    QualityMonitorAlert:
+      type: object
+      description: A threshold the console flags metric windows against (notifications are a later extension).
+      required: [metric, comparison, threshold]
+      additionalProperties: false
+      properties:
+        metric:
+          type: string
+          description: "A drift metric (psi, js_distance, chi_squared, wasserstein, ks, mean_delta, null_fraction_delta), a profile metric (null_fraction, count) or a custom metric's name."
+        column: { type: [string, "null"], description: A monitored column; absent for every column. }
+        comparison: { type: string, enum: [gt, lt] }
+        threshold: { type: number }
+    QualityMonitorDefinition:
+      type: object
+      description: >-
+        A monitor's definition (business-spec quality_monitors), M1. Exactly
+        one of snapshot, time_series and inference_log. output_schema_name is
+        required on create and fixed afterwards (an update may repeat it).
+      additionalProperties: false
+      properties:
+        output_schema_name: { type: string, description: "A schema of the table's catalog for the metric tables." }
+        snapshot: { type: object, additionalProperties: false, description: "Profile the whole table at each refresh." }
+        time_series: { $ref: "#/components/schemas/QualityMonitorTimeSeries" }
+        inference_log: { $ref: "#/components/schemas/QualityMonitorInferenceLog" }
+        slicing_exprs: { type: array, maxItems: 10, items: { type: string, maxLength: 1024 }, description: "Row-level SQL expressions; each distinct value is a slice besides the whole table." }
+        columns: { type: array, maxItems: 200, items: { type: string }, description: "Columns to profile; empty for every column of a supported type." }
+        baseline_table_name: { type: [string, "null"], description: "catalog.schema.table in the table's catalog with the monitored columns; drift against it is computed for the whole table." }
+        custom_metrics: { type: array, maxItems: 20, items: { $ref: "#/components/schemas/QualityMonitorCustomMetric" } }
+        schedule: { oneOf: [{ $ref: "#/components/schemas/QualityMonitorSchedule" }, { type: "null" }] }
+        alerts: { type: array, maxItems: 50, items: { $ref: "#/components/schemas/QualityMonitorAlert" } }
+    CreateQualityMonitor:
+      allOf:
+        - { $ref: "#/components/schemas/QualityMonitorDefinition" }
+        - { type: object, required: [output_schema_name], properties: { output_schema_name: { type: string } } }
+    QualityMonitorRefreshJob:
+      type: object
+      required: [job_id, part]
+      properties:
+        job_id: { type: string, format: uuid }
+        part: { type: string, enum: [profile, drift] }
+    QualityMonitorRefresh:
+      type: object
+      required: [refresh_id, state, trigger, jobs, created_at, created_by]
+      properties:
+        refresh_id: { type: string, format: uuid }
+        state: { type: string, enum: [pending, running, succeeded, failed, cancelled] }
+        trigger: { type: string, enum: [manual, schedule] }
+        jobs: { type: array, items: { $ref: "#/components/schemas/QualityMonitorRefreshJob" } }
+        error: { type: [string, "null"], description: "The first failed job's error (getJob shows it too)." }
+        created_at: { type: integer }
+        created_by: { type: string }
+        finished_at: { type: [integer, "null"] }
+    QualityMonitor:
+      type: object
+      required: [table_name, table_id, owner, workspace_id, definition, profile_metrics_table_name, drift_metrics_table_name, created_at, created_by]
+      properties:
+        table_name: { type: string, description: catalog.schema.table }
+        table_id: { type: string, format: uuid }
+        owner: { type: string, description: "The monitor's creator; refresh jobs run as this principal, who owns the metric tables." }
+        workspace_id: { type: string, format: uuid, description: "The workspace whose data plane runs its refreshes; runQualityMonitorRefresh is called from it." }
+        definition: { $ref: "#/components/schemas/QualityMonitorDefinition" }
+        profile_metrics_table_name: { type: string, description: catalog.schema.table }
+        drift_metrics_table_name: { type: string, description: catalog.schema.table }
+        monitored_columns:
+          type: array
+          description: "The columns a refresh profiles now, with their class (from the table's current schema)."
+          items:
+            type: object
+            required: [name, kind]
+            properties:
+              name: { type: string }
+              kind: { type: string, enum: [numeric, categorical, other] }
+        next_refresh_at: { type: [integer, "null"], description: "The next scheduled slot (epoch ms); null without a schedule or while paused." }
+        latest_refresh: { oneOf: [{ $ref: "#/components/schemas/QualityMonitorRefresh" }, { type: "null" }] }
+        created_at: { type: integer }
+        created_by: { type: string }
+        updated_at: { type: [integer, "null"] }
+        updated_by: { type: [string, "null"] }
+    MetricViewJoin:
+      type: object
+      description: One join of the star or snowflake. Exactly one of on and using.
+      required: [name, source]
+      properties:
+        name: { type: string, description: "Identifier the dimensions and measures qualify columns with." }
+        source: { type: string, description: "catalog.schema.table, or a SELECT." }
+        "on": { type: [string, "null"], description: "Boolean SQL over source (or the parent join) and this join's name." }
+        using: { type: array, items: { type: string }, description: Column names present on both sides. }
+        joins: { type: array, items: { $ref: "#/components/schemas/MetricViewJoin" }, description: Joins of this join (snowflake). }
+    MetricViewField:
+      type: object
+      required: [name, expr]
+      properties:
+        name: { type: string, description: An identifier, unique across dimensions and measures. }
+        expr: { type: string, description: "A SQL expression; a measure's is an aggregate, a dimension's has none." }
+        comment: { type: [string, "null"] }
+        synonyms: { type: array, items: { type: string } }
+        format: { type: [string, "null"], description: "Measures only - number, percent or currency:<ISO 4217 code>." }
+    MetricViewSpec:
+      type: object
+      description: A parsed metric view definition (business-spec metric_views).
+      required: [version, source, dimensions, measures]
+      properties:
+        version: { type: string }
+        source: { type: string, description: "catalog.schema.table, or a SELECT. Columns of it are qualified with source." }
+        filter: { type: [string, "null"], description: A boolean SQL expression every query over the view applies. }
+        joins: { type: array, items: { $ref: "#/components/schemas/MetricViewJoin" } }
+        dimensions: { type: array, items: { $ref: "#/components/schemas/MetricViewField" } }
+        measures: { type: array, items: { $ref: "#/components/schemas/MetricViewField" } }
+    MetricViewProblem:
+      type: object
+      required: [path, message]
+      properties:
+        path: { type: string, description: "Where in the YAML, e.g. measures[1].expr; empty for the document." }
+        message: { type: string }
+    MetricViewValidation:
+      type: object
+      required: [valid, errors, sources]
+      properties:
+        valid: { type: boolean }
+        errors: { type: array, items: { $ref: "#/components/schemas/MetricViewProblem" } }
+        spec: { $ref: "#/components/schemas/MetricViewSpec" }
+        sources: { type: array, items: { type: string }, description: "Tables the definition reads, catalog.schema.table, sorted (lineage)." }
+    MetricView:
+      type: object
+      required: [table_id, name, catalog_name, schema_name, full_name, owner, definition, spec, sources]
+      properties:
+        table_id: { type: string, format: uuid }
+        name: { type: string }
+        catalog_name: { type: string }
+        schema_name: { type: string }
+        full_name: { type: string }
+        owner: { type: string }
+        comment: { type: [string, "null"] }
+        definition: { type: string, description: The YAML as saved. }
+        spec: { $ref: "#/components/schemas/MetricViewSpec" }
+        sources: { type: array, items: { type: string }, description: "Tables the definition reads, catalog.schema.table, sorted (lineage)." }
+        browse_only: { type: boolean, description: As TableInfo.browse_only. }
+        created_at: { type: integer }
+        created_by: { type: string }
+        updated_at: { type: [integer, "null"] }
+        updated_by: { type: [string, "null"] }
+    CreateMetricView:
+      type: object
+      required: [catalog_name, schema_name, name, definition]
+      additionalProperties: false
+      properties:
+        catalog_name: { type: string }
+        schema_name: { type: string }
+        name: { type: string }
+        definition: { type: string, maxLength: 65536, description: The YAML definition. }
+        comment: { type: string, maxLength: 4096 }
+    UpdateMetricView:
+      type: object
+      description: At least one of definition and comment.
+      additionalProperties: false
+      properties:
+        definition: { type: string, maxLength: 65536 }
+        comment: { type: string, maxLength: 4096, description: Empty clears it. }
     PermissionsChange:
       type: object
       required: [principal]
@@ -5635,15 +7534,16 @@ components:
         workspace_id: { type: string, format: uuid }
         kind:
           type: string
-          enum: [ingest, transform, quality_scan, sync, export, sql, serve_copy, sync_table, change_feed, oltp_provision, system_export, vector_sync, stream_ingest, workspace_purge]
+          enum: [ingest, transform, quality_scan, sync, export, sql, serve_copy, sync_table, change_feed, oltp_provision, system_export, vector_sync, stream_ingest, workspace_purge, evaluation]
           description: >-
             Data-plane agents run sql (payload {catalog, sql}), serve_copy
             (queued by createMart/refreshMart), sync_table, change_feed and
             oltp_provision (queued by the oltp operations), and system_export
             (queued by the scheduler, run as the reserved principal system,
             business-spec system_catalog), and workspace_purge (queued by an
-            account purge, run as system, ADR-039); other kinds wait for their
-            runner. For internal kinds the agent spec is rebuilt
+            account purge, run as system, ADR-039), and evaluation (queued by
+            createEvaluationRun, run as its creator, phase 17); other kinds wait
+            for their runner. For internal kinds the agent spec is rebuilt
             at claim time from the owning record (instance, synced table,
             feed, mart) - database, table names and slot - never from the
             stored payload, and completion updates only that record in the
@@ -5670,6 +7570,25 @@ components:
             workspace_objects job), group grants included; a
             WORKSPACE_ADMIN of the job's workspace holds CAN_MANAGE. null
             only if the caller holds no level on the job.
+        ai_usage:
+          oneOf: [{ $ref: "#/components/schemas/JobAiUsage" }, { type: "null" }]
+          description: >-
+            Phase 14 (batch inference): the AI function counts of a sql
+            job's current attempt - updated while it runs (agent.proto
+            JobProgress.ai) and final at completion; null for a job that
+            called no AI function. Counts only (M1).
+    JobAiUsage:
+      type: object
+      description: >-
+        AI function counts of one job attempt (business-spec
+        ai.ai_functions, AC-AI14-05). Never a prompt, an answer or a row
+        value: those stay in the data plane (M2).
+      required: [rows, failed_rows, calls, tokens]
+      properties:
+        rows: { type: integer, format: int64, description: Rows sent to AI functions. }
+        failed_rows: { type: integer, format: int64, description: "Rows that ended with an error (ai_query with fail_on_error false records it in the row)." }
+        calls: { type: integer, format: int64, description: Calls made to the AI gateway, retries included. }
+        tokens: { type: integer, format: int64, description: Tokens the AI gateway reported for those calls (0 when the provider reports none). }
     JobPayload:
       type: object
       description: >-
@@ -5701,6 +7620,7 @@ components:
         slot_name: { type: string, description: Replication slot of a change feed. }
         drop: { type: boolean, description: Cleanup run - drop the target instead of filling it. }
         backfill: { type: boolean, description: The change-feed run first copies the existing rows. }
+        evaluation_run_id: { type: string, format: uuid, description: "Phase 17 - the evaluation run of an evaluation job (with catalog and source_table, the dataset)." }
         system_table: { type: string, description: "System table a system_export run writes, e.g. access.audit." }
         from_cursor: { type: integer, format: int64, description: "The export batch holds source rows after this cursor (exclusive)." }
         to_cursor: { type: integer, format: int64, description: "Last source cursor in the export batch (inclusive)." }
@@ -5873,6 +7793,123 @@ components:
         trigger: { $ref: "#/components/schemas/WorkflowTrigger" }
         parameters: { type: array, items: { $ref: "#/components/schemas/WorkflowParameter" } }
         max_concurrent_runs: { type: integer, minimum: 1, default: 1 }
+    DashboardParameter:
+      type: object
+      required: [name, type]
+      properties:
+        name: { type: string, description: "An identifier ([A-Za-z_][A-Za-z0-9_]*, at most 64); the dataset SQL names it as :name." }
+        type: { type: string, enum: [string, long, double, boolean, date, timestamp] }
+        label: { type: [string, "null"] }
+        default: { type: [string, "null"] }
+    DashboardDataset:
+      type: object
+      required: [name, sql]
+      properties:
+        name: { type: string, description: "An identifier, unique within the dashboard." }
+        title: { type: [string, "null"] }
+        sql: { type: string, description: One read-only statement run on the warehouse as the viewer (at most 50000 characters). }
+        catalog: { type: [string, "null"], description: Default catalog of the statement. }
+        schema: { type: [string, "null"], description: Default schema of the statement. }
+        parameters: { type: array, maxItems: 20, items: { $ref: "#/components/schemas/DashboardParameter" } }
+    DashboardEncodings:
+      type: object
+      properties:
+        x: { type: [string, "null"], description: "Column on the x axis (line, bar, area) or the slice label (pie)." }
+        y: { type: array, maxItems: 8, items: { type: string }, description: Value columns; the first one for kpi and pie. }
+        color: { type: [string, "null"], description: Column that splits a series by value. }
+        agg: { type: string, enum: [none, sum, avg, count, min, max], default: none, description: How y values of equal x (and color) combine. }
+        columns: { type: array, maxItems: 50, items: { type: string }, description: Shown columns of a table widget (empty = all). }
+    DashboardWidget:
+      type: object
+      required: [id, type, position]
+      properties:
+        id: { type: string, description: "An identifier, unique within the dashboard." }
+        type: { type: string, enum: [kpi, line, bar, area, pie, table, text] }
+        title: { type: [string, "null"] }
+        dataset: { type: [string, "null"], description: The dataset it shows; required for every type but text. }
+        encodings: { $ref: "#/components/schemas/DashboardEncodings" }
+        text: { type: [string, "null"], description: Plain text of a text widget (at most 4000 characters). }
+        position:
+          type: object
+          required: [x, y, w, h]
+          description: Cell on the page's 12-column grid; x + w is at most 12.
+          properties:
+            x: { type: integer, minimum: 0, maximum: 11 }
+            y: { type: integer, minimum: 0, maximum: 199 }
+            w: { type: integer, minimum: 1, maximum: 12 }
+            h: { type: integer, minimum: 1, maximum: 24 }
+    DashboardPage:
+      type: object
+      required: [id, title, widgets]
+      properties:
+        id: { type: string, description: "An identifier, unique within the dashboard." }
+        title: { type: string }
+        widgets: { type: array, maxItems: 50, items: { $ref: "#/components/schemas/DashboardWidget" } }
+    DashboardFilter:
+      type: object
+      required: [id, kind, datasets]
+      properties:
+        id: { type: string, description: "An identifier, unique within the dashboard." }
+        title: { type: [string, "null"] }
+        kind: { type: string, enum: [field, parameter], description: "field narrows each target dataset to rows whose column equals the bound value; parameter sets the named parameter of each target dataset." }
+        column: { type: [string, "null"], description: kind field - an identifier column of every target dataset. }
+        parameter: { type: [string, "null"], description: kind parameter - a parameter every target dataset declares. }
+        datasets: { type: array, minItems: 1, items: { type: string } }
+        default: { type: [string, "null"] }
+    DashboardRefresh:
+      type: object
+      required: [cron]
+      description: The refresh schedule (business-spec dashboards); validated and shown, runs nothing yet.
+      properties:
+        cron: { type: string, description: "Quartz-style or 5-field cron, as WorkflowTrigger." }
+        timezone: { type: string, default: UTC }
+        paused: { type: boolean, default: false }
+    DashboardDefinition:
+      type: object
+      required: [title, datasets, pages]
+      properties:
+        title: { type: string, description: 1 to 200 characters. }
+        description: { type: [string, "null"] }
+        warehouse_id: { type: [string, "null"], format: uuid, description: The SQL warehouse dataset queries run on. }
+        datasets: { type: array, maxItems: 20, items: { $ref: "#/components/schemas/DashboardDataset" } }
+        pages: { type: array, minItems: 1, maxItems: 10, items: { $ref: "#/components/schemas/DashboardPage" } }
+        filters: { type: array, maxItems: 20, items: { $ref: "#/components/schemas/DashboardFilter" } }
+        refresh: { oneOf: [{ $ref: "#/components/schemas/DashboardRefresh" }, { type: "null" }] }
+    DashboardPublished:
+      type: object
+      required: [definition, published_at, published_by]
+      properties:
+        definition: { $ref: "#/components/schemas/DashboardDefinition" }
+        published_at: { type: integer, description: epoch ms }
+        published_by: { type: string }
+    Dashboard:
+      type: object
+      required: [id, title, owner, created_at, created_by, updated_at, has_unpublished_changes]
+      properties:
+        id: { type: string, format: uuid }
+        title: { type: string, description: "The draft's title for CAN_RUN and above, else the published one." }
+        owner: { type: string }
+        caller_level: { type: [string, "null"], enum: [CAN_VIEW, CAN_RUN, CAN_EDIT, CAN_MANAGE, IS_OWNER, null] }
+        draft: { oneOf: [{ $ref: "#/components/schemas/DashboardDefinition" }, { type: "null" }], description: Null below CAN_RUN. }
+        published: { oneOf: [{ $ref: "#/components/schemas/DashboardPublished" }, { type: "null" }] }
+        has_unpublished_changes: { type: boolean }
+        next_refresh_at: { type: [integer, "null"], description: epoch ms - the published schedule's next slot. }
+        created_at: { type: integer }
+        created_by: { type: string }
+        updated_at: { type: integer }
+        updated_by: { type: string }
+    DashboardSummary:
+      type: object
+      required: [id, title, owner, updated_at, has_unpublished_changes]
+      properties:
+        id: { type: string, format: uuid }
+        title: { type: string }
+        owner: { type: string }
+        caller_level: { type: [string, "null"], enum: [CAN_VIEW, CAN_RUN, CAN_EDIT, CAN_MANAGE, IS_OWNER, null] }
+        warehouse_id: { type: [string, "null"], format: uuid }
+        published_at: { type: [integer, "null"] }
+        has_unpublished_changes: { type: boolean }
+        updated_at: { type: integer }
     Workflow:
       allOf:
         - { $ref: "#/components/schemas/WorkflowSettings" }
@@ -5934,7 +7971,7 @@ components:
         statement_id: { type: string, format: uuid }
         warehouse_id: { type: string, format: uuid }
         status: { type: string, enum: [pending, running, succeeded, failed, cancelled] }
-        error: { type: [object, "null"], properties: { error_code: { type: string }, message: { type: string } } }
+        error: { type: [object, "null"], properties: { error_code: { type: string }, message: { type: string }, details: { type: array, items: { $ref: "#/components/schemas/RefusedSecurable" }, description: "G1: the table a refusal of SELECT was about, when certain (ErrorResponse.details)." } } }
         columns: { type: array, items: { type: object, required: [name, type], properties: { name: { type: string }, type: { type: string } } } }
         rows: { type: array, items: { type: array, items: {} } }
         row_count: { type: integer }
@@ -6011,7 +8048,7 @@ components:
         created_at: { type: integer }
         created_by: { type: string }
         updated_at: { type: [integer, "null"] }
-        browse_only: { type: boolean, description: The caller sees this object through BROWSE only. }
+        browse_only: { type: boolean, description: "True when the caller holds none of the privileges beyond metadata on the object - catalog: USE CATALOG; schema: USE SCHEMA; table/view: SELECT; volume: READ VOLUME; function/model: EXECUTE; MANAGE or ownership always counts. Effective privileges, as getEffectivePermissions reports them." }
     Volume:
       allOf:
         - { $ref: "#/components/schemas/UcObjectBase" }
@@ -6087,6 +8124,169 @@ components:
         comment: { type: [string, "null"] }
         created_at: { type: integer }
         created_by: { type: string }
+        kind: { type: string, enum: [model, agent], description: "Phase 17 - agent: a definition the AI gateway runs (createAgentVersion); model otherwise." }
+        agent: { oneOf: [{ $ref: "#/components/schemas/AgentConfig" }, { type: "null" }], description: Phase 17 - the agent definition of an agent version. }
+    AgentTool:
+      type: object
+      required: [type, ref]
+      description: >-
+        Phase 17 - one tool of an agent, run as the agent's caller.
+        uc_function - ref catalog.schema.function (EXECUTE, then the query
+        gateway's checks on what its body reads); vector_search - ref
+        catalog.schema.index (SELECT on the index); qa_space - ref the space
+        id (CAN_RUN; the answer's SQL is returned, never run); mcp - ref a
+        managed MCP server of this gateway: functions/<catalog>/<schema>,
+        vector-search/<catalog>/<schema>, sql or qa-spaces/<id> (every tool
+        of that server the caller may run).
+      properties:
+        type: { type: string, enum: [uc_function, vector_search, mcp, qa_space] }
+        ref: { type: string, maxLength: 512 }
+        description: { type: [string, "null"], maxLength: 2000, description: Overrides the tool's own description for the model. }
+    AgentConfig:
+      type: object
+      required: [chat_endpoint]
+      description: >-
+        Phase 17 (business-spec ai.agents) - an agent's definition (M1). The
+        AI gateway runs it: the system prompt and the caller's messages go to
+        chat_endpoint (OpenAI-compatible tool calls, as the caller); each tool
+        call the model asks for is run as the caller; the loop ends with an
+        answer or after max_steps model turns.
+      properties:
+        system_prompt: { type: string, maxLength: 32768 }
+        chat_endpoint: { type: string, description: The serving endpoint of an external chat model the agent thinks with (the caller needs CAN_QUERY on it). }
+        tools: { type: array, maxItems: 32, items: { $ref: "#/components/schemas/AgentTool" } }
+        max_steps: { type: integer, minimum: 1, maximum: 20, description: "Most model turns of one run; 8 when absent." }
+        temperature: { type: [number, "null"], minimum: 0, maximum: 2 }
+        warehouse_id: { type: [string, "null"], format: uuid, description: The SQL warehouse functions and SQL tools run on; default the caller's first usable warehouse. }
+    AgentRunStep:
+      type: object
+      required: [index, type, name, status, duration_ms]
+      description: >-
+        Phase 17 - one step of an agent run, in the run's answer (steps) and,
+        with stream true, as a step event. A tool step carries the tool's
+        arguments and its output as the caller got it (capped at 16 KiB).
+      properties:
+        index: { type: integer }
+        type: { type: string, enum: [model, tool] }
+        name: { type: string, description: "The chat endpoint, or the tool." }
+        status: { type: string, enum: [ok, error] }
+        arguments: { type: [object, "null"] }
+        output: { type: [string, "null"] }
+        tool_calls: { type: integer, description: Tool calls the model asked for (model steps). }
+        input_tokens: { type: integer }
+        output_tokens: { type: integer }
+        duration_ms: { type: integer }
+        span_id: { type: string }
+    EvaluationScorer:
+      type: object
+      required: [type]
+      description: >-
+        Phase 17 (business-spec ai.evaluation) - one scorer of an evaluation
+        run. LLM judges (correctness against expected_response or
+        expected_facts, groundedness against the context the agent's tools
+        retrieved, relevance to the request, safety, guidelines - the run's
+        and the row's) ask the judge endpoint for a pass or fail with a
+        rationale; assertions are deterministic - contains (value),
+        regex (value), json_valid, latency (limit, ms) and token_budget
+        (limit, tokens). A scorer with nothing to judge (no expected
+        answer, no retrieved context, no guidelines) is skipped.
+      properties:
+        type: { type: string, enum: [correctness, groundedness, relevance, safety, guidelines, contains, regex, json_valid, latency, token_budget] }
+        name: { type: string, pattern: "^[a-z][a-z0-9_]{0,39}$", description: Default the type; unique in a run (it names the result columns). }
+        value: { type: [string, "null"], maxLength: 1000 }
+        limit: { type: [integer, "null"], minimum: 1 }
+        guidelines: { type: array, maxItems: 20, items: { type: string, maxLength: 1000 } }
+    EvaluationExample:
+      type: object
+      required: [request]
+      description: One row of an evaluation dataset (its table's columns).
+      properties:
+        request: { type: string, maxLength: 65536 }
+        expected_response: { type: [string, "null"], maxLength: 65536 }
+        expected_facts: { type: array, maxItems: 50, items: { type: string } }
+        guidelines: { type: array, maxItems: 20, items: { type: string } }
+        source_trace_id: { type: [string, "null"] }
+    EvaluationScore:
+      type: object
+      required: [scorer, passed]
+      properties:
+        scorer: { type: string }
+        passed: { type: [boolean, "null"], description: null = skipped. }
+        rationale: { type: [string, "null"] }
+    EvaluationResult:
+      type: object
+      required: [scores, latency_ms]
+      properties:
+        response: { type: [string, "null"] }
+        error: { type: [string, "null"], description: The candidate's error (the scorers fail). }
+        latency_ms: { type: integer }
+        input_tokens: { type: integer }
+        output_tokens: { type: integer }
+        trace_id: { type: [string, "null"] }
+        scores: { type: array, items: { $ref: "#/components/schemas/EvaluationScore" } }
+    EvaluationDataset:
+      type: object
+      required: [id, table, created_by, created_at]
+      description: >-
+        Phase 17 - an evaluation dataset: a lake table with a request column
+        and optionally expected_response, expected_facts and guidelines (JSON
+        arrays of strings as text) and source_trace_id. Registered here by
+        name (M1); its rows stay in the data plane.
+      properties:
+        id: { type: string, format: uuid }
+        table: { type: string, description: catalog.schema.table }
+        columns: { type: array, items: { type: string }, description: The evaluation columns the table has. }
+        created_by: { type: string }
+        created_at: { type: integer }
+    EvaluationRun:
+      type: object
+      required: [id, dataset_id, dataset_table, candidate_endpoint, scorers, results_table, job_id, state, created_by, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        dataset_id: { type: string, format: uuid }
+        dataset_table: { type: string }
+        candidate_endpoint: { type: string }
+        candidate_entity: { type: [string, "null"], description: "The served entity's model version (catalog.schema.model/version) the endpoint served when the run was created, when it serves one." }
+        judge_endpoint: { type: [string, "null"] }
+        scorers: { type: array, items: { $ref: "#/components/schemas/EvaluationScorer" } }
+        label: { type: [string, "null"] }
+        max_rows: { type: integer }
+        results_table: { type: string, description: "<dataset>_eval_<8 hex of the run id>, written by the run's job as its run-as principal." }
+        job_id: { type: string, format: uuid }
+        state: { type: string, enum: [pending, running, succeeded, failed, cancelled] }
+        error: { type: [string, "null"] }
+        rows: { type: [integer, "null"], description: "Rows scored (from the job's summary, M1 counts)." }
+        failed_rows: { type: [integer, "null"] }
+        results:
+          type: array
+          description: Per-scorer counts from the job's summary; empty until it succeeds.
+          items:
+            type: object
+            required: [scorer, passed, failed, skipped]
+            properties:
+              scorer: { type: string }
+              passed: { type: integer }
+              failed: { type: integer }
+              skipped: { type: integer }
+        created_by: { type: string }
+        created_at: { type: integer }
+    TraceAssessment:
+      type: object
+      required: [assessment_id, trace_id, rating, labeler, at]
+      description: >-
+        Phase 17 (business-spec ai.review_app) - a subject-matter expert's
+        label on a trace, kept in the endpoint's <table_prefix>_assessments
+        lake table next to its traces table (M2).
+      properties:
+        assessment_id: { type: string }
+        trace_id: { type: string }
+        rating: { type: string, enum: [up, down] }
+        rationale: { type: [string, "null"] }
+        expected_response: { type: [string, "null"] }
+        request: { type: [string, "null"] }
+        response: { type: [string, "null"] }
+        labeler: { type: string }
+        at: { type: integer, description: epoch ms }
     StorageCredential:
       allOf:
         - { $ref: "#/components/schemas/UcObjectBase" }
@@ -6279,21 +8479,71 @@ components:
       required: [name]
       properties:
         name: { type: string }
-        entity_name: { type: string, description: "catalog.schema.model for a model version, or the connection name for an external model." }
+        entity_name: { type: string, description: "catalog.schema.model for a model version, or the connection name for an external model. Phase 17 - a model version of kind agent is served by the AI gateway's tool-calling loop (no hosting needed); entity_version absent = the newest version." }
         entity_version: { type: string, description: Version number or alias (model_version). }
         external_model: { type: [object, "null"], properties: { connection: { type: string }, provider_model: { type: string }, task: { type: string, enum: [chat, completions, embeddings] } } }
         compute_size: { type: string, enum: [Small, Medium, Large] }
         scale_to_zero: { type: boolean }
+        entity_type:
+          type: [string, "null"]
+          enum: [feature_spec, null]
+          description: >-
+            Phase 17 (P17c) - feature_spec: entity_name is a feature spec
+            (catalog.schema.spec) the creator holds EXECUTE on; the AI
+            gateway answers invocations with its feature vectors looked up in
+            the online tables. Absent: a model version or an external model.
     ServingEndpointConfig:
       type: object
       required: [served_entities]
       properties:
         served_entities: { type: array, minItems: 1, items: { $ref: "#/components/schemas/ServedEntity" } }
         traffic: { type: array, items: { type: object, properties: { served_entity: { type: string }, percentage: { type: integer, minimum: 0, maximum: 100 } } } }
-        rate_limits: { type: array, items: { type: object, properties: { key: { type: string, enum: [endpoint, principal] }, calls: { type: integer }, tokens: { type: integer }, renewal_period: { type: string, enum: [minute] } } } }
+        rate_limits: { type: array, items: { $ref: "#/components/schemas/ServingRateLimit" } }
         usage_tracking: { type: boolean }
         payload_logging: { type: boolean, description: Payloads go only to system.ai.gateway_requests in the workspace's lake. }
         guardrails: { type: [object, "null"], properties: { blocked_keywords: { type: array, items: { type: string } }, pii: { type: string, enum: [none, block, mask] } } }
+        fallback:
+          type: array
+          maxItems: 10
+          items: { type: string }
+          description: >-
+            Phase 13 - served entity names tried in this order when the entity
+            the traffic split picked answers 429 or 5xx or cannot be reached;
+            the entity that answered is in the x-lake-served-entity response
+            header and in usage.
+        inference_table: { $ref: "#/components/schemas/InferenceTableConfig" }
+    ServingRateLimit:
+      type: object
+      required: [key]
+      description: >-
+        Requests (calls) and/or tokens per minute. endpoint - one bucket for
+        every caller; principal - one bucket per caller; user,
+        service_principal - the named principal's own bucket, which replaces
+        its principal bucket; group - one bucket shared by the named group's
+        members. Past a limit the AI gateway answers 429 RESOURCE_EXHAUSTED
+        with Retry-After (phase 13).
+      properties:
+        key: { type: string, enum: [endpoint, principal, user, group, service_principal] }
+        principal: { type: string, description: "The user, group or service principal a user / group / service_principal limit names; absent for endpoint and principal." }
+        calls: { type: integer, minimum: 0 }
+        tokens: { type: integer, minimum: 0 }
+        renewal_period: { type: string, enum: [minute] }
+    InferenceTableConfig:
+      type: [object, "null"]
+      required: [enabled, catalog, schema, table_prefix]
+      description: >-
+        Phase 13 - the endpoint's inference tables: <table_prefix>_payload
+        (one row per request - payloads capped at 1 MiB with a truncation
+        flag, tokens, latency, status, guardrail outcome, principal, served
+        entity, time) and <table_prefix>_traces (OpenTelemetry spans). The
+        AI gateway writes both in the data plane; they are catalog tables
+        owned by the endpoint's creator and read with SELECT. Enabling needs
+        CREATE TABLE on the schema, checked as the caller.
+      properties:
+        enabled: { type: boolean }
+        catalog: { type: string }
+        schema: { type: string }
+        table_prefix: { type: string }
     CreateServingEndpoint:
       allOf:
         - { $ref: "#/components/schemas/ServingEndpointConfig" }
@@ -6312,6 +8562,41 @@ components:
         creator: { type: string, description: Recorded at creation; whose EXECUTE is checked. }
         caller_level: { type: [string, "null"], enum: [CAN_VIEW, CAN_QUERY, CAN_MANAGE, null] }
         created_at: { type: integer }
+        inference_tables:
+          type: [object, "null"]
+          description: Phase 13 - full names of the inference tables the endpoint created (they stay when disabled); null when none.
+          properties:
+            payload_table: { type: [string, "null"] }
+            traces_table: { type: [string, "null"] }
+    TraceSummary:
+      type: object
+      required: [trace_id, start_time_us, duration_ms, span_count]
+      properties:
+        trace_id: { type: string, description: 32 hex characters. }
+        root_span: { type: [string, "null"], description: Name of the span without a parent, when one was received. }
+        start_time_us: { type: integer, description: Epoch microseconds of the earliest span. }
+        duration_ms: { type: number }
+        span_count: { type: integer }
+        error_count: { type: integer }
+        principal: { type: [string, "null"] }
+        sources: { type: array, items: { type: string, enum: [gateway, client] } }
+    TraceSpan:
+      type: object
+      required: [trace_id, span_id, name, start_time_us, end_time_us]
+      properties:
+        trace_id: { type: string }
+        span_id: { type: string }
+        parent_span_id: { type: [string, "null"] }
+        name: { type: string }
+        kind: { type: string, enum: [UNSPECIFIED, INTERNAL, SERVER, CLIENT, PRODUCER, CONSUMER] }
+        start_time_us: { type: integer }
+        end_time_us: { type: integer }
+        status: { type: string, enum: [UNSET, OK, ERROR] }
+        status_message: { type: [string, "null"] }
+        attributes: { type: object, additionalProperties: true, description: "OpenTelemetry attributes (gen_ai.* semantic conventions) as JSON values." }
+        events: { type: array, items: { type: object, additionalProperties: true } }
+        service_name: { type: [string, "null"] }
+        source: { type: string, enum: [gateway, client] }
     VectorSearchEndpoint:
       type: object
       required: [id, name, state]
@@ -6354,6 +8639,65 @@ components:
         timestamp_key: { type: [string, "null"] }
         owner: { type: string }
         comment: { type: [string, "null"] }
+    # Phase 17 (P17c) - online feature serving.
+    CreateOnlineTable:
+      type: object
+      required: [feature_table, database_instance]
+      properties:
+        feature_table: { type: string, description: catalog.schema.table of a feature table. }
+        database_instance: { type: string, description: Database instance name. }
+        target_table: { type: string, description: "Postgres schema.table; default online.<schema>__<table> (lowercase, at most 63 characters each)." }
+        mode: { type: string, enum: [SNAPSHOT, TRIGGERED], description: Default TRIGGERED (refreshSyncedTable moves it to the newest snapshot). }
+    OnlineTable:
+      type: object
+      required: [feature_table, feature_table_id, primary_keys, database_instance, synced_table, state, source_snapshot_id]
+      properties:
+        feature_table: { type: string }
+        feature_table_id: { type: string, format: uuid }
+        primary_keys: { type: array, items: { type: string } }
+        database_instance: { type: string, description: Instance name. }
+        synced_table: { $ref: "#/components/schemas/SyncedTable" }
+        state:
+          type: string
+          enum: [PROVISIONING, ONLINE, SYNCING]
+          description: PROVISIONING until the first copy lands; SYNCING while a newer copy than the one served is queued; ONLINE otherwise.
+        source_snapshot_id: { type: [integer, "null"], description: The feature table's current snapshot (null when it was dropped). }
+        behind_source: { type: boolean, description: The served copy is older than the feature table's current snapshot. }
+    FeatureLookup:
+      type: object
+      required: [table, lookup_key, features]
+      properties:
+        table: { type: string, description: catalog.schema.table of a feature table. }
+        lookup_key: { type: array, items: { type: string }, description: Request fields matched to the table's primary keys, in order. }
+        features: { type: array, minItems: 1, items: { type: string }, description: Columns to return. }
+        rename: { type: object, additionalProperties: { type: string }, description: Feature column -> output name. }
+    OnDemandFeature:
+      type: object
+      required: [function, bindings, output_name]
+      properties:
+        function: { type: string, description: catalog.schema.function with a SQL body over its parameters only. }
+        bindings: { type: object, additionalProperties: { type: string }, description: Parameter -> request field or earlier output name. }
+        output_name: { type: string }
+    CreateFeatureSpec:
+      type: object
+      required: [full_name]
+      properties:
+        full_name: { type: string, description: catalog.schema.spec }
+        lookups: { type: array, maxItems: 20, items: { $ref: "#/components/schemas/FeatureLookup" } }
+        functions: { type: array, maxItems: 20, items: { $ref: "#/components/schemas/OnDemandFeature" } }
+        comment: { type: string }
+    FeatureSpec:
+      type: object
+      required: [full_name, lookups, functions, outputs, owner]
+      properties:
+        full_name: { type: string }
+        lookups: { type: array, items: { $ref: "#/components/schemas/FeatureLookup" } }
+        functions: { type: array, items: { $ref: "#/components/schemas/OnDemandFeature" } }
+        outputs: { type: array, items: { type: string }, description: Output names in answer order - lookup features (renamed), then on-demand outputs. }
+        owner: { type: string }
+        comment: { type: [string, "null"] }
+        created_at: { type: integer }
+        browse_only: { type: boolean, description: The caller holds READ METADATA only (no EXECUTE, MANAGE or ownership). }
     EngineInfo:
       type: object
       required: [name, tier, kinds, run_modes, enforces_policies]
@@ -6595,6 +8939,314 @@ components:
             properties:
               principal: { type: string }
               roles: { type: array, items: { type: string, enum: [MEMBER, WORKSPACE_ADMIN] } }
+    AiFunctionSettings:
+      type: object
+      description: >-
+        Phase 14 - which serving endpoint each SQL task function calls in a
+        workspace. A task function uses task_endpoints[<function>] when set,
+        else embedding_endpoint (ai_similarity) or chat_endpoint (the others).
+      properties:
+        chat_endpoint: { type: [string, "null"], description: Serving endpoint with a chat task used by the text task functions. }
+        embedding_endpoint: { type: [string, "null"], description: Serving endpoint with an embeddings task used by ai_similarity. }
+        task_endpoints:
+          type: object
+          description: Per-function override, keyed by function name.
+          additionalProperties: { type: string }
+        updated_by: { type: [string, "null"] }
+        updated_at: { type: [integer, "null"], format: int64, description: Epoch milliseconds. }
+    AssistantRequest:
+      type: object
+      description: >-
+        Phase 15 - one askSqlAssistant request. chat and generate need
+        question; explain and optimize need sql; fix needs sql and
+        error_message; complete needs sql and cursor.
+      required: [mode]
+      properties:
+        mode: { type: string, enum: [chat, generate, explain, fix, optimize, complete] }
+        sql: { type: string, maxLength: 100000, description: The editor's statement (or all of its text for complete). }
+        error_message: { type: string, maxLength: 8000, description: The error the statement failed with (fix). }
+        cursor: { type: integer, minimum: 0, description: "Offset in sql, in UTF-16 code units (complete)." }
+        question: { type: string, maxLength: 8000 }
+        context:
+          type: object
+          properties:
+            catalog: { type: string, description: The editor's default catalog. }
+            schema: { type: string, description: The editor's default schema. }
+            tables: { type: array, maxItems: 20, items: { type: string }, description: "Tables to ground in, catalog.schema.table (short names use catalog and schema)." }
+        endpoint: { type: string, description: A serving endpoint with a chat task to call instead of the workspace's chat default. }
+        history:
+          type: array
+          maxItems: 20
+          description: Earlier turns of a chat, kept by the browser only.
+          items:
+            type: object
+            required: [role, content]
+            properties:
+              role: { type: string, enum: [user, assistant] }
+              content: { type: string, maxLength: 16000 }
+    AssistantEvent:
+      description: >-
+        Phase 15 - the data of one askSqlAssistant event, by event type:
+        context first, then delta events, then done or error.
+      oneOf:
+        - type: object
+          title: context
+          required: [endpoint, grounded, grounding]
+          properties:
+            endpoint: { type: string }
+            grounded: { type: array, items: { type: string }, description: Tables the prompt is grounded in (catalog.schema.table). }
+            grounding: { type: string, enum: [ok, partial, unavailable], description: "partial: a catalog read failed; unavailable: no catalog token (the answer is ungrounded)." }
+        - type: object
+          title: delta
+          required: [text]
+          properties:
+            text: { type: string }
+        - type: object
+          title: done
+          required: [tables_used]
+          properties:
+            sql: { type: [string, "null"], description: The answer's SQL (complete - the text to insert at the cursor). Never run by the gateway. }
+            explanation: { type: [string, "null"] }
+            tables_used: { type: array, items: { type: string }, description: Grounded tables the SQL reads. }
+        - type: object
+          title: error
+          required: [error_code, message]
+          properties:
+            error_code: { type: string }
+            message: { type: string }
+    QaSpaceAsset:
+      type: object
+      required: [type, full_name]
+      properties:
+        type: { type: string, enum: [table, view, metric_view] }
+        full_name: { type: string, description: "catalog.schema.name" }
+    QaTrustedQuery:
+      type: object
+      required: [question, sql]
+      properties:
+        question: { type: string, maxLength: 1000 }
+        sql: { type: string, maxLength: 20000, description: "Named parameters as :name." }
+        parameters:
+          type: array
+          maxItems: 10
+          items:
+            type: object
+            required: [name, type]
+            properties:
+              name: { type: string, description: An identifier the SQL names as :name. }
+              type: { type: string, enum: [string, number, date] }
+              default: { type: [string, "null"] }
+    QaBenchmark:
+      type: object
+      required: [question, expected_sql]
+      properties:
+        question: { type: string, maxLength: 1000 }
+        expected_sql: { type: string, maxLength: 20000 }
+    QaSpaceDefinition:
+      type: object
+      required: [title]
+      description: Phase 16 - a Q&A space definition (M1, business-spec ai.qa_spaces).
+      properties:
+        title: { type: string, description: 1 to 200 characters. }
+        description: { type: [string, "null"], maxLength: 2000 }
+        warehouse_id: { type: [string, "null"], format: uuid, description: The SQL warehouse answers run on (each asker needs CAN_USE on it). }
+        chat_endpoint: { type: [string, "null"], description: "A serving endpoint with a chat task; null - the workspace's chat default." }
+        assets: { type: array, maxItems: 30, items: { $ref: "#/components/schemas/QaSpaceAsset" } }
+        instructions: { type: [string, "null"], maxLength: 20000 }
+        trusted_queries: { type: array, maxItems: 50, items: { $ref: "#/components/schemas/QaTrustedQuery" } }
+        sample_questions: { type: array, maxItems: 10, items: { type: string, maxLength: 500 } }
+        benchmarks: { type: array, maxItems: 50, items: { $ref: "#/components/schemas/QaBenchmark" } }
+    QaSpace:
+      type: object
+      required: [id, owner, definition, curation_visible, created_at, created_by, updated_at, updated_by]
+      properties:
+        id: { type: string, format: uuid }
+        owner: { type: string }
+        caller_level: { type: [string, "null"], enum: [CAN_VIEW, CAN_RUN, CAN_EDIT, CAN_MANAGE, IS_OWNER, null] }
+        definition: { $ref: "#/components/schemas/QaSpaceDefinition" }
+        curation_visible: { type: boolean, description: "False below CAN_EDIT: instructions are null and trusted_queries and benchmarks empty." }
+        created_at: { type: integer }
+        created_by: { type: string }
+        updated_at: { type: integer }
+        updated_by: { type: string }
+    QaSpaceSummary:
+      type: object
+      required: [id, title, owner, asset_count, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        title: { type: string }
+        description: { type: [string, "null"] }
+        owner: { type: string }
+        caller_level: { type: [string, "null"], enum: [CAN_VIEW, CAN_RUN, CAN_EDIT, CAN_MANAGE, IS_OWNER, null] }
+        warehouse_id: { type: [string, "null"], format: uuid }
+        asset_count: { type: integer }
+        updated_at: { type: integer }
+    QaChart:
+      type: object
+      required: [type]
+      properties:
+        type: { type: string, enum: [bar, line, area, pie, kpi, table] }
+        x: { type: [string, "null"], description: The column on the x axis (or the pie's labels). }
+        y: { type: [string, "null"], description: The value column. }
+    QaParameter:
+      type: object
+      required: [name, type]
+      properties:
+        name: { type: string }
+        type: { type: string, enum: [string, number, date] }
+        default: { type: [string, "null"] }
+    QaFeedback:
+      type: object
+      required: [rating, at]
+      properties:
+        rating: { type: string, enum: [up, down] }
+        comment: { type: [string, "null"] }
+        at: { type: integer, description: epoch ms }
+    QaMessage:
+      type: object
+      required: [id, question, status, trusted, parameters, tables_used, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        question: { type: string }
+        status: { type: string, enum: [answered, no_sql, failed] }
+        sql: { type: [string, "null"], description: Never run by the gateway; the browser runs it as the asker. }
+        explanation: { type: [string, "null"] }
+        trusted: { type: boolean, description: The answer is a trusted query of the space. }
+        trusted_question: { type: [string, "null"] }
+        parameters: { type: array, items: { $ref: "#/components/schemas/QaParameter" } }
+        chart: { oneOf: [{ $ref: "#/components/schemas/QaChart" }, { type: "null" }] }
+        tables_used: { type: array, items: { type: string } }
+        error_message: { type: [string, "null"] }
+        created_at: { type: integer }
+        feedback: { oneOf: [{ $ref: "#/components/schemas/QaFeedback" }, { type: "null" }] }
+    QaConversation:
+      type: object
+      required: [id, space_id, title, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        space_id: { type: string, format: uuid }
+        title: { type: string }
+        created_at: { type: integer }
+        updated_at: { type: integer }
+        messages: { type: array, items: { $ref: "#/components/schemas/QaMessage" }, description: Only on getQaConversation. }
+    QaAskRequest:
+      type: object
+      required: [content]
+      properties:
+        content: { type: string, minLength: 1, maxLength: 4000, description: The question. }
+    QaFeedbackRequest:
+      type: object
+      required: [rating]
+      properties:
+        rating: { type: string, enum: [up, down] }
+        comment: { type: [string, "null"], maxLength: 2000 }
+    QaFeedbackItem:
+      type: object
+      required: [conversation_id, message_id, asker, question, trusted, rating, at]
+      properties:
+        conversation_id: { type: string, format: uuid }
+        message_id: { type: string, format: uuid }
+        asker: { type: string }
+        question: { type: string }
+        sql: { type: [string, "null"] }
+        trusted: { type: boolean }
+        rating: { type: string, enum: [up, down] }
+        comment: { type: [string, "null"] }
+        at: { type: integer }
+    QaBenchmarkAnswer:
+      type: object
+      required: [index, question, expected_sql, trusted, parameters]
+      properties:
+        index: { type: integer }
+        question: { type: string }
+        expected_sql: { type: string }
+        generated_sql: { type: [string, "null"] }
+        trusted: { type: boolean }
+        parameters: { type: array, items: { $ref: "#/components/schemas/QaParameter" }, description: "The trusted query's parameters (bound with their defaults); empty for a model answer." }
+        error_message: { type: [string, "null"] }
+    QaEvent:
+      description: >-
+        Phase 16 - the data of one askQaSpace event, by event type: status
+        and context first, then sql, result and chart when the answer has
+        SQL, then done (or error at any point).
+      oneOf:
+        - type: object
+          title: status
+          required: [state]
+          properties:
+            state: { type: string, enum: [matching, grounding, generating] }
+        - type: object
+          title: context
+          required: [grounded, grounding]
+          properties:
+            endpoint: { type: [string, "null"], description: Null for a trusted answer (no model is called). }
+            grounded: { type: array, items: { type: string }, description: The space's assets the caller may browse (catalog.schema.name). }
+            grounding: { type: string, enum: [ok, partial, unavailable, trusted] }
+        - type: object
+          title: sql
+          required: [sql, trusted, parameters, tables_used]
+          properties:
+            sql: { type: string }
+            trusted: { type: boolean }
+            trusted_question: { type: [string, "null"] }
+            parameters: { type: array, items: { $ref: "#/components/schemas/QaParameter" } }
+            tables_used: { type: array, items: { type: string } }
+        - type: object
+          title: result
+          required: [fetch, max_rows]
+          description: The browser runs the SQL on warehouse_id through the query gateway as the asker and shows the first max_rows rows.
+          properties:
+            fetch: { type: string, enum: [browser] }
+            warehouse_id: { type: [string, "null"], format: uuid }
+            max_rows: { type: integer }
+        - { $ref: "#/components/schemas/QaChart" }
+        - type: object
+          title: done
+          required: [message_id, status]
+          properties:
+            message_id: { type: string, format: uuid }
+            status: { type: string, enum: [answered, no_sql, failed] }
+            explanation: { type: [string, "null"] }
+        - type: object
+          title: error
+          required: [error_code, message]
+          properties:
+            error_code: { type: string }
+            message: { type: string }
+    McpMessage:
+      type: object
+      description: Phase 16 - one JSON-RPC 2.0 request (id) or notification (no id) to an MCP server; batches are refused.
+      required: [jsonrpc, method]
+      properties:
+        jsonrpc: { type: string, const: "2.0" }
+        id: { type: [string, integer], description: Absent for a notification; never null. }
+        method: { type: string, enum: [initialize, server/discover, ping, tools/list, tools/call, notifications/initialized] }
+        params:
+          type: object
+          description: "tools/call - name and arguments; initialize - protocolVersion, capabilities, clientInfo; current revision - _meta with io.modelcontextprotocol/protocolVersion and clientCapabilities (traceparent is honoured)."
+    McpResponse:
+      type: object
+      description: Phase 16 - a JSON-RPC 2.0 response of an MCP server.
+      required: [jsonrpc]
+      properties:
+        jsonrpc: { type: string, const: "2.0" }
+        id: { type: [string, integer, "null"] }
+        result:
+          type: object
+          description: "tools/list - tools [{name, title, description, inputSchema, annotations}]; tools/call - content [{type: text, text}], structuredContent, isError; the current revision adds resultType complete and _meta io.modelcontextprotocol/serverInfo."
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: integer, description: "-32700, -32600, -32601, -32602, -32603, -32020, -32022; ours - -31001 UNAUTHENTICATED, -31003 PERMISSION_DENIED, -31004 NOT_FOUND, -31009 FAILED_PRECONDITION, -31029 RESOURCE_EXHAUSTED, -31503 TEMPORARILY_UNAVAILABLE." }
+            message: { type: string }
+            data:
+              type: object
+              properties:
+                error_code: { type: string }
+                privilege: { type: string, description: The privilege a refusal names (EXECUTE, SELECT, CAN_USE, CAN_QUERY, CAN_RUN ...). }
+                supported: { type: array, items: { type: string } }
+                requested: { type: string }
     ScimMember:
       type: object
       required: [value]

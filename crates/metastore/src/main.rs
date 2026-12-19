@@ -17,11 +17,12 @@ use lake_kernel::ports::system::{RandomIds, SystemClock};
 use lake_metastore::adapters::billing_config;
 use lake_metastore::adapters::grpc::{self, AgentRegistry, AgentRelay, AgentTls, StreamServices};
 use lake_metastore::adapters::http::{AppState, router};
+use lake_metastore::adapters::identity_provider;
 use lake_metastore::adapters::openfga::OpenFga;
 use lake_metastore::adapters::platform_link::HttpPlatformLink;
 use lake_metastore::adapters::postgres::{
     self, PgAccounts, PgAuditLog, PgComputeFleet, PgDataPlanes, PgJobQueue, PgOltpFleet,
-    PgOutboxRelay, PgSystemTables, PgUnitOfWorkFactory, PgWorkflowSchedule,
+    PgOutboxRelay, PgQualitySchedule, PgSystemTables, PgUnitOfWorkFactory, PgWorkflowSchedule,
 };
 use lake_metastore::adapters::purge_wiring::{self, PurgeWiring};
 use lake_metastore::adapters::s3::{S3Client, S3Credentials, S3MetadataStore};
@@ -266,6 +267,27 @@ fn spawn_workflow_tick(services: Arc<Services>, every_secs: u64) {
     });
 }
 
+/// On the workflow tick's interval, fire due quality monitor slots and
+/// settle active refreshes from their jobs (phase 17; 0: off).
+fn spawn_quality_tick(services: Arc<Services>, every_secs: u64) {
+    if every_secs == 0 {
+        return;
+    }
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(Duration::from_secs(every_secs));
+        loop {
+            ticker.tick().await;
+            match services.quality.tick().await {
+                Ok(r) if r.fired + r.settled > 0 => {
+                    tracing::debug!(fired = r.fired, settled = r.settled, "quality tick");
+                }
+                Ok(_) => {}
+                Err(e) => tracing::warn!(error = %e, "quality tick failed"),
+            }
+        }
+    });
+}
+
 /// Every LAKE_SYSTEM_EXPORT_INTERVAL_SECS, queue the system-table exports
 /// that are due (0: off). The audit retention runs hourly either way.
 fn spawn_system_tables(services: Arc<Services>, interval_secs: u64) {
@@ -360,6 +382,7 @@ fn spawn_scheduler_loops(services: &Arc<Services>, cfg: &Config) {
     spawn_system_tables(services.clone(), cfg.scheduler.system_export_interval_secs);
     spawn_compute_tick(services.clone(), Duration::from_secs(1));
     spawn_workflow_tick(services.clone(), cfg.scheduler.workflow_tick_secs);
+    spawn_quality_tick(services.clone(), cfg.scheduler.workflow_tick_secs);
     spawn_backups(services.clone());
     spawn_vector_follow(services.clone(), cfg.scheduler.vector_follow_secs);
     spawn_platform_ops(services.clone(), cfg.tenancy.ops_tick_secs);
@@ -491,11 +514,7 @@ async fn main() -> anyhow::Result<()> {
 async fn run(cfg: Config) -> anyhow::Result<()> {
     let pools = postgres::open(&cfg.database).await?;
     let (pool, scheduler_pool) = (pools.app, pools.scheduler);
-    let fga = Arc::new(
-        OpenFga::connect(&cfg.openfga_url, &pool)
-            .await
-            .context("OpenFGA bootstrap")?,
-    );
+    let fga = Arc::new(connect_fga(&cfg, &pool).await?);
     let accounts: Arc<dyn AccountStore> =
         Arc::new(PgAccounts::new(pool.clone(), scheduler_pool.clone()));
     let planes: Arc<dyn DataPlaneStore> =
@@ -522,10 +541,12 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
         compute: Arc::new(PgComputeFleet::new(scheduler_pool.clone())),
         oltp_fleet: Arc::new(PgOltpFleet::new(scheduler_pool.clone())),
         workflow_schedule: Arc::new(PgWorkflowSchedule::new(scheduler_pool.clone())),
+        quality_schedule: Arc::new(PgQualitySchedule::new(scheduler_pool.clone())),
         ai_fleet: Arc::new(postgres::PgAiFleet::new(scheduler_pool.clone())),
         secret_tombstones: Arc::new(postgres::PgSecretTombstones::new(scheduler_pool.clone())),
         foreign_sync: Arc::new(postgres::PgForeignSyncQueue::new(scheduler_pool.clone())),
         zones: Arc::new(SystemTimeZones),
+        auth: sign_in_ports(&cfg, &scheduler_pool)?,
         system,
         platform,
         tenancy: TenancyPorts {
@@ -548,6 +569,22 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
         tokens,
     };
     serve(&cfg, state, &account).await
+}
+
+async fn connect_fga(cfg: &Config, pool: &sqlx::PgPool) -> anyhow::Result<OpenFga> {
+    OpenFga::connect(&cfg.openfga_url, pool)
+        .await
+        .context("OpenFGA bootstrap")
+}
+
+/// Sign-in (ADR-016): platform token keys, the identity provider's admin
+/// API and the account picker's email index (as lake_scheduler).
+fn sign_in_ports(
+    cfg: &Config,
+    scheduler: &sqlx::PgPool,
+) -> anyhow::Result<lake_metastore::application::signin::AuthPorts> {
+    let index = Arc::new(postgres::PgSignInIndex::new(scheduler.clone()));
+    identity_provider::auth_ports(&cfg.auth, Arc::new(SystemClock), index)
 }
 
 /// The HTTP API, until the process ends.

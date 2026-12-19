@@ -2,8 +2,8 @@
 
 import { ServerCog } from "lucide-react";
 import { Card, DataTable, EmptyState, PageBody, PageHeader, StatTile, StatusPill, TabPanel, Tabs, type Column } from "@/components/kit";
+import { FilterChips, NameCell, RelativeTime } from "@/components/patterns";
 import type { Fleet, FleetAgent, FleetPlane } from "@/lib/api/endpoints/platform-ops";
-import { formatRelative, formatTimestamp } from "@/lib/format";
 import { useUrlState } from "@/lib/url-state";
 import { useFleet } from "../ops-queries";
 import { FleetAccounts } from "./fleet-accounts";
@@ -59,33 +59,72 @@ function Summary({ fleet }: { fleet: Fleet | undefined }) {
   );
 }
 
+type Health = "connected" | "disconnected" | "revoked";
+
+function healthOf(agent: FleetAgent): Health {
+  return agent.revoked ? "revoked" : agent.connected ? "connected" : "disconnected";
+}
+
+const HEALTH_LABEL: Record<Health, string> = { connected: "Connected", disconnected: "Not connected", revoked: "Revoked" };
+
 function Planes({ fleet, error, onRetry, now }: { fleet: Fleet | undefined; error: unknown; onRetry: () => void; now: number }) {
+  const { get, patch } = useUrlState();
+  const health = (["connected", "disconnected", "revoked"] as const).find((h) => h === get("health")) ?? null;
   const names = new Map((fleet?.accounts ?? []).map((a) => [a.account.id, a.account.name]));
-  const rows: AgentRow[] | undefined = fleet?.data_planes.flatMap((plane) =>
+  const all: AgentRow[] | undefined = fleet?.data_planes.flatMap((plane) =>
     plane.agents.map((a) => ({ ...a, plane, accountName: plane.account_id ? (names.get(plane.account_id) ?? plane.account_id) : null })),
   );
+  const rows = all?.filter((r) => !health || healthOf(r) === health);
   const columns: Column<AgentRow>[] = [
-    { id: "agent", header: "Agent", flex: true, cell: (r) => <span className="font-mono text-xs break-all">{r.identity}</span>, sortValue: (r) => r.identity },
-    { id: "plane", header: "Data plane", cell: (r) => `${r.plane.name} (${r.plane.kind})`, sortValue: (r) => r.plane.name },
-    { id: "account", header: "Account", hideBelow: "sm", cell: (r) => r.accountName ?? "Shared", sortValue: (r) => r.accountName ?? "" },
+    {
+      id: "agent",
+      header: "Agent",
+      flex: true,
+      cell: (r) => <NameCell name={<span className="font-mono text-xs break-all">{r.identity}</span>} secondary={r.version ? <span>v{r.version}</span> : undefined} />,
+      sortValue: (r) => r.identity,
+    },
+    {
+      id: "plane",
+      header: "Data plane",
+      cell: (r) => (
+        <div className="flex flex-col">
+          <span>
+            {r.plane.name} <span className="text-muted">({r.plane.kind})</span>
+          </span>
+          <span className="text-[11px] text-muted">{r.accountName ?? "Shared"}</span>
+        </div>
+      ),
+      sortValue: (r) => r.plane.name,
+    },
     {
       id: "health",
       header: "Health",
-      cell: (r) => <StatusPill status={r.revoked ? "revoked" : r.connected ? "connected" : "disconnected"} label={r.revoked ? "Revoked" : r.connected ? "Connected" : "Not connected"} />,
+      cell: (r) => <StatusPill status={healthOf(r)} label={HEALTH_LABEL[healthOf(r)]} />,
       sortValue: (r) => (r.connected ? 0 : 1),
     },
-    { id: "version", header: "Version", hideBelow: "md", cell: (r) => r.version ?? "-", sortValue: (r) => r.version ?? "" },
     {
       id: "seen",
       header: "Last seen",
-      numeric: true,
-      cell: (r) => (r.last_seen_at == null ? "never" : now > 0 ? <span title={formatTimestamp(r.last_seen_at)}>{formatRelative(r.last_seen_at, now)}</span> : formatTimestamp(r.last_seen_at)),
+      cell: (r) => <RelativeTime ms={r.last_seen_at} now={now > 0 ? now : undefined} fallback="never" />,
       sortValue: (r) => r.last_seen_at ?? 0,
     },
     { id: "jobs", header: "Running jobs", numeric: true, hideBelow: "md", cell: (r) => r.running_jobs ?? "-", sortValue: (r) => r.running_jobs ?? 0 },
   ];
+  const count = (h: Health) => all?.filter((r) => healthOf(r) === h).length;
   return (
-    <Card flush title="Agents" description="Connected means connected to this metastore now; last seen and version stay from the agent's last snapshot after it disconnects.">
+    <Card
+      flush
+      title="Agents"
+      description="Connected means connected to this metastore now; last seen and version stay from the agent's last snapshot after it disconnects."
+      actions={
+        <FilterChips<Health>
+          aria-label="Agent health"
+          value={health}
+          onChange={(next) => patch({ health: next, page: null })}
+          options={(["connected", "disconnected", "revoked"] as const).map((h) => ({ value: h, label: HEALTH_LABEL[h], count: count(h) }))}
+        />
+      }
+    >
       <DataTable
         aria-label="Data-plane agents"
         columns={columns}
@@ -94,7 +133,13 @@ function Planes({ fleet, error, onRetry, now }: { fleet: Fleet | undefined; erro
         error={error}
         onRetry={onRetry}
         defaultSort={{ id: "plane", desc: false }}
-        empty={<EmptyState kind="no-data" title="No data-plane agents" description="Managed planes come from LAKE_MANAGED_AGENTS; hybrid accounts register their own." />}
+        empty={
+          health ? (
+            <EmptyState kind="no-matches" compact description={`No agent is ${HEALTH_LABEL[health].toLowerCase()}.`} />
+          ) : (
+            <EmptyState kind="no-data" title="No data-plane agents" description="Managed planes come from LAKE_MANAGED_AGENTS; hybrid accounts register their own." />
+          )
+        }
       />
     </Card>
   );

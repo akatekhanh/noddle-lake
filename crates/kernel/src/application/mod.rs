@@ -3,6 +3,7 @@
 
 pub mod authz;
 pub mod error;
+pub mod freshness;
 pub mod governance;
 pub mod paging;
 pub mod subjects;

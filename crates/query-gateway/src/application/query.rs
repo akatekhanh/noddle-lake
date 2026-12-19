@@ -15,6 +15,7 @@
 //! that account's; a pinned gateway never does.
 
 use crate::domain::mart::{MartSource, WorkspaceDatabase};
+use crate::domain::refusal::RefusedSecurable;
 use crate::domain::rewrite::{MartRewrite, rewrite};
 use crate::domain::sql::{self, ServingQuery, SqlError};
 use crate::domain::token::{self, DataClaims, TokenAccount, TokenError};
@@ -56,6 +57,34 @@ pub enum QueryError {
     /// The text is for the log; callers get UNAVAILABLE_MESSAGE.
     #[error("{0}")]
     Unavailable(String),
+}
+
+/// A QueryError with the securables it was about (openapi
+/// ErrorResponse.details, G1): a refusal of SELECT on a named metric view
+/// or foreign table. The message is unchanged; most errors carry none.
+#[derive(Debug, PartialEq, Eq)]
+pub struct DetailedError {
+    pub error: QueryError,
+    pub details: Vec<RefusedSecurable>,
+}
+
+impl DetailedError {
+    /// NO_SELECT on `table`.
+    pub fn no_select(table: &str) -> Self {
+        Self {
+            error: QueryError::PermissionDenied(NO_SELECT.into()),
+            details: vec![RefusedSecurable::select_on(table)],
+        }
+    }
+}
+
+impl From<QueryError> for DetailedError {
+    fn from(error: QueryError) -> Self {
+        Self {
+            error,
+            details: vec![],
+        }
+    }
 }
 
 /// What a caller is told about any QueryError::Unavailable (business-spec

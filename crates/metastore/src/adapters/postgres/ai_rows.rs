@@ -7,8 +7,8 @@ use uuid::Uuid;
 
 use super::{PgUnitOfWork, db_err};
 use crate::domain::ai::{
-    EmbeddingSource, EndpointState, IndexStatus, ServingConfig, ServingEndpoint, SyncMode,
-    VectorEndpoint, VectorIndex,
+    EmbeddingSource, EndpointState, IndexStatus, InferenceTables, ServingConfig, ServingEndpoint,
+    SyncMode, VectorEndpoint, VectorIndex,
 };
 use lake_kernel::application::{AppError, AppResult};
 
@@ -16,8 +16,8 @@ pub(super) fn corrupt(e: impl std::fmt::Display) -> AppError {
     AppError::internal(format!("stored AI row is invalid: {e}"))
 }
 
-pub(super) const ENDPOINT_COLS: &str =
-    "id, workspace_id, name, state, config, creator, created_at, updated_at";
+pub(super) const ENDPOINT_COLS: &str = "id, workspace_id, name, state, config, creator, created_at, \
+     updated_at, payload_table_id, traces_table_id";
 
 #[derive(sqlx::FromRow)]
 pub(super) struct EndpointRow {
@@ -29,6 +29,8 @@ pub(super) struct EndpointRow {
     creator: String,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
+    payload_table_id: Option<Uuid>,
+    traces_table_id: Option<Uuid>,
 }
 
 impl From<EndpointRow> for ServingEndpoint {
@@ -42,6 +44,10 @@ impl From<EndpointRow> for ServingEndpoint {
             creator: r.creator,
             created_at: r.created_at,
             updated_at: r.updated_at,
+            tables: InferenceTables {
+                payload: r.payload_table_id,
+                traces: r.traces_table_id,
+            },
         }
     }
 }

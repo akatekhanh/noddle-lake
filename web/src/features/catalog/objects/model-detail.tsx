@@ -1,17 +1,17 @@
 "use client";
 
-import { Boxes, MoveRight, Plus, Tag, X } from "lucide-react";
+import { MoveRight, Plus, Tag, X } from "lucide-react";
 import { useState } from "react";
-import { Button, Card, Chip, ConfirmDialog, DataTable, EmptyState, StatusPill, TabPanel, useToast, type Column } from "@/components/kit";
+import { Card, Chip, ConfirmDialog, DataTable, EmptyState, StatusPill, TabPanel, useToast, type Column } from "@/components/kit";
+import { GatedButton } from "@/components/patterns";
 import { PermissionsPanel } from "@/features/permissions/permissions-panel";
-import { useHolds } from "@/features/permissions/queries";
 import { formatTimestamp } from "@/lib/format";
 import type { ModelAlias, ModelVersion, ModelVersionStatus } from "@/lib/api/types";
 import { fullName } from "../paths";
 import { AliasDialog } from "./alias-dialog";
 import { CreateVersionDialog } from "./create-version-dialog";
 import { auditFacts, FactsCard } from "./facts";
-import { ObjectDetailFrame } from "./object-detail-frame";
+import { gateReason, ObjectDetailFrame, useObjectAccess } from "./object-detail-frame";
 import { useDeleteModelAlias, useModel, useModelVersions } from "./queries";
 
 const TABS = ["versions", "details", "permissions"] as const;
@@ -41,14 +41,18 @@ function versionColumns(aliases: ModelAlias[]): Column<ModelVersion>[] {
 
 /**
  * A registered model: versions with status, aliases (set / move / remove, MANAGE),
- * new versions (CREATE MODEL VERSION), details and grants.
+ * new versions (CREATE MODEL VERSION), details and grants. A version has no
+ * grants of its own, so every version action is gated on the model's
+ * effective permissions, disabled with the reason when missing.
  */
 export function ModelDetail({ catalog, schema, model }: { catalog: string; schema: string; model: string }) {
   const name = fullName(catalog, schema, model);
   const info = useModel(name);
   const versions = useModelVersions(name);
-  const canVersion = useHolds("registered_model", name, "CREATE MODEL VERSION");
-  const canManage = useHolds("registered_model", name, "MANAGE");
+  const access = useObjectAccess("model", name, info.data);
+  const canVersion = access.can.createModelVersion;
+  const canManage = access.can.manage;
+  const manageReason = gateReason(access, "MANAGE");
   const [creating, setCreating] = useState(false);
   const [aliasing, setAliasing] = useState<{ alias: string } | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
@@ -63,7 +67,6 @@ export function ModelDetail({ catalog, schema, model }: { catalog: string; schem
       catalog={catalog}
       schema={schema}
       name={model}
-      icon={Boxes}
       query={info}
       privilege="EXECUTE (or READ METADATA), with USE SCHEMA and USE CATALOG"
       tabs={TABS}
@@ -79,11 +82,9 @@ export function ModelDetail({ catalog, schema, model }: { catalog: string; schem
             title="Aliases"
             description="Load the model by alias to follow whichever version it points at."
             actions={
-              canManage ? (
-                <Button size="sm" icon={Tag} onClick={() => setAliasing({ alias: "" })}>
-                  Set alias
-                </Button>
-              ) : null
+              <GatedButton allowed={canManage} reason={manageReason} size="sm" icon={Tag} onClick={() => setAliasing({ alias: "" })}>
+                Set alias
+              </GatedButton>
             }
           >
             {aliases.length === 0 ? (
@@ -98,16 +99,30 @@ export function ModelDetail({ catalog, schema, model }: { catalog: string; schem
                       </Chip>
                       <span className="text-muted">version {alias.version_num}</span>
                     </span>
-                    {canManage ? (
-                      <span className="flex items-center gap-1">
-                        <Button size="sm" variant="ghost" icon={MoveRight} onClick={() => setAliasing({ alias: alias.alias_name ?? "" })} aria-label={`Move @${alias.alias_name}`}>
-                          Move
-                        </Button>
-                        <Button size="sm" variant="ghost" icon={X} onClick={() => setRemoving(alias.alias_name ?? null)} aria-label={`Remove @${alias.alias_name}`}>
-                          Remove
-                        </Button>
-                      </span>
-                    ) : null}
+                    <span className="flex items-center gap-1">
+                      <GatedButton
+                        allowed={canManage}
+                        reason={manageReason}
+                        size="sm"
+                        variant="ghost"
+                        icon={MoveRight}
+                        onClick={() => setAliasing({ alias: alias.alias_name ?? "" })}
+                        aria-label={`Move @${alias.alias_name}`}
+                      >
+                        Move
+                      </GatedButton>
+                      <GatedButton
+                        allowed={canManage}
+                        reason={manageReason}
+                        size="sm"
+                        variant="ghost"
+                        icon={X}
+                        onClick={() => setRemoving(alias.alias_name ?? null)}
+                        aria-label={`Remove @${alias.alias_name}`}
+                      >
+                        Remove
+                      </GatedButton>
+                    </span>
                   </li>
                 ))}
               </ul>
@@ -115,13 +130,11 @@ export function ModelDetail({ catalog, schema, model }: { catalog: string; schem
           </Card>
           <Card
             title="Versions"
-            description="Newest first. A version is usable once its files are finalized (Ready)."
+            description="Newest first. A version is usable once its files are finalized (Ready); its access is the model's."
             actions={
-              canVersion ? (
-                <Button size="sm" variant="primary" icon={Plus} onClick={() => setCreating(true)}>
-                  New version
-                </Button>
-              ) : null
+              <GatedButton allowed={canVersion} reason={gateReason(access, "CREATE MODEL VERSION")} size="sm" variant="primary" icon={Plus} onClick={() => setCreating(true)}>
+                New version
+              </GatedButton>
             }
             flush
           >

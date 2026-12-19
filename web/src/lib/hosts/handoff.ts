@@ -1,45 +1,58 @@
-// One-time handoff codes between console hosts of one account
-// (architecture.yaml#web_app.hosts.rules): signed by this web server
-// (HMAC-SHA256 with LAKE_WEB_SESSION_SECRET), valid 60 seconds, bound to
-// the target host, single use. Server-only (node:crypto).
+// One-time handoff codes between console hosts (architecture.yaml
+// #web_app.hosts.rules): sealed by this web server (AES-GCM under
+// LAKE_WEB_SESSION_KEY, src/lib/session/seal.ts), valid 60 seconds, bound
+// to the target host, single use. A code carries the whole session to set
+// there - an identity-provider session holds a platform token and a refresh
+// token, so the code is sealed, not only signed. Server-only.
 //
 // The used-code store is in memory: a code is redeemable on the one web
 // server process that minted it, which is what the dev stack runs. Several
-// replicas would need a shared store (and the same secret).
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+// replicas would need a shared store (and the same key).
+import { randomBytes } from "node:crypto";
+import { seal, sealWith, unseal, unsealWith } from "@/lib/session/seal";
+import { isAccountSso, isStaffSso, type AccountSso, type StaffSso } from "@/lib/session/sso-session";
 
 export const HANDOFF_TTL_MS = 60_000;
 
-/** What a code carries: the session to set on `host`, and where to go there. */
-export type HandoffSession = { host: string; principal: string; account: string; next: string };
-export type HandoffClaims = HandoffSession & { exp: number; jti: string };
+/** The session a code carries: an identity-provider session, or a dev session (LAKE_WEB_DEV_SIGN_IN only). */
+export type HandoffSession =
+  | { kind: "account"; session: AccountSso }
+  | { kind: "staff"; session: StaffSso }
+  | { kind: "dev"; principal: string; account: string };
 
-export type HandoffFailure = "malformed" | "signature" | "expired" | "host" | "replayed";
+/**
+ * What a code carries: the session to set on `host`, and where to go there. `bind`, when set, must
+ * match the target host's sign-in bind cookie (a sign-in that started on that host).
+ */
+export type Handoff = { host: string; next: string; session: HandoffSession; bind?: string };
+export type HandoffClaims = Handoff & { exp: number; jti: string };
+
+export type HandoffFailure = "malformed" | "expired" | "host" | "replayed";
 export type HandoffResult = { ok: true; claims: HandoffClaims } | { ok: false; reason: HandoffFailure };
 
-function b64url(data: Buffer | string): string {
-  return Buffer.from(data).toString("base64url");
+const text = (v: unknown): v is string => typeof v === "string" && v !== "";
+
+function isSession(v: unknown): v is HandoffSession {
+  if (typeof v !== "object" || v === null) return false;
+  const s = v as Record<string, unknown>;
+  if (s.kind === "account") return isAccountSso(s.session);
+  if (s.kind === "staff") return isStaffSso(s.session);
+  return s.kind === "dev" && text(s.principal) && text(s.account);
 }
 
-function mac(secret: Buffer, payload: string): Buffer {
-  return createHmac("sha256", secret).update(payload).digest();
+function isClaims(v: unknown): v is HandoffClaims {
+  if (typeof v !== "object" || v === null) return false;
+  const c = v as Record<string, unknown>;
+  return text(c.host) && text(c.next) && text(c.jti) && typeof c.exp === "number" && isSession(c.session) && (c.bind === undefined || text(c.bind));
 }
 
-/** `<payload>.<signature>`, both base64url; the payload is the JSON claims. */
-export function signHandoff(session: HandoffSession, secret: Buffer, now: number = Date.now()): string {
-  const claims: HandoffClaims = { ...session, exp: now + HANDOFF_TTL_MS, jti: randomBytes(16).toString("hex") };
-  const payload = b64url(JSON.stringify(claims));
-  return `${payload}.${b64url(mac(secret, payload))}`;
+function claimsOf(handoff: Handoff, now: number): HandoffClaims {
+  return { ...handoff, exp: now + HANDOFF_TTL_MS, jti: randomBytes(16).toString("hex") };
 }
 
-function parseClaims(payload: string): HandoffClaims | null {
-  try {
-    const c = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as Partial<HandoffClaims>;
-    const strings = [c.host, c.principal, c.account, c.next, c.jti].every((v) => typeof v === "string" && v !== "");
-    return strings && typeof c.exp === "number" ? (c as HandoffClaims) : null;
-  } catch {
-    return null;
-  }
+/** A code under an explicit key (tests). */
+export function sealHandoffWith(key: Buffer, handoff: Handoff, now: number = Date.now()): string {
+  return sealWith(key, "handoff", claimsOf(handoff, now));
 }
 
 /** Codes already redeemed, until they expire anyway. */
@@ -55,44 +68,33 @@ export class UsedCodes {
   }
 }
 
-/**
- * Checks a code for `host` (the redeeming request's normalised Host) and
- * consumes it: signature first, then expiry and host binding, then single use.
- */
-export function redeemHandoff(code: string, opts: { secret: Buffer; host: string; used: UsedCodes; now?: number }): HandoffResult {
-  const now = opts.now ?? Date.now();
-  const [payload, signature, extra] = code.split(".");
-  if (!payload || !signature || extra !== undefined) return { ok: false, reason: "malformed" };
-  const expected = mac(opts.secret, payload);
-  const given = Buffer.from(signature, "base64url");
-  if (given.length !== expected.length || !timingSafeEqual(given, expected)) return { ok: false, reason: "signature" };
-  const claims = parseClaims(payload);
-  if (!claims) return { ok: false, reason: "malformed" };
+/** Checks opened claims for `host` and consumes them: expiry, host binding, then single use. */
+function check(claims: unknown, host: string, used: UsedCodes, now: number): HandoffResult {
+  if (!isClaims(claims)) return { ok: false, reason: "malformed" };
   if (claims.exp <= now) return { ok: false, reason: "expired" };
-  if (claims.host !== opts.host) return { ok: false, reason: "host" };
-  if (!opts.used.consume(claims.jti, claims.exp, now)) return { ok: false, reason: "replayed" };
+  if (claims.host !== host) return { ok: false, reason: "host" };
+  if (!used.consume(claims.jti, claims.exp, now)) return { ok: false, reason: "replayed" };
   return { ok: true, claims };
 }
 
-// One secret and one store per server process, shared by every route
-// bundle through globalThis. The random dev secret is never logged.
-const STATE = Symbol.for("noddle-lake.web.handoff");
-type State = { secret: Buffer; used: UsedCodes };
-
-function state(): State {
-  const holder = globalThis as typeof globalThis & { [STATE]?: State };
-  if (!holder[STATE]) {
-    const configured = process.env.LAKE_WEB_SESSION_SECRET?.trim();
-    holder[STATE] = { secret: configured ? Buffer.from(configured, "utf8") : randomBytes(32), used: new UsedCodes() };
-  }
-  return holder[STATE];
+/** Opens a code for `host` (the redeeming request's normalised Host) under an explicit key (tests). */
+export function redeemHandoff(code: string, opts: { key: Buffer; host: string; used: UsedCodes; now?: number }): HandoffResult {
+  return check(unsealWith(opts.key, "handoff", code), opts.host, opts.used, opts.now ?? Date.now());
 }
 
-export function mintHandoff(session: HandoffSession): string {
-  return signHandoff(session, state().secret);
+// One used-code store per server process, shared by every route bundle.
+const STORE = Symbol.for("noddle-lake.web.handoff-used");
+
+function usedCodes(): UsedCodes {
+  const holder = globalThis as typeof globalThis & { [STORE]?: UsedCodes };
+  holder[STORE] ??= new UsedCodes();
+  return holder[STORE];
+}
+
+export function mintHandoff(handoff: Handoff): string {
+  return seal("handoff", claimsOf(handoff, Date.now()));
 }
 
 export function consumeHandoff(code: string, host: string): HandoffResult {
-  const { secret, used } = state();
-  return redeemHandoff(code, { secret, host, used });
+  return check(unseal("handoff", code), host, usedCodes(), Date.now());
 }

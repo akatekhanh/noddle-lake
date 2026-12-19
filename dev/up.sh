@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Starts the whole local stack with one command:
-#   Docker services (dev/compose.yaml), storage bootstrap and dev PKI when
-#   missing, one build of the Rust binaries, then metastore, agent-1, query
-#   gateway, AI gateway and the web console in the background.
+#   Docker services (dev/compose.yaml, Keycloak and Mailpit included),
+#   storage and sign-in bootstrap and dev PKI when missing, one build of the
+#   Rust binaries, then metastore, agent-1, query gateway, AI gateway and
+#   the web console in the background.
 #
 #   dev/up.sh [--saas|--hybrid] [--byoc] [--no-web] [--no-web-hosts] [--no-build] [--no-seed] [--restart]
 #
@@ -22,7 +23,8 @@
 #                      <deployment_name>.<domain>; <domain> is LAKE_WEB_DOMAIN,
 #                      default localhost)
 #   --no-build         skip cargo build (use the binaries already in target/b)
-#   --no-seed          skip dev/seed-personas.sh (the sign-in page's dev users)
+#   --no-seed          skip dev/seed-personas.sh (the dev personas: Keycloak
+#                      users and their directory side)
 #   --restart          stop the managed processes first (picks up new code)
 #
 # Idempotent: a component this script already started is reused. A port held
@@ -48,7 +50,7 @@ for arg in "$@"; do
     --no-build) BUILD=0 ;;
     --no-seed) SEED=0 ;;
     --restart) RESTART=1 ;;
-    -h | --help) sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h | --help) sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown argument $arg (see dev/up.sh --help)" ;;
   esac
 done
@@ -80,7 +82,7 @@ docker_ready() {
 }
 
 start_docker() {
-  step "docker services (postgres, openfga, rustfs, clickhouse, oltp)"
+  step "docker services (postgres, openfga, rustfs, clickhouse, oltp, keycloak, mailpit)"
   # Compose progress is noisy; keep it in a log and show it only on failure.
   if ! "${COMPOSE[@]}" up -d --quiet-pull > "$LOG_DIR/compose.log" 2>&1; then
     show_log compose 40
@@ -96,17 +98,46 @@ bootstrap_if_needed() {
   for key in LAKE_DATABASE_URL LAKE_OPENFGA_URL LAKE_S3_ENDPOINT LAKE_S3_ACCESS_KEY \
     LAKE_S3_SECRET_KEY LAKE_STS_SECRET_KEY LAKE_TOKEN_KEY LAKE_DATA_TOKEN_KEY \
     LAKE_SERVING_SECRET_DIR LAKE_METASTORE_ADMINS LAKE_PG_MIGRATOR_PASSWORD LAKE_PG_APP_PASSWORD \
-    LAKE_PG_SCHEDULER_PASSWORD LAKE_PG_PLATFORM_PASSWORD LAKE_PG_OPENFGA_PASSWORD; do
+    LAKE_PG_SCHEDULER_PASSWORD LAKE_PG_PLATFORM_PASSWORD LAKE_PG_OPENFGA_PASSWORD \
+    LAKE_PG_KEYCLOAK_PASSWORD LAKE_KEYCLOAK_ADMIN_PASSWORD LAKE_KEYCLOAK_ADMIN_CLIENT_SECRET \
+    LAKE_WEB_OIDC_CLIENT_SECRET LAKE_WEB_STAFF_OIDC_CLIENT_SECRET LAKE_WEB_SESSION_KEY \
+    LAKE_AUTH_SIGNING_KEY LAKE_AUTH_STAFF_SIGNING_KEY LAKE_DEV_PERSONA_PASSWORD; do
     [ -n "$(setting "$key")" ] || missing="$missing $key"
   done
   if [ -z "$missing" ]; then
-    say "bootstrap: .env already has the storage and token settings"
+    say "bootstrap: .env already has the storage, token and sign-in settings"
     return
   fi
   step "bootstrap (missing in .env:$missing)"
   "$ROOT/dev/bootstrap.sh" --write > /dev/null || die "dev/bootstrap.sh failed"
   load_env
   ports
+}
+
+# Keycloak and Mailpit again, after the bootstrap: compose recreates them
+# when .env gained their settings. Not waited for here (Keycloak takes a
+# while); wait_identity does before the personas are seeded.
+start_identity() {
+  "${COMPOSE[@]}" up -d --quiet-pull keycloak mailpit >> "$LOG_DIR/compose.log" 2>&1 ||
+    say "warning: docker compose up keycloak mailpit failed (log: .local/logs/compose.log)"
+}
+
+keycloak_ready() {
+  [ "$(http_code "$KEYCLOAK_URL/realms/accounts/.well-known/openid-configuration")" = 200 ] &&
+    [ "$(http_code "$KEYCLOAK_URL/realms/staff/.well-known/openid-configuration")" = 200 ]
+}
+
+# Sign-in needs Keycloak; the rest of the stack does not, so a Keycloak that
+# does not come up is a warning (dev tokens still work).
+wait_identity() {
+  step "identity provider (Keycloak $KEYCLOAK_URL, Mailpit http://localhost:$MAILPIT_UI_PORT)"
+  if WAIT_SECS=180 wait_for keycloak_ready; then
+    say "keycloak ready: realms accounts and staff"
+  else
+    say "warning: Keycloak's realms did not answer within 180s; SSO sign-in is unavailable."
+    say "  an existing volume needs keycloak_owner and database keycloak: dev/backup.sh, then dev/db-roles.sh;"
+    say "  see: docker compose -f dev/compose.yaml --env-file .env logs keycloak"
+  fi
 }
 
 pki() {
@@ -336,14 +367,15 @@ start_byoc() {
   byoc_account_name > "$BYOC_MARKER"
 }
 
-# The dev users of the sign-in pickers (web/src/lib/session/dev-personas.json),
-# through the public API. Idempotent and cheap; a failure is only a warning.
+# The dev personas (web/src/lib/session/dev-personas.json): Keycloak users
+# and their directory side through the public API. Idempotent and cheap; a
+# failure is only a warning.
 seed_personas() {
   [ "$SEED" = 1 ] || return 0
   step "dev personas (dev/seed-personas.sh)"
   "$ROOT/dev/seed-personas.sh" > "$LOG_DIR/seed-personas.log" 2>&1 || {
     show_log seed-personas 15
-    say "warning: dev/seed-personas.sh failed; the stack is up, the sign-in page's dev users may be incomplete"
+    say "warning: dev/seed-personas.sh failed; the stack is up, the dev personas may be incomplete"
     return 0
   }
   grep '^warn' "$LOG_DIR/seed-personas.log" || true
@@ -373,6 +405,8 @@ start_web() {
 print_urls() {
   [ "$WEB" = 1 ] || return 0
   step "console URLs"
+  say "sign-in:    Keycloak $KEYCLOAK_URL (persona emails: dev/seed-personas.sh; password LAKE_DEV_PERSONA_PASSWORD in .env)"
+  say "mail:       http://localhost:$MAILPIT_UI_PORT (invitations)"
   local domain
   domain=$(web_domain)
   if [ -z "$domain" ]; then
@@ -395,7 +429,7 @@ print_urls() {
   else
     say "workspace:  http://<deployment_name>.$domain:$WEB_PORT"
   fi
-  say "(sign in on any of them; http://localhost:$WEB_PORT/sign-in sends each dev user to its host)"
+  say "(sign in with SSO on any of them; http://localhost:$WEB_PORT/sign-in sends each user to their host)"
 }
 
 main() {
@@ -404,6 +438,7 @@ main() {
   if [ "$RESTART" = 1 ]; then "$ROOT/dev/down.sh"; fi
   start_docker
   bootstrap_if_needed
+  start_identity
   pki
   build
   start_metastore
@@ -411,6 +446,7 @@ main() {
   start_gateway
   start_ai_gateway
   start_byoc
+  wait_identity
   seed_personas
   start_web
   step "status"

@@ -29,8 +29,15 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::billing::{AUDITED_BODIES_BILLING, SERVICES_BILLING};
+use super::dashboards::SERVICES_DASHBOARDS;
+use super::evaluations::{AUDITED_BODIES_EVALUATIONS, SERVICES_EVALUATIONS};
+use super::metric_views::{AUDITED_BODIES_METRIC_VIEWS, SERVICES_METRIC_VIEWS};
 use super::phase9::{AUDITED_BODIES9, SERVICES9};
 use super::phase11::{AUDITED_BODIES11, SERVICES11};
+use super::qa_spaces::SERVICES_QA_SPACES;
+use super::quality::{AUDITED_BODIES_QUALITY, SERVICES_QUALITY};
+use super::search::SERVICES_SEARCH;
+use super::signin::SERVICES_SIGNIN;
 use super::{AppState, all_routes};
 use crate::application::audit::AuditRecord;
 use crate::domain::audit::{UNKNOWN, request_params, user_agent, with_support};
@@ -41,6 +48,7 @@ use lake_kernel::domain::Tenant;
 pub const AUDITED_BODIES: &[&str] = &[
     "createCatalog",
     "updateCatalog",
+    "updateTable",
     "updateBindings",
     "createSchema",
     "updatePermissions",
@@ -72,6 +80,9 @@ pub const AUDITED_BODIES: &[&str] = &[
     "createVectorSearchEndpoint",
     "createVectorIndex",
     "createFeatureTable",
+    "createOnlineTable",
+    "createFeatureSpec",
+    "updateAiFunctionSettings",
 ];
 
 /// operationId -> its first openapi tag (the event's service).
@@ -88,6 +99,7 @@ pub const OPERATION_SERVICES: &[(&str, &str)] = &[
     ("createSchema", "catalog"),
     ("listTables", "catalog"),
     ("getTable", "catalog"),
+    ("updateTable", "catalog"),
     ("getSchema", "catalog"),
     ("getPermissions", "permissions"),
     ("updatePermissions", "permissions"),
@@ -214,6 +226,13 @@ pub const OPERATION_SERVICES: &[(&str, &str)] = &[
     ("syncVectorIndex", "ai"),
     ("listFeatureTables", "ai"),
     ("createFeatureTable", "ai"),
+    ("listOnlineTables", "ai"),
+    ("createOnlineTable", "ai"),
+    ("listFeatureSpecs", "ai"),
+    ("createFeatureSpec", "ai"),
+    ("getFeatureSpec", "ai"),
+    ("getAiFunctionSettings", "ai"),
+    ("updateAiFunctionSettings", "ai"),
 ];
 
 /// A marked body larger than this is refused (axum's default JSON limit).
@@ -254,6 +273,9 @@ pub fn audited_bodies() -> impl Iterator<Item = &'static &'static str> {
         .chain(AUDITED_BODIES9)
         .chain(AUDITED_BODIES11)
         .chain(AUDITED_BODIES_BILLING)
+        .chain(AUDITED_BODIES_METRIC_VIEWS)
+        .chain(AUDITED_BODIES_QUALITY)
+        .chain(AUDITED_BODIES_EVALUATIONS)
 }
 
 /// operationId -> first tag of every operation (phase 9 included).
@@ -263,6 +285,13 @@ pub fn operation_services() -> impl Iterator<Item = &'static (&'static str, &'st
         .chain(SERVICES9)
         .chain(SERVICES11)
         .chain(SERVICES_BILLING)
+        .chain(SERVICES_SIGNIN)
+        .chain(SERVICES_SEARCH)
+        .chain(SERVICES_DASHBOARDS)
+        .chain(SERVICES_QA_SPACES)
+        .chain(SERVICES_QUALITY)
+        .chain(SERVICES_EVALUATIONS)
+        .chain(SERVICES_METRIC_VIEWS)
 }
 
 /// The operation a matched route and method serve (the admission gate).
@@ -443,34 +472,5 @@ pub async fn no_route() -> Response {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn error_codes_come_from_every_surface() {
-        assert_eq!(
-            code_of(&json!({ "error_code": "NOT_FOUND", "message": "x" })).as_deref(),
-            Some("NOT_FOUND")
-        );
-        assert_eq!(
-            code_of(&json!({ "error": { "type": "ForbiddenException", "code": 403 } })).as_deref(),
-            Some("ForbiddenException")
-        );
-        assert_eq!(
-            code_of(&json!({ "scimType": "uniqueness", "status": "409" })).as_deref(),
-            Some("uniqueness")
-        );
-        assert_eq!(code_of(&json!({ "detail": "gone" })), None);
-    }
-
-    #[test]
-    fn every_route_has_a_service_and_marked_bodies_are_routes() {
-        for r in all_routes() {
-            assert!(service_of(r.operation).is_some(), "{}", r.operation);
-        }
-        for op in audited_bodies() {
-            assert!(all_routes().any(|r| r.operation == *op), "{op}");
-        }
-        assert!(is_api("/api/1.0/lake/me") && !is_api("/apis") && !is_api("/health"));
-    }
-}
+#[path = "audit_tests.rs"]
+mod tests;

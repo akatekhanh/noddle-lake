@@ -7,8 +7,8 @@ import ModeSwitcher from '../../../../components/ModeSwitcher.astro';
 
 Dashboards read marts through the query gateway, a small service in the data plane. The browser talks to it directly with a short-lived data token, so query results never pass through the control plane and no ClickHouse credential ever reaches the browser (AC-SERVE-01).
 
-:::note[Dashboards UI is planned]
-The query gateway and data tokens are built (phase 2). The dashboards themselves belong to the web UI, which waits on ADR-012 (React SPA or Next.js, still open) and is not scheduled in a rollout phase yet. Until then, any client that can make the two HTTP calls below can build on the gateway.
+:::note[Dashboards]
+This page describes the request path every dashboard query takes. To build dashboards in the console, see [Dashboards](/guides/data-warehousing/dashboards/). Any other client that can make the two HTTP calls below can build on the gateway too.
 :::
 
 ## The request path
@@ -53,6 +53,7 @@ The gateway applies a mart's [row filter and column masks](/guides/governance/pr
 
 ## Next steps
 
+- [Dashboards](/guides/data-warehousing/dashboards/) - datasets, widgets, filters and publishing.
 - [Serving marts](/guides/data-warehousing/serving-marts/) - get data into the gateway.
 - [Query with SQL](/guides/data-warehousing/query-with-sql/) - what SQL the gateway accepts.
 - [Data boundary](/guides/security/data-boundary/) - why results bypass the control plane.

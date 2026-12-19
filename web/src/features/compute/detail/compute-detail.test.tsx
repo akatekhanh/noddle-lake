@@ -11,6 +11,11 @@ function render(id: string, tab?: string, principal = "ann") {
   return renderWithProviders(<ComputeDetail id={id} />, { url, params: { workspace: "default", id }, principal });
 }
 
+/** The stat tile around a label. */
+function tile(label: string): HTMLElement {
+  return screen.getByText(label).closest<HTMLElement>(".rounded-lg")!;
+}
+
 describe("ComputeDetail", () => {
   it("shows the configuration and saves a resize for CAN_MANAGE", async () => {
     const pool = seedCompute({ name: "etl", size: "Small", max_workers: 2, state: "running" });
@@ -28,13 +33,14 @@ describe("ComputeDetail", () => {
     expect(pool).toMatchObject({ size: "Large", max_workers: 4 });
   });
 
-  it("hides settings and start/stop from a CAN_USE holder", async () => {
+  it("disables settings, start/stop and delete for a CAN_USE holder, naming the privilege", async () => {
     const pool = seedCompute({ name: "shared", owner: "bob", state: "running" });
     computeState().acls[pool.id]!.push({ principal: "ann", privileges: ["CAN_USE"] });
     render(pool.id);
     expect(await screen.findByText(/Renaming and resizing need CAN_MANAGE/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Stop shared" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Delete" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Stop" })).toHaveAccessibleDescription("Starting and stopping need CAN_MANAGE on this compute.");
+    expect(screen.getByRole("button", { name: "Delete" })).toBeDisabled();
   });
 
   it("shows an attached compute's connection settings and rotates its secret once", async () => {
@@ -76,7 +82,7 @@ describe("ComputeDetail", () => {
     const spark = seedCompute({ name: "ext", engine: "spark", run_mode: "attached", owner: "bob" });
     computeState().acls[spark.id]!.push({ principal: "ann", privileges: ["CAN_MONITOR"] });
     render(spark.id, "connection");
-    expect(await screen.findByText(/needs CAN_MANAGE on the compute/)).toBeInTheDocument();
+    expect(await screen.findByText(/You don.t have CAN_MANAGE on this compute/)).toBeInTheDocument();
   });
 
   it("grants and revokes compute ACL levels; IS_OWNER is never grantable", async () => {
@@ -113,8 +119,8 @@ describe("ComputeDetail", () => {
     render(pool.id, "health");
     const agents = await screen.findByRole("list", { name: "Agents" });
     expect(within(agents).getByText("agent-1")).toBeInTheDocument();
-    expect(screen.getByText("Failures").parentElement).toHaveTextContent("1");
-    expect(screen.getByText("Running jobs").parentElement).toHaveTextContent("3 queued");
+    expect(tile("Failures")).toHaveTextContent("1");
+    expect(tile("Running jobs")).toHaveTextContent("3 queued");
     expect(screen.getByRole("region", { name: "State over time" })).toBeInTheDocument();
   });
 
@@ -131,7 +137,7 @@ describe("ComputeDetail", () => {
     render(pool.id);
     expect(await screen.findByRole("button", { name: "Stop team" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Save changes" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Delete" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Delete" })).toHaveAccessibleDescription("Only the owner of this compute can delete it.");
   });
 
   it("deletes the compute for its owner after confirmation", async () => {

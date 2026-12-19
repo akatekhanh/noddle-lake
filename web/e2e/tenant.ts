@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { Page } from "@playwright/test";
+import { followConsoleHost, onConsolePage } from "./console-hosts";
 
 // The QA tenant: every fixture the browser specs create (workspaces,
 // catalogs, computes, users, ...) lives in its own account, never in the
@@ -44,11 +45,12 @@ export function qaToken(principal: string, workspace: string | null, kind: "dev"
   return `${kind}:${principal}@${QA_ACCOUNT}/${workspace ?? ""}`;
 }
 
-/** The dev sign-in as `principal` of the QA tenant; lands in its account console. */
+/** The dev sign-in as `principal` of the QA tenant; lands in its account console (on its own host, if any). */
 export async function signInQa(page: Page, principal: string) {
-  await page.goto("/sign-in");
+  await page.goto(`${new URL(process.env.E2E_BASE_URL ?? "http://localhost:3470").origin}/sign-in`);
   await page.getByLabel("Account", { exact: true }).fill(QA_ACCOUNT);
   await page.getByLabel("Principal name").fill(principal);
   await page.getByRole("button", { name: "Sign in" }).click();
-  await page.waitForURL((url) => !url.pathname.startsWith("/sign-in"));
+  await page.waitForURL(onConsolePage);
+  followConsoleHost(page);
 }

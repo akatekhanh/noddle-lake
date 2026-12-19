@@ -113,7 +113,15 @@ pub fn run_once(
     }
     let body = (|| {
         for (i, sql) in job.statements.iter().enumerate() {
-            query(conn, i, sql, buf)?;
+            match &session.ai {
+                Some(ai) => {
+                    ai.begin_statement();
+                    let sql = crate::ai_sql::prepare(sql, ai)
+                        .map_err(|e| JobError::Failed(e.to_string()))?;
+                    query(conn, i, &sql, buf)?;
+                }
+                None => query(conn, i, sql, buf)?,
+            }
         }
         if job.transaction {
             if let Some(h) = hook {
@@ -125,6 +133,9 @@ pub fn run_once(
     })();
     if body.is_err() && job.transaction {
         let _ = conn.execute_batch("ROLLBACK");
+    }
+    if let Some(ai) = session.ai.as_ref().filter(|ai| ai.progress().calls > 0) {
+        buf.event("ai_usage", json!(ai.progress()));
     }
     body
 }

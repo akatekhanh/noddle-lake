@@ -3,6 +3,10 @@
 //! principal placed in the calling workspace, so bindings and the USE
 //! CATALOG / USE SCHEMA requirements apply); domain::effective explains them
 //! from the grants and owners of the securable and its ancestors.
+//!
+//! Served for the metastore, catalogs, schemas, tables and the schema
+//! objects (volumes, functions, registered models). A model version has no
+//! grants of its own: its registered model's answer is its answer.
 
 use std::collections::BTreeMap;
 
@@ -14,8 +18,10 @@ use super::super::access::{self, Target};
 use super::super::resolve;
 use super::{PermissionService, Resolved, SecurableRef, hidden, securable, sees};
 use crate::domain::effective::{EffectivePrivilege, Holder, Level, Subject, explain};
+use crate::domain::objects::in_schema;
 use crate::domain::{
-    AccessPath, Privilege, SchemaFullName, SecurableKind, TableFullName, descriptor,
+    AccessPath, Catalog, Privilege, Schema, SchemaFullName, SecurableKind, TableFullName,
+    descriptor,
 };
 use crate::ports::CatalogUnitOfWork;
 
@@ -38,6 +44,12 @@ impl PermissionService {
     ) -> AppResult<EffectivePermissions> {
         let g = self.core.guard("getEffectivePermissions", p).await?;
         let kind = SecurableKind::parse(target.securable_type)?;
+        if !serves_effective(kind) {
+            return Err(AppError::invalid(format!(
+                "INVALID_PARAMETER_VALUE: effective permissions are not served for a {} yet",
+                kind.as_str()
+            )));
+        }
         let who = match principal.filter(|s| !s.is_empty()) {
             Some(name) => PrincipalName::parse_any(name)?.into_string(),
             None => p.name.clone(),
@@ -147,6 +159,22 @@ async fn level(
     })
 }
 
+/// The types getEffectivePermissions answers for: the catalog tree down to
+/// tables, and the objects that live in a schema (their ancestry is the
+/// schema and catalog, like a table's).
+pub fn serves_effective(kind: SecurableKind) -> bool {
+    use SecurableKind as K;
+    matches!(kind, K::Metastore | K::Catalog | K::Schema | K::Table) || in_schema(kind)
+}
+
+/// The securable itself when it sits below a schema.
+struct Leaf {
+    kind: SecurableKind,
+    id: uuid::Uuid,
+    full_name: String,
+    owner: String,
+}
+
 /// The securable and its ancestors up to the catalog (metastore grants do
 /// not inherit), nearest first.
 async fn ancestry(
@@ -155,7 +183,7 @@ async fn ancestry(
     full_name: &str,
 ) -> AppResult<Vec<Level>> {
     use SecurableKind as K;
-    let (c, s, t) = match kind {
+    let (c, s, leaf): (Catalog, Option<Schema>, Option<Leaf>) = match kind {
         K::Metastore => {
             let ms = resolve::metastore(uow).await?;
             return Ok(vec![level(uow, K::Metastore, ms.id, ms.name, None).await?]);
@@ -166,16 +194,33 @@ async fn ancestry(
             let (c, s) = resolve::schema(uow, n.catalog.as_str(), n.schema.as_str()).await?;
             (c, Some(s), None)
         }
-        _ => {
+        K::Table => {
             let n = TableFullName::parse(full_name)?;
             let (c, s, t) = resolve::table_by_name(uow, &n, false).await?;
-            (c, Some(s), Some(t))
+            let leaf = Leaf {
+                kind: K::Table,
+                id: t.id,
+                full_name: t.full_name(),
+                owner: t.audit.owner,
+            };
+            (c, Some(s), Some(leaf))
+        }
+        other => {
+            let n = TableFullName::parse(full_name)?;
+            let (o, _) = super::super::objects::resolve_object(uow, other, full_name).await?;
+            let (c, s) = resolve::schema(uow, n.catalog.as_str(), n.schema.as_str()).await?;
+            let leaf = Leaf {
+                kind: other,
+                id: o.id,
+                full_name: format!("{}.{}.{}", c.name, s.name, o.name),
+                owner: o.audit.owner,
+            };
+            (c, Some(s), Some(leaf))
         }
     };
     let mut chain = Vec::with_capacity(3);
-    if let Some(t) = t {
-        let name = t.full_name();
-        chain.push(level(uow, K::Table, t.id, name, Some(t.audit.owner)).await?);
+    if let Some(l) = leaf {
+        chain.push(level(uow, l.kind, l.id, l.full_name, Some(l.owner)).await?);
     }
     if let Some(s) = s {
         let name = format!("{}.{}", c.name, s.name);

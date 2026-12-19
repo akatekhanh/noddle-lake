@@ -73,6 +73,12 @@ pub const ROUTES: &[Route] = &[
         |f| on(f, uc::get_table),
     ),
     route(
+        "updateTable",
+        "patch",
+        "/2.1/unity-catalog/tables/{full_name}",
+        |f| on(f, uc::tables::update_table),
+    ),
+    route(
         "getPermissions",
         "get",
         "/2.1/unity-catalog/permissions/{securable_type}/{full_name}",

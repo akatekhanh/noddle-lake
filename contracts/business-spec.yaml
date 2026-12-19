@@ -320,6 +320,18 @@ workspace_objects:
     levels: [CAN_USE, CAN_MANAGE]
     notes:
       - Phase 10. CAN_USE creates indexes on it (needs SELECT on the source table); an index on a table with a row filter or column mask is refused.
+  - type: dashboard
+    levels: [CAN_VIEW, CAN_RUN, CAN_EDIT, CAN_MANAGE, IS_OWNER]
+    notes:
+      - Phase 15 (P15c). Any workspace member may create a dashboard and becomes its IS_OWNER; workspace admins hold CAN_MANAGE on every dashboard.
+      - CAN_VIEW sees the published version only; CAN_RUN also sees and runs the draft without changing it; CAN_EDIT changes the draft and publishes it; CAN_MANAGE also changes the ACL and deletes it.
+      - Every level reads data as the viewer - the dataset queries run with the viewer's own grants, row filters and column masks; no level lends the owner's access.
+  - type: qa_space
+    levels: [CAN_VIEW, CAN_RUN, CAN_EDIT, CAN_MANAGE, IS_OWNER]
+    notes:
+      - Phase 16 (P16a). Any workspace member may create a Q&A space and becomes its IS_OWNER; workspace admins hold CAN_MANAGE on every space.
+      - CAN_VIEW sees the space (title, description, assets, sample questions); CAN_RUN also asks questions and keeps its own conversations; CAN_EDIT changes the definition (instructions, trusted queries, benchmarks), runs benchmarks and reads the feedback; CAN_MANAGE also changes the ACL and deletes it.
+      - Every level reads data as the asker - an answer's SQL runs with the asker's own grants, row filters and column masks; no level lends the owner's access.
 
 admin_scopes:
   # Roles that are not grants on a securable. Same ladder rule as workspace_objects.
@@ -518,7 +530,7 @@ entitlements:
   # per workspace assignment, inherited through groups.
   list:
     - { name: WORKSPACE_ACCESS, allows: "Data engineering objects - jobs, workflows, notebooks-to-come, computes, OLTP" }
-    - { name: SQL_ACCESS, allows: "The SQL editor, warehouses, query history and (later) dashboards and alerts" }
+    - { name: SQL_ACCESS, allows: "The SQL editor, warehouses, query history and dashboards (alerts later)" }
     - { name: CONSUMER_ACCESS, allows: "Read-only consumption - shared dashboards, apps and AI playground answers; no authoring" }
     - { name: ALLOW_COMPUTE_CREATE, allows: Create computes within the account's compute policies }
   rules:
@@ -544,6 +556,7 @@ ai:
     served_entities:
       model_version: A version (or alias) of a catalog registered model, run on a serving compute in the workspace's data plane.
       external_model: A model behind an OPENAI_COMPATIBLE catalog connection (bring your own key); the gateway calls the provider from the data plane.
+      agent_version: Phase 17 - a version of a catalog registered model whose kind is agent (ai.agents); the AI gateway runs its tool-calling loop, so nothing is hosted.
     rules:
       - Creating or updating an endpoint needs EXECUTE on each served registered model (checked as the creator, recorded and immutable) and USE CONNECTION on each connection; callers need only CAN_QUERY on the endpoint.
       - Traffic is split across served entities by percentage (sum 100); scale-to-zero after idle like compute auto-stop.
@@ -555,22 +568,174 @@ ai:
       - Usage (principal, endpoint, input and output tokens, latency, status) is M1 and reported to the control plane; payloads, when payload logging is on, go only to system.ai.gateway_requests in the workspace's own lake.
       - Guardrails per endpoint - blocked keyword lists and PII masking on input and output - applied by the gateway; a blocked request is PERMISSION_DENIED with the guardrail's name.
       - Provider keys live only in catalog connections' secret options, stored encrypted in the data plane by putConnectionSecrets (the browser calls the data plane directly); no key is ever returned, logged or sent to the control plane.
+      - Phase 13 - a rate limit is keyed by endpoint, principal (one bucket per caller), a named user or service principal (its own bucket, replacing its per-caller bucket) or a named group (one bucket shared by its members); a call is admitted only when every limit that applies has room, and a refused call is 429 RESOURCE_EXHAUSTED with Retry-After.
+      - Phase 13 - the traffic split picks a served entity by weight; when it answers 429 or 5xx or cannot be reached, the endpoint's ordered fallback list is tried, and the entity that answered is named in the response and in usage.
+      - Phase 13 - inference tables are catalog tables (<prefix>_payload, <prefix>_traces) in a schema the endpoint's manager chooses (CREATE TABLE on it, checked as the caller), owned by the endpoint's creator and read with SELECT; the AI gateway writes them in the data plane in batches, payloads capped at 1 MiB each with a truncation flag; nothing of them reaches the control plane.
+      - Phase 13 - traces are OpenTelemetry spans sent over OTLP/HTTP JSON with the caller's data token (CAN_QUERY on the endpoint) plus one span the gateway records per request it serves; they are kept in the endpoint's traces table and listed through the AI gateway as the caller (SELECT on that table).
   vector_search:
     rules:
       - A vector search endpoint hosts indexes; an index is a catalog object in a schema (CREATE TABLE on the schema, SELECT on the source) built from a source table with a primary key and a text or embedding column.
       - Delta-sync indexes follow the source table's snapshots (triggered or continuous); embeddings come from a serving endpoint the creator can query.
       - Querying an index needs SELECT on the index; results carry only the columns requested.
       - An index on a table with a row filter or column mask is refused (INVALID_PARAMETER_VALUE).
+  ai_functions:
+    # Phase 14 - AI functions in SQL on warehouses and jobs.
+    functions: [ai_query, ai_gen, ai_classify, ai_extract, ai_summarize, ai_translate, ai_mask, ai_similarity, ai_analyze_sentiment, ai_fix_grammar]
+    table_functions: [vector_search]
+    rules:
+      - An AI function call runs in the data plane where the statement runs (SQL warehouse or job) and goes to the AI gateway with a data token of the statement's principal; the gateway checks CAN_QUERY on the endpoint, applies its rate limits and guardrails and reports usage as for any other call. Prompts and answers are M2 and never reach the control plane.
+      - ai_query names its serving endpoint; each task function calls the workspace's default endpoint for it (task_endpoints, else the chat or embedding default), set by a WORKSPACE_ADMIN and readable by every member. A task function without a default fails with FAILED_PRECONDITION naming the function.
+      - Without CAN_QUERY on the endpoint a call fails the statement with PERMISSION_DENIED naming the endpoint. ai_query with fail_on_error false returns STRUCT(response, error_message) and records each row's error there instead of failing.
+      - Rows are sent in batches with bounded concurrency; identical inputs in a batch are sent once. Each statement has a row guard (max_rows; a warehouse's default is lower than a job's) and fails with INVALID_PARAMETER_VALUE before sending rows past it.
+      - vector_search() is the only table function a SQL warehouse accepts; its arguments are constants and it reads the index through the AI gateway as the caller, so rows come back only with SELECT on the index.
+      - Batch inference is a job (a workflow sql task) whose statement writes ai_query with fail_on_error false over a source table into a target table; the write is checked as the run-as principal and per-row errors land in the target.
+      - A sql job whose statement calls AI functions gets, when it is claimed, a short-lived data token of its run-as principal for its workspace (no longer than its job token, at most 6 hours) and the workspace's defaults; its worker reaches only its own data plane's AI gateway with them. The job reports its AI counts (rows, failed rows, calls, tokens) while it runs and at its end, and the control plane keeps those counts for the job's current attempt - nothing else of its AI calls.
   feature_tables:
     rules:
       - A feature table is a catalog table with a primary key (and optionally a timestamp key); it is governed and audited like any table.
       - Point-in-time lookups for training sets read through the catalog as the caller.
+  feature_serving:
+    # Phase 17 (P17c) - online feature serving from the operational Postgres.
+    # Definitions are M1; looked-up rows and request fields are M2 and stay
+    # in the data plane.
+    rules:
+      - An online table is a feature table published to a database instance of the workspace as a read-only synced table (createSyncedTable's rules - MANAGE on the table, CAN_MANAGE on the instance, no row filter or column mask - snapshot or triggered); one per feature table and workspace. Its state and freshness are those of the synced table (served snapshot, sync time, behind the source or not).
+      - A feature spec is a function securable in a schema (listed with the schema's functions, granted with EXECUTE, renamed, transferred and dropped with the function operations, never callable from SQL) holding lookups - a feature table, the request fields matched to its primary keys, the features to return and optional renames - and on-demand SQL functions whose parameters are bound to request fields or earlier outputs. Creating one needs CREATE FUNCTION on the schema, SELECT on each lookup table and EXECUTE on each function, checked as the creator, who owns it; reading it needs READ METADATA.
+      - A serving endpoint serves a feature spec as a served entity of entity_type feature_spec; its creator needs EXECUTE on the spec when the configuration is saved, and callers need only CAN_QUERY. Each call is answered by the AI gateway with the creator's rights - EXECUTE on the spec and its functions and SELECT on each lookup table, checked again by the control plane per call - like a served model's identity.
+      - The AI gateway reads each lookup's online table in the operational Postgres of its data plane with the database's read-only role, keys compared by their text form; a key that is not there gives null features, a record that lacks a lookup key or a bound field is INVALID_PARAMETER_VALUE, and a lookup without a copied online table is FAILED_PRECONDITION. On-demand functions run in an engine with no catalog and no file access, so a body that reads a table fails.
+      - Rate limits, guardrails, usage counts (no tokens), payload and traces tables apply to feature calls as to any call; the control plane never sees a request field, a key or a feature value.
   playground:
     rules:
       - The playground calls serving endpoints through the gateway as the signed-in user; conversations are kept only in the browser.
+  sql_assistant:
+    # Phase 15 (P15b) - the SQL editor's assistant (askSqlAssistant).
+    modes: [chat, generate, explain, fix, optimize, complete]
+    rules:
+      - The assistant runs in the AI gateway of the workspace's data plane and calls the endpoint the caller picks, else the workspace's chat default (ai_functions), as the caller - CAN_QUERY, rate limits, guardrails, usage and inference tables apply as on any gateway call. Without a default or CAN_QUERY it is shown disabled with the reason.
+      - Its prompt is grounded only in metadata the caller may browse, read through the catalog as the caller (READ METADATA on each table, view or metric view; a securable the caller may not browse is never looked at past NOT_FOUND and never named) - names, types, comments and metric view fields, never row values.
+      - The prompt is built by the gateway from its own templates; prompts, answers and conversations are M2 - the browser keeps the conversation, the control plane sees names and usage counts only.
+      - It never runs SQL. A proposed statement is inserted or replaces the selection only on the user's click, after a diff preview, and runs only when the user runs it.
+  qa_spaces:
+    # Phase 16 (P16a) - natural-language questions over curated data
+    # (workspace_objects qa_space). The definition is M1; questions,
+    # answers, conversations and feedback are M2 and stay in the data plane.
+    asset_types: [table, view, metric_view]
+    rules:
+      - A Q&A space is a definition - title, description, SQL warehouse, chat endpoint (else the workspace's chat default), assets (tables, views and metric views by full name), instructions, trusted queries (question, SQL, typed parameters), sample questions and benchmarks (question, expected SQL) - kept by the control plane as M1.
+      - Asking needs CAN_RUN on the space and CAN_QUERY on its endpoint; the AI gateway answers as the asker, with rate limits, guardrails and usage as on any gateway call. Without CAN_RUN, CAN_QUERY or an endpoint the question box is shown disabled with the reason.
+      - The prompt is grounded only in the space's assets the asker may browse, read through the catalog as the asker (a securable answered NOT_FOUND is left out and never named), plus the space's instructions, trusted queries as examples and the conversation's earlier turns; a metric view is queried with MEASURE().
+      - A question that closely matches a trusted query's question is answered with that query - no model is called - and the answer is marked Trusted; every answer shows its SQL.
+      - The gateway never runs SQL. The browser runs an answer's SQL on the space's warehouse through the query gateway as the asker (SELECT, row filters and column masks apply) and shows the first rows and a suggested chart; rows reach neither the AI gateway nor the control plane.
+      - Conversations, answers and feedback (up or down, optional comment) are kept by the AI gateway in the workspace's data plane, readable by their asker; curators (CAN_EDIT) read the rated answers. The control plane never sees a question, an answer or a row.
+      - A benchmark run answers every benchmark question as the curator, exactly as a question would be answered; each passes when its generated SQL and its expected SQL, both run as the curator, return the same result set - the same number of columns and the same multiset of rows, values compared as text after trimming (numbers compared by value), in order only when the expected SQL ends with a top-level ORDER BY (optionally followed by LIMIT or OFFSET; one inside a subquery, a CTE or a window does not count); a trusted query's parameters are bound with their defaults. The pass rate is shown, never stored.
+      - Listing and viewing spaces and asking needs any access entitlement (CONSUMER_ACCESS included); creating, changing and deleting one needs SQL_ACCESS or WORKSPACE_ACCESS (entitlements).
+  mcp:
+    # Phase 16 (P16b) - managed MCP servers in the data plane (the AI
+    # gateway): external AI clients use the platform's functions, vector
+    # indexes, Q&A spaces and SQL as tools, under their own token.
+    scopes: [functions, vector_search, sql, qa_space]
+    rules:
+      - Each scope is its own server URL of the workspace's AI gateway - functions of one schema, vector indexes of one schema, read-only SQL, one Q&A space - speaking the Model Context Protocol over Streamable HTTP (the current revision and the handshake revisions before it).
+      - Every request acts for the bearer's own principal - a data token, or a personal access token, an OAuth token or a platform token the gateway exchanges for a data token of the same principal and workspace; there is no shared identity, and the control plane is asked only for tokens, sessions and listings, never sent a tool's arguments or results.
+      - tools/list holds only the tools the caller may run - functions with EXECUTE, indexes with SELECT, execute_sql only with CAN_USE on a SQL warehouse, ask only with CAN_RUN on the space - read through the catalog and control plane as the caller.
+      - tools/call runs every check as the caller - EXECUTE on the function, then the query gateway's CAN_USE, SELECT, row filters and column masks on what its SQL body reads; SELECT on an index; CAN_USE and SELECT for SQL (writes refused); CAN_RUN on a space, whose answer's SQL the gateway never runs. A refusal is a JSON-RPC error naming the privilege; a tool's own failure is a result marked as an error.
+      - Function arguments travel as typed statement parameters, never spliced into SQL text; results are capped (rows and bytes).
+      - A server URL may name a serving endpoint that governs its tool calls - CAN_QUERY on it is needed, and its rate limits, guardrails (arguments and results), usage counts, payload table and traces apply, with the tool recorded as the served entity; the payload table keeps a call's arguments and a summary of its result (columns and counts), never row values. Every request also counts against the gateway's own per-caller MCP rate, and the data plane may require a governing endpoint.
+      - The console's MCP page shows each scope's URL, a generic client configuration, where to get a personal access token, and the tools the signed-in user would get.
+  agents:
+    # Phase 17 (P17a) - agents registered as model versions and served as
+    # endpoints. The definition is M1; messages, tool arguments and results
+    # are M2 and stay in the data plane.
+    tool_types: [uc_function, vector_search, mcp, qa_space]
+    rules:
+      - An agent is a version of a registered model with kind agent - a system prompt, a chat endpoint, tools and a step limit - registered with CREATE MODEL VERSION on the model; the version is ready at once and never changes (a changed agent is a new version).
+      - A serving endpoint serves an agent version like any model version (EXECUTE on the model, checked as the creator); callers need CAN_QUERY on the endpoint, and its rate limits, guardrails, usage, inference tables and traces apply to every run.
+      - The AI gateway runs the agent as the caller - the chat endpoint with CAN_QUERY, each tool with the caller's own rights (EXECUTE and the query gateway's checks for a function, SELECT for a vector index, CAN_RUN for a Q&A space, the MCP server's checks for its tools); a tool the caller may not run is not offered to the model, and a refused call is returned to the model as the tool's error.
+      - A run ends with the model's answer or after the agent's step limit; each run is one trace in the endpoint's traces table - the gateway's span for the run and a child span per model turn and per tool call; tool results are summarized there (sizes and status), never stored as values.
+  evaluation:
+    # Phase 17 (P17a) - evaluation datasets and runs with LLM judges and
+    # assertions. Definitions and per-scorer counts are M1; rows, answers,
+    # judge prompts and rationales are M2.
+    scorers: [correctness, groundedness, relevance, safety, guidelines, contains, regex, json_valid, latency, token_budget]
+    rules:
+      - An evaluation dataset is a lake table with a request column and optionally expected_response, expected_facts, guidelines and source_trace_id, registered in the workspace by name; it is created empty by the caller (CREATE TABLE) or registered from an existing table the caller may SELECT, and rows are added in the data plane (from traces in the console or the review app, as the writer with MODIFY).
+      - An evaluation run is a job run as its creator in the workspace's data plane - SELECT on the dataset, CREATE TABLE on its schema and CAN_QUERY on the candidate and judge endpoints are checked when it is created, and again by the catalog and the AI gateway when it runs - that calls the candidate per row, scores each answer and writes one row per example to <dataset>_eval_<run>.
+      - LLM judges (correctness, groundedness, relevance, safety, guideline adherence) call the chosen judge endpoint through the AI gateway as the run's principal with the gateway's own prompt templates, and answer pass or fail with a rationale; assertions (contains, regex, valid JSON, latency, token budget) are decided without a model. A scorer with nothing to judge is skipped, not failed.
+      - The job reports per-scorer pass, fail and skip counts; runs of one dataset are compared by pass rate per scorer (the console's comparison matrix), so two versions of an agent are compared on the same examples.
+  review_app:
+    # Phase 17 (P17a) - subject-matter experts chat with an agent endpoint or
+    # label its traces.
+    rules:
+      - A reviewer chats with an agent endpoint (CAN_QUERY) or labels the endpoint's traces they may read (SELECT on its traces table) - thumbs up or down, a rationale and an expected answer.
+      - Labels are assessments kept in the endpoint's <table_prefix>_assessments lake table next to its traces table, created by the control plane on the first label and owned by the endpoint's creator; the AI gateway writes them, and readers need SELECT on that table.
+      - A label may also add the trace's request and the expected answer to an evaluation dataset, written as the reviewer (MODIFY on the dataset's table).
   object_ids:
     - In the permissions API, serving_endpoint and vector_search_endpoint objects are addressed by id (uuid), not name.
     - A feature table is changed or dropped with the catalog table operations; there is no separate feature-table update or delete.
+
+catalog_search:
+  # Phase 14 (P14b) - finding objects and describing them; M1 only.
+  rules:
+    - searchObjects looks for catalogs, schemas, tables, views, volumes, functions, registered models, serving endpoints and vector indexes by name, comment and column names; a word with a dot matches full names, any other word the object's own name, a column name or the comment, and every word must match.
+    - Results are trimmed with each type's own listing rule - BROWSE on catalogs, READ METADATA on schemas, tables, views, volumes, functions and models, CAN_VIEW on serving endpoints, SELECT on vector indexes - with one batch check per type and request; an object seen through BROWSE only is returned with browse_only.
+    - Ranking is exact name or full name, then name prefix, then a word of the name starting with the query, then any part of the name, then a column name, then the comment; shorter full names first within a rank.
+    - Only keyword search exists; a semantic mode would rank the same trimmed candidates and is left for a later phase.
+  drafted_comments:
+    - Draft descriptions sends the table's M1 metadata (names, types, existing comments) from the browser to a serving endpoint the caller holds CAN_QUERY on, through the AI gateway of the workspace's data plane; the control plane never sees the prompt or the answer.
+    - Sample values are added to the prompt only when the caller ticks them and holds SELECT; they are read by the caller's own warehouse statement (row filters and column masks apply) and go from the browser to the gateway, never through the control plane.
+    - A draft is a proposal shown as a diff per column; nothing is saved until the caller accepts it, and saving is updateTable (MODIFY on the table; its owner holds it). Without MODIFY the action is shown disabled with the reason.
+
+dashboards:
+  # Phase 15 (P15c) - dashboards as workspace objects (CAP-SERVE,
+  # workspace_objects dashboard). The definition is M1; the rows it shows are
+  # never seen by the control plane.
+  widget_types: [kpi, line, bar, area, pie, table, text]
+  rules:
+    - A dashboard is a definition - title, SQL warehouse, datasets (name, SQL, typed parameters), pages of widgets on a 12-column grid, global filters and an optional refresh schedule - kept by the control plane as M1.
+    - The draft is what editors change; publishing copies the draft into the published version, which is all a CAN_VIEW holder sees, until the next publish.
+    - A dataset query runs on the dashboard's warehouse as the viewer, from the browser to the query gateway with a data token (data_paths.dashboard_query); USE CATALOG, USE SCHEMA, SELECT, row filters and column masks apply to the viewer. The rows go to the browser only.
+    - Dataset parameters and global filters are named identifiers checked when the definition is saved; their values travel as named statement parameters, never spliced into SQL text. A field filter narrows a dataset by one of its columns with a bound value; a parameter filter sets one declared parameter of the datasets it targets.
+    - The warehouse must be a SQL warehouse of the workspace the saving editor may use (CAN_USE); each viewer still needs CAN_USE on it to run the queries.
+    - Listing and viewing dashboards needs any access entitlement (CONSUMER_ACCESS included); creating, changing, publishing and deleting one needs SQL_ACCESS or WORKSPACE_ACCESS (entitlements).
+    - A refresh schedule is a cron expression with a timezone, validated on save and shown with its next slot; it runs nothing until a data-plane result cache exists (seam).
+    - Suggest a chart sends only a dataset's column names and types (M1) from the browser to the workspace's default chat endpoint through the AI gateway as the caller (CAN_QUERY on that endpoint); it is shown disabled with the reason when there is no default or no CAN_QUERY, and its answer is a proposal the editor accepts.
+
+metric_views:
+  # Phase 15 (P15a) - the semantic layer (CAP-SEMANTIC-like metrics over the
+  # catalog). The definition is M1; the rows a query returns are never seen
+  # by the control plane.
+  definition_fields: [version, source, filter, joins, dimensions, measures]
+  measure_formats: [number, percent, "currency:<ISO 4217 code>"]
+  rules:
+    - A metric view is a view securable holding a YAML definition - version, source (catalog.schema.table or a SELECT), optional filter, joins (name, source, on or using, nested joins for a snowflake), dimensions (name, expr, comment, synonyms) and measures (name, expr, comment, synonyms, format). It is kept as a catalog table entry with table_type METRIC_VIEW, listed with the schema's tables and views, and granted with the table securable type (SELECT, MANAGE, READ METADATA, APPLY TAG).
+    - Validation - names are identifiers, unique across dimensions, measures and joins; a measure's expression is an aggregate and a dimension's has none; source, join and filter expressions are single SQL expressions; a qualified column names source or a declared join; a join has exactly one of on and using; table sources are three-part names, as are the tables a SQL source reads. Every problem is reported with its YAML path.
+    - Creating one needs CREATE TABLE on the schema (with USE CATALOG and USE SCHEMA) and SELECT on every source it reads; changing its definition needs MANAGE (its owner holds it) and SELECT on every source of the new definition; deleting needs MANAGE. A metric view is never the source of another.
+    - Caller's rights - querying a metric view needs SELECT on it, and its sources are read as the caller (USE CATALOG, USE SCHEMA, SELECT, row filters and column masks of every source apply exactly as for a direct query). A metric view never lends its owner's access, so it cannot widen what a caller reads; it narrows the shape (dimensions, measures, filter) only.
+    - A query names dimensions as columns and measures as MEASURE(<name>) and groups by dimensions (GROUP BY ALL); the warehouse statement path expands it into plain SQL over the sources (dimension and measure expressions, joins as LEFT JOINs, the filter ANDed into WHERE) before the table checks and the policy layer. A metric view is the only relation of the SELECT that reads it (join its result in an outer query); SELECT * over it, a bare measure name and an unknown dimension or measure are INVALID_PARAMETER_VALUE naming it.
+    - The engine never reads a metric view itself; Iceberg REST and storage credentials refuse it.
+    - The sources a definition reads are kept with it (lineage). Window measures and time grains are a later extension of the same definition.
+
+quality_monitors:
+  # Phase 17 (P17b) - profile and drift monitors on catalog tables
+  # (CAP-QUALITY, product lakehouse). The definition is M1, a property of
+  # its table; the metric tables a refresh writes, and the rows they
+  # summarize, stay in the data plane.
+  modes: [snapshot, time_series, inference_log]
+  granularities: ["1 hour", "1 day", "1 week"]
+  drift_metrics:
+    categorical: [psi, js_distance, chi_squared]
+    numeric: [psi, wasserstein, ks]
+    both: [mean_delta, null_fraction_delta]
+  rules:
+    - A quality monitor is a property of one table (at most one per table) - a mode (snapshot, time_series with a timestamp column and granularities, or inference_log adding model id, prediction, optional label, problem type, optional latency and token columns), slicing expressions, the columns to profile (default every column of a supported type), an optional baseline table, an output schema, an optional cron schedule (timezone, pausable), custom metrics and alert thresholds. The control plane keeps the definition (M1) and the refresh history (states and job ids).
+    - Creating one needs MANAGE on the table (its owner holds it) and CREATE TABLE on the output schema; the output schema and the baseline table are in the table's catalog, because a refresh job attaches one catalog. The creator owns the monitor and its two metric tables, <table>_profile_metrics and <table>_drift_metrics, created empty in the output schema; they are ordinary tables, read with SELECT and dropped with the table operations (deleting the monitor keeps them).
+    - Changing, deleting and refreshing a monitor need MANAGE on the table; reading it and its refresh history need READ METADATA. The output schema is fixed at creation.
+    - A refresh is two sql jobs (profile, drift) on the workspace's default compute in the monitor's workspace, running as the monitor's owner - SELECT on the table and the baseline and MODIFY on the metric tables are checked as the owner, and row filters and column masks apply as to any job. The control plane renders their SQL from the definition and the table's current schema only. One refresh runs at a time per monitor; a schedule slot that finds one active is skipped.
+    - Slicing expressions and custom metrics are single SQL expressions over the table's own unqualified columns - no subquery, window, qualified or table function, AI function or file reader; a custom metric aggregates and a slicing expression does not. Each is re-rendered from its parse before it goes into a job's SQL.
+    - Profile metrics per granularity, window, slice and column - count, nulls, null fraction, distinct count; min, max, mean, standard deviation and the 5/25/50/75/95 percentiles of numeric columns; the ten most frequent values of categorical ones - plus a table row (row count), custom metric rows and, for inference_log, model rows - accuracy and macro precision and recall (classification) or MAE and RMSE (regression) over labelled rows, mean latency and mean tokens. Model ids are a slice of their own.
+    - Drift metrics per granularity, window, slice and column against the previous window (time_series and inference_log) and against the baseline table (the whole-table slice) - PSI, Jensen-Shannon distance and the chi-squared statistic for categorical columns (values past the 20 most frequent pooled), PSI and the Kolmogorov-Smirnov statistic over the reference's deciles and the Wasserstein distance from ten quantiles for numeric ones, and the mean and null fraction deltas for both. A snapshot monitor compares each snapshot's mean, null fraction and count with the previous snapshot's profile.
+    - Refreshes are incremental by window - the latest window already written is recomputed with every later one, earlier windows are kept - and rows are merged by their key, so running a refresh again changes nothing.
+    - Alert thresholds (metric, comparison, value, optional column) belong to the definition; the console flags metric windows past them. Notifications are a later extension.
 
 workspace_binding:
   isolation_modes: [open, isolated]
@@ -1028,6 +1193,147 @@ acceptance_criteria:
   - id: AC-AI-04
     text: A vector index syncs from its source table's new snapshots, answers similarity queries only for principals with SELECT on it, and is refused on a table with a row filter or column mask.
     ref: ai
+  - id: AC-AI13-01
+    text: A caller past a rate limit of its endpoint, its own principal, its named user or service principal, or a group it belongs to gets 429 RESOURCE_EXHAUSTED with a Retry-After header, and a refused call takes nothing from any bucket.
+    ref: ai
+  - id: AC-AI13-02
+    text: With a 30/70 traffic split each served entity gets its weight of calls, and when the picked entity answers 429 or 5xx the next entity of the fallback list answers instead, named in x-lake-served-entity and in usage.
+    ref: ai
+  - id: AC-AI13-03
+    text: Enabling an inference table needs CREATE TABLE on its schema for the caller and creates catalog tables owned by the endpoint's creator; every served request then lands as one row (payloads over 1 MiB truncated and flagged) written by the AI gateway, never by the control plane.
+    ref: ai
+  - id: AC-AI13-04
+    text: OTLP/HTTP JSON spans sent with a data token holding CAN_QUERY, and the gateway's own span per request, are stored in the endpoint's traces table and listed and shown as a waterfall only for SELECT holders of that table.
+    ref: ai
+  - id: AC-AI14-01
+    text: ai_query on a serving endpoint the caller lacks CAN_QUERY on fails the statement with PERMISSION_DENIED naming the endpoint; with fail_on_error false every row returns STRUCT(response, error_message) with the error instead.
+    ref: ai
+  - id: AC-AI14-02
+    text: A task function calls the workspace's default endpoint for its task as the caller; a workspace without one fails it with FAILED_PRECONDITION naming the function, and only a WORKSPACE_ADMIN changes the defaults.
+    ref: ai
+  - id: AC-AI14-03
+    text: A statement whose AI function calls would pass its max_rows guard fails with INVALID_PARAMETER_VALUE before the rows past the guard are sent; calls go in batches with identical inputs sent once.
+    ref: ai
+  - id: AC-AI14-04
+    text: vector_search() on a SQL warehouse returns the index's nearest rows only for callers with SELECT on the index, and every other table function is still refused.
+    ref: ai
+  - id: AC-AI14-05
+    text: A batch inference job writes one target row per source row with the model's response or the row's error, and reports rows done and failed while it runs.
+    ref: ai
+  - id: AC-AI14-11
+    text: Catalog search ranks an exact name match above a prefix match, a prefix above a word (token) match and a word match above a comment match, and a dotted word matches full names.
+    ref: catalog_search
+  - id: AC-AI14-12
+    text: Catalog search never returns, nor counts in its facets, an object the caller may not browse (BROWSE or READ METADATA; CAN_VIEW for serving endpoints; SELECT for vector indexes), each type trimmed with one batch check per request.
+    ref: catalog_search
+  - id: AC-AI14-13
+    text: Drafted table and column comments are saved only through updateTable by a MODIFY holder or the owner, as one Iceberg commit; without MODIFY nothing is written and no column name is revealed.
+    ref: catalog_search
+  - id: AC-AI15-01
+    text: Creating a metric view needs CREATE TABLE on the schema and SELECT on every source it reads, and the creator owns it; a definition that is not valid YAML, repeats a name, puts an aggregate in a dimension or none in a measure, or qualifies or joins with an unknown name is refused with INVALID_PARAMETER_VALUE naming its YAML path.
+    ref: metric_views
+  - id: AC-AI15-02
+    text: A warehouse query over a metric view needs SELECT on it and reads every source as the caller, so a source the caller may not SELECT, or whose row filter or column mask is not inert for the caller, refuses the query as a direct read would; a foreign source is read through its policy rewrite.
+    ref: metric_views
+  - id: AC-AI15-03
+    text: MEASURE(), dimensions, joins and the filter of a metric view are expanded into plain SQL over its sources before the table checks; an unknown measure or dimension, a bare measure name and SELECT * are INVALID_PARAMETER_VALUE naming it, and the engine never reads the metric view itself.
+    ref: metric_views
+  - id: AC-AI15-04
+    text: Changing a metric view's definition needs MANAGE and SELECT on every source of the new definition; deleting it needs MANAGE; validation reports every problem without saving.
+    ref: metric_views
+  - id: AC-AI15-11
+    text: The SQL assistant's prompt holds the names, types and comments of only the tables, views and metric views the caller may browse, read through the catalog as the caller - never a securable answered NOT_FOUND, a row value, a property or a storage location - and the assistant never runs the SQL it proposes.
+    ref: ai
+  - id: AC-AI15-12
+    text: An assistant request without CAN_QUERY on its endpoint is PERMISSION_DENIED, without an endpoint and a workspace chat default FAILED_PRECONDITION, and past a rate limit 429 RESOURCE_EXHAUSTED with Retry-After, each before any catalog read or model call; the prompt and the answer never reach the control plane.
+    ref: ai
+  - id: AC-AI15-21
+    text: Any workspace member creates a dashboard and becomes its IS_OWNER; a CAN_VIEW holder sees only its published version and never the draft, CAN_EDIT is needed to change or publish it, CAN_MANAGE to change its ACL or delete it, and a caller without CAN_VIEW gets NOT_FOUND and never sees it listed.
+    ref: dashboards
+  - id: AC-AI15-22
+    text: Publishing copies the draft into the published version; later draft edits do not change what a CAN_VIEW holder sees until the next publish.
+    ref: dashboards
+  - id: AC-AI15-23
+    text: A dashboard definition whose parameter or filter names are not identifiers, whose filters name an unknown dataset or parameter, whose widgets name an unknown dataset, or whose warehouse is not a SQL warehouse the editor may use is refused with INVALID_PARAMETER_VALUE when saved.
+    ref: dashboards
+  - id: AC-AI16-01
+    text: Any workspace member creates a Q&A space and becomes its IS_OWNER; a CAN_VIEW holder sees the space but not its instructions, trusted queries or benchmarks, CAN_EDIT is needed to change it, CAN_MANAGE to change its ACL or delete it, and a caller without CAN_VIEW gets NOT_FOUND and never sees it listed; the AI gateway lets only CAN_RUN holders ask and only CAN_EDIT holders run benchmarks or read feedback.
+    ref: ai
+  - id: AC-AI16-02
+    text: A question that closely matches a trusted query of the space is answered with that query's SQL, marked trusted, without calling a model; any other question is answered by the space's endpoint as the asker, grounded only in the assets the asker may browse.
+    ref: ai
+  - id: AC-AI16-03
+    text: The control plane never receives a question, an answer, a conversation or a row of a Q&A space - only the space's definition, grants and usage counts - and the AI gateway never runs an answer's SQL.
+    ref: ai
+  - id: AC-AI16-04
+    text: A benchmark run needs CAN_EDIT, answers every benchmark question as the curator in order with its expected SQL alongside, and keeps no conversation.
+    ref: ai
+  - id: AC-AI16-05
+    text: The AI channel's catalog session mints a catalog token for the data token's principal and workspace that expires no later than the data token.
+    ref: ai
+  - id: AC-AI16-21
+    text: An MCP server answers initialize (handshake revisions, no session id), server/discover, tools/list and tools/call over Streamable HTTP; a current-revision request whose MCP headers do not match its body is refused with HeaderMismatch, an unknown protocol version lists the supported ones, a notification is accepted with 202, a request without a token is 401 and one from an Origin outside the allowlist 403.
+    ref: ai
+  - id: AC-AI16-22
+    text: tools/list of an MCP server lists only what the caller may run - functions it may EXECUTE in that schema, indexes it may SELECT in that schema, execute_sql only with a usable SQL warehouse, ask only with CAN_RUN on the space.
+    ref: ai
+  - id: AC-AI16-23
+    text: An MCP function call runs the function's SQL body on a SQL warehouse through the query gateway as the caller, with the arguments bound as typed statement parameters and never in the SQL text.
+    ref: ai
+  - id: AC-AI16-24
+    text: An MCP tools/call refused for a missing privilege (EXECUTE, SELECT, CAN_USE, CAN_QUERY or CAN_RUN) answers a JSON-RPC error whose data names that privilege, and nothing runs.
+    ref: ai
+  - id: AC-AI16-25
+    text: With a governing serving endpoint, MCP tool calls need CAN_QUERY on it and are rate limited (429 with Retry-After), guarded (arguments blocked or masked, results masked), counted in its usage and written to its payload table (arguments and a result summary without row values) and traces table with the tool's name.
+    ref: ai
+  - id: AC-AI17-01
+    text: Registering an agent version needs CREATE MODEL VERSION on the model and makes a READY version of kind agent; a definition without a chat endpoint, with max_steps outside 1 to 20, more than 32 tools, an unknown tool type or a malformed tool reference is INVALID_PARAMETER_VALUE; a serving endpoint may serve an agent version while any other model version is still FAILED_PRECONDITION.
+    ref: ai
+  - id: AC-AI17-02
+    text: An agent run calls its chat endpoint and every tool as the caller - a tool the caller may not run is never offered to the model, a refused or failing tool call is returned to the model as that tool's error, and the run stops after max_steps model turns.
+    ref: ai
+  - id: AC-AI17-03
+    text: An agent run is admitted like any call to its endpoint (CAN_QUERY, rate limits, input and output guardrails, usage) and leaves one trace in the endpoint's traces table - the gateway's span for the run and a child span per model turn and per tool call.
+    ref: ai
+  - id: AC-AI17-04
+    text: Scoring an example calls the candidate and the judge endpoints as the caller; a judge prompt holds only the example, the answer and the context the agent's tools retrieved, assertions (contains, regex, json_valid, latency, token_budget) are decided without a model call, and a scorer with nothing to judge is skipped.
+    ref: ai
+  - id: AC-AI17-05
+    text: Creating an evaluation run needs SELECT on the dataset's table, CREATE TABLE on its schema and CAN_QUERY on the candidate and the judge endpoint as the caller; it queues one evaluation job run as the caller, whose result carries per-scorer pass, fail and skip counts only.
+    ref: ai
+  - id: AC-AI17-06
+    text: A label on a trace needs CAN_QUERY on the endpoint and lands in the endpoint's assessments table, created on the first label and owned by the endpoint's creator; appended to a dataset, the example is written as the labeler and refused without MODIFY on the dataset's table.
+    ref: ai
+  - id: AC-AI17-07
+    text: The control plane never receives an agent's messages, tool arguments or tool results, a dataset row, a judge prompt or rationale, or a label - only definitions, grants, usage counts and per-scorer counts.
+    ref: ai
+  - id: AC-AI17-21
+    text: Creating a quality monitor needs MANAGE on the table and CREATE TABLE on the output schema of the table's catalog; the creator owns it and its two empty metric tables; a second monitor on the table is ALREADY_EXISTS, and an unknown column, a timestamp column that is not a date or time, a slicing expression that aggregates, a custom metric that does not, a subquery or a forbidden function is INVALID_PARAMETER_VALUE naming the field.
+    ref: quality_monitors
+  - id: AC-AI17-22
+    text: Changing, deleting and refreshing a monitor need MANAGE on the table and reading it and its refreshes READ METADATA; a refresh queues a profile and a drift sql job that run as the monitor's owner, and asking for one while another is active is FAILED_PRECONDITION.
+    ref: quality_monitors
+  - id: AC-AI17-23
+    text: On a fixture, a refresh's SQL yields the counts, nulls, distinct counts, percentiles, top values, custom metrics, model quality metrics, PSI, Jensen-Shannon distance, chi-squared, Wasserstein and Kolmogorov-Smirnov values a hand computation gives; running it again changes nothing, and a run after new rows recomputes only the latest written window onward.
+    ref: quality_monitors
+  - id: AC-AI17-24
+    text: A scheduled monitor is refreshed when its cron slot comes, unless paused or a refresh is active, and its next slot is set; a refresh's state follows its jobs - failed or cancelled when one is, succeeded when both are.
+    ref: quality_monitors
+  - id: AC-AI17-41
+    text: Publishing a feature table online needs MANAGE on it and CAN_MANAGE on the instance, queues one sync_table copy and records one online table per feature table and workspace (a second is ALREADY_EXISTS, a table without primary keys is INVALID_PARAMETER_VALUE); its state is PROVISIONING until the copy lands, then ONLINE, and SYNCING while a newer copy is queued.
+    ref: ai
+  - id: AC-AI17-42
+    text: Creating a feature spec needs CREATE FUNCTION on the schema, SELECT on every lookup table and EXECUTE on every on-demand function; a lookup on a table that is not a feature table, a lookup key count other than the primary key count, an unknown feature column, an unbound function parameter or a duplicate output name is INVALID_PARAMETER_VALUE. The spec is a function securable listed with routine_body EXTERNAL that no SQL or MCP tool can call.
+    ref: ai
+  - id: AC-AI17-43
+    text: A serving endpoint of entity_type feature_spec needs the creator's EXECUTE on the spec when saved; each call needs the caller's CAN_QUERY, and the control plane re-checks the creator's EXECUTE on the spec and its functions and SELECT on each lookup table, answering PERMISSION_DENIED naming the missing privilege.
+    ref: ai
+  - id: AC-AI17-44
+    text: Invoking a feature serving endpoint with dataframe_records returns one output object per record in order - lookup features renamed as the spec says, null for a key that is not in the online table, then on-demand outputs computed from request fields and earlier outputs; a missing key field is INVALID_PARAMETER_VALUE and a lookup without an online copy is FAILED_PRECONDITION.
+    ref: ai
+  - id: AC-AI17-45
+    text: Online lookups read Postgres through the database's read-only role with bound parameters, and on-demand functions run without catalog or file access; the control plane receives no request field, key or feature value - only the spec's names and usage counts.
+    ref: ai
   - id: AC-UC-01
     text: Volumes, functions, registered models with versions, storage credentials, external locations, connections and service credentials are created, read, updated, granted and deleted through the UC API with exactly the privileges the matrix lists, in saas, hybrid and byoc.
     ref: privileges
@@ -1091,15 +1397,12 @@ acceptance_criteria:
   - id: AC-AUTH-01
     text: A user invited by email signs in through the identity provider and gets a platform token of that account only; their token carries no group or role, and their access is exactly their grants in OpenFGA.
     ref: identity
-    status: planned
   - id: AC-AUTH-02
     text: A sign-in is refused when the issuer is not trusted by the account, the email is unverified, the user is inactive or absent from the account's directory, or the IdP subject is bound to another principal; an account token is refused by the platform console and a staff token by the account and workspace consoles.
     ref: identity
-    status: planned
   - id: AC-AUTH-03
     text: Deactivating a user by SCIM or in the account console refuses their next token exchange and removes them from the account's Organization; a static dev token is refused unless LAKE_DEV_AUTH is set on a loopback listener.
     ref: identity
-    status: planned
   - id: AC-PLAT-03
     text: Closing an account makes it read-only for the export window and then deletes its data and records while usage and invoices stay; a release reaches canary accounts first and respects maintenance windows.
     ref: platform_operations
@@ -1152,10 +1455,16 @@ acceptance_criteria:
   - id: AC-SYS-03
     text: Creating a catalog named system is refused, and a token naming the principal system is UNAUTHENTICATED.
     ref: system_catalog
+  - id: AC-PERM-11
+    text: Effective permissions of a volume, function or registered model list what the authorization model grants the principal there, each with its sources (a grant on it, its schema or catalog, a group, ownership); asking about another principal needs MANAGE, one the caller may not see is that object's NOT_FOUND, and a model version answers through its registered model.
+    ref: privileges
+  - id: AC-WH-02
+    text: A warehouse statement refused for SELECT on a table it names (a metric view, a foreign table, or a table the catalog refused while it ran, when that table is certain) keeps the copy message and lists the table and the privilege in the error's details; a policy refusal and an uncertain one list none.
+    ref: warehouse_queries
 
 out_of_scope:
   - Delta Sharing (shares, recipients, providers) in v1.
-  - Clean rooms, marketplace, online feature serving.
+  - Clean rooms, marketplace.
   - Distributed compute engines; compute is single-node per job.
   - Writes to the lake from the serving engine.
   - Grants to workspace-local groups.

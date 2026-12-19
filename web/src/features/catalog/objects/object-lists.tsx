@@ -4,12 +4,15 @@ import type { UseQueryResult } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState, type ReactNode } from "react";
-import { Button, Card, DataTable, EmptyState, Toolbar, type Column } from "@/components/kit";
+import { Card, DataTable, EmptyState, Toolbar, type Column } from "@/components/kit";
+import { BrowseOnlyName, GatedButton, NameCell, ObjectIcon, PrincipalChip } from "@/components/patterns";
+import { useAccess } from "@/features/permissions/use-access";
 import { formatTimestamp, includesText } from "@/lib/format";
 import type { RegisteredModel, UcFunction, Volume } from "@/lib/api/types";
 import { useUrlState } from "@/lib/url-state";
 import type { ObjectKind } from "../paths";
 import { QueryFailure } from "../shared/query-state";
+import { useSchema } from "../queries";
 import { useObjectHref } from "../use-catalog-href";
 import { CreateFunctionDialog } from "./create-function-dialog";
 import { CreateModelDialog } from "./create-model-dialog";
@@ -32,24 +35,40 @@ type FrameProps<T extends Named> = {
   dialog: (open: boolean, onOpenChange: (open: boolean) => void) => ReactNode;
 };
 
-/** Filter, create button and table shared by the schema's Volumes, Functions and Models tabs. */
+/**
+ * Filter, create button and table shared by the schema's Volumes, Functions
+ * and Models tabs. Create is gated on the schema's effective permissions
+ * (the create privilege and USE SCHEMA), shown disabled with the reason.
+ */
 function ObjectListFrame<T extends Named>({ kind, noun, catalog, schema, query, columns, createLabel, emptyText, privilege, dialog }: FrameProps<T>) {
   const router = useRouter();
   const objectHref = useObjectHref();
   const { get, patch } = useUrlState();
   const [creating, setCreating] = useState(false);
+  const schemaName = `${catalog}.${schema}`;
+  const owner = useSchema(catalog, schema).data?.owner;
+  const access = useAccess("schema", schemaName, { owner });
+  const canCreate = access.holds(privilege);
   const filter = get("q") ?? "";
   const rows = query.data?.filter((row) => includesText(row.name ?? "", filter));
 
   if (query.isError) {
-    return <QueryFailure error={query.error} onRetry={() => void query.refetch()} what={`schema's ${noun}s`} privilege="USE SCHEMA" />;
+    return <QueryFailure error={query.error} onRetry={() => void query.refetch()} what={`schema's ${noun}s`} privilege="USE SCHEMA" securable={schemaName} type="schema" owner={owner} />;
   }
   return (
     <>
       <Toolbar search={{ value: filter, onChange: (value) => patch({ q: value, page: null }), placeholder: `Filter ${noun}s` }}>
-        <Button size="sm" variant="primary" icon={Plus} onClick={() => setCreating(true)}>
+        <GatedButton
+          allowed={canCreate}
+          checking={access.loading}
+          reason={`${access.missing(privilege) ?? ""}${access.known ? ` ${access.ask}` : ""}`}
+          size="sm"
+          variant="primary"
+          icon={Plus}
+          onClick={() => setCreating(true)}
+        >
           {createLabel}
-        </Button>
+        </GatedButton>
       </Toolbar>
       <Card flush>
         <DataTable
@@ -73,20 +92,22 @@ function ObjectListFrame<T extends Named>({ kind, noun, catalog, schema, query, 
   );
 }
 
-function nameColumn<T extends Named>(flags: (row: T) => string[]): Column<T> {
+function nameColumn<T extends Named>(kind: ObjectKind, flags: (row: T) => string[]): Column<T> {
   return {
     id: "name",
     header: "Name",
-    cell: (row) => <span className="font-medium break-all text-ink">{row.name}</span>,
+    cell: (row) => (
+      <NameCell icon={<ObjectIcon kind={kind} size="md" tile browseOnly={row.browse_only} />} name={<BrowseOnlyName name={row.name} browseOnly={row.browse_only} className="break-all" />} />
+    ),
     sortValue: (row) => row.name ?? "",
-    flags: (row) => [...flags(row), ...(row.browse_only ? ["browse only"] : [])],
+    flags,
   };
 }
 
 type Common = { owner?: string; comment?: string | null; created_at?: number };
 
 function ownerColumn<T extends Common>(): Column<T> {
-  return { id: "owner", header: "Owner", cell: (row) => row.owner ?? "-", sortValue: (row) => row.owner ?? "", hideBelow: "sm" };
+  return { id: "owner", header: "Owner", cell: (row) => (row.owner ? <PrincipalChip name={row.owner} /> : "-"), sortValue: (row) => row.owner ?? "", hideBelow: "sm" };
 }
 
 function createdColumn<T extends Common>(): Column<T> {
@@ -94,7 +115,7 @@ function createdColumn<T extends Common>(): Column<T> {
 }
 
 const volumeColumns: Column<Volume>[] = [
-  nameColumn<Volume>((row) => (row.volume_type ? [row.volume_type.toLowerCase()] : [])),
+  nameColumn<Volume>("volume", (row) => (row.volume_type ? [row.volume_type.toLowerCase()] : [])),
   ownerColumn<Volume>(),
   {
     id: "location",
@@ -106,14 +127,14 @@ const volumeColumns: Column<Volume>[] = [
 ];
 
 const functionColumns: Column<UcFunction>[] = [
-  nameColumn<UcFunction>(() => []),
+  nameColumn<UcFunction>("function", () => []),
   ownerColumn<UcFunction>(),
   { id: "signature", header: "Signature", flex: true, cell: (row) => <span className="font-mono text-xs break-all">{signature(row)}</span> },
   createdColumn<UcFunction>(),
 ];
 
 const modelColumns: Column<RegisteredModel>[] = [
-  nameColumn<RegisteredModel>((row) => (row.aliases ?? []).map((a) => `@${a.alias_name}`)),
+  nameColumn<RegisteredModel>("model", (row) => (row.aliases ?? []).map((a) => `@${a.alias_name}`)),
   ownerColumn<RegisteredModel>(),
   { id: "comment", header: "Comment", flex: true, cell: (row) => row.comment ?? <span className="text-muted">-</span> },
   createdColumn<RegisteredModel>(),

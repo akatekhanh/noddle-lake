@@ -18,6 +18,8 @@ export type CompletionContext = {
   clause: Clause;
   /** Tables named after FROM / JOIN in the statement around the cursor. */
   tables: TableRef[];
+  /** The name is the argument of MEASURE( ... ): a metric view's measure. */
+  measure: boolean;
 };
 
 const NAME_TYPES = new Set(["ident", "quoted", "keyword", "function"]);
@@ -106,6 +108,9 @@ export function completionContext(text: string, cursor: number, tokens: Token[] 
   // A dot after something that is not a name ("1.", ").") starts nothing to complete.
   if (qualifiers.length === 0 && partial === "" && last?.text === ".") return null;
 
+  // MEASURE( <name>: only a metric view's measures fit here.
+  const measure = before[index]?.text === "(" && (before[index - 1]?.text.toUpperCase() ?? "") === "MEASURE" && before[index - 1]?.type !== "quoted";
+
   let clause: Clause = "any";
   for (let i = index; i >= 0; i -= 1) {
     const word = before[i]!.type === "keyword" ? before[i]!.text.toUpperCase() : "";
@@ -120,5 +125,5 @@ export function completionContext(text: string, cursor: number, tokens: Token[] 
   }
   // The name being typed is not a table the statement reads yet.
   const rest = statement.filter((t) => t.end <= chainStart || t.start >= cursor);
-  return { qualifiers, partial, from, clause, tables: tableRefs(rest) };
+  return { qualifiers, partial, from, clause, tables: tableRefs(rest), measure };
 }

@@ -43,12 +43,15 @@ pub fn external(connection: &str, task: Task) -> ServingConfig {
             }),
             compute_size: None,
             scale_to_zero: false,
+            entity_type: None,
         }],
         traffic: vec![],
         rate_limits: vec![],
         usage_tracking: true,
         payload_logging: false,
         guardrails: None,
+        fallback: vec![],
+        inference_table: None,
     }
 }
 
@@ -421,6 +424,12 @@ async fn ai_operations_make_exactly_their_declared_checks() {
         super::super::super::adapters::http::audit::OPERATION_SERVICES
             .iter()
             .any(|(o, service)| o == op && *service == "ai")
+            // Phase 14's AI function defaults: tests/ai_functions.rs and
+            // the recording guard drive them.
+            && !op.ends_with("AiFunctionSettings")
+            // Phase 17 (P17c) online feature serving: feature_serving's
+            // driver and the recording guard drive them.
+            && !super::feature_serving::OPERATIONS.contains(op)
     });
     let mut driven = 0;
     for (op, declared) in ops {

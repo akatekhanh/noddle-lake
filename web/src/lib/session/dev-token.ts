@@ -1,4 +1,8 @@
-// Development sign-in (ADR-016 default: static development tokens only).
+// Static development tokens (ADR-016: tests and scripts on a loopback
+// metastore with LAKE_DEV_AUTH). The console reads these cookies only with
+// LAKE_WEB_DEV_SIGN_IN=1; every console signs in through the identity
+// provider otherwise (src/lib/session/sso-session.ts). The names below are
+// also the shared rules of principal and account names.
 //
 // Two session kinds, each in its own HttpOnly cookie read only by the Next
 // server (architecture.yaml web_app.auth):

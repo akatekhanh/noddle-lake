@@ -56,6 +56,11 @@ ports() {
   GATEWAY_PORT=$(setting LAKE_GATEWAY_PORT 8485)
   AI_GATEWAY_PORT=$(setting LAKE_AI_GATEWAY_PORT 8487)
   WEB_PORT=3470
+  # Identity provider (ADR-016): Keycloak, and Mailpit for its mail.
+  KC_PORT=$(setting LAKE_KEYCLOAK_PORT 8470)
+  KEYCLOAK_URL=$(setting LAKE_KEYCLOAK_URL "http://localhost:$KC_PORT")
+  KEYCLOAK_URL=${KEYCLOAK_URL%/}
+  MAILPIT_UI_PORT=$(setting LAKE_MAILPIT_UI_PORT 8471)
   # Where the web console and the gateway listen (the browser calls both):
   # 127.0.0.1, or 0.0.0.0 to open them to other machines.
   DEV_BIND=$(setting LAKE_DEV_BIND_HOST 127.0.0.1)

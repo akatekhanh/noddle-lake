@@ -32,6 +32,7 @@ export const workflowKeys = {
   list: (ws: string) => ["workflows", ws, "list"] as const,
   detail: (ws: string, id: string) => ["workflows", ws, "workflow", id] as const,
   runs: (ws: string, id: string) => ["workflows", ws, "workflow", id, "runs"] as const,
+  recent: (ws: string, id: string) => ["workflows", ws, "workflow", id, "runs", "recent"] as const,
   run: (ws: string, id: string, runId: string) => ["workflows", ws, "workflow", id, "run", runId] as const,
   acl: (ws: string, id: string) => ["workflows", ws, "workflow", id, "acl"] as const,
   computes: (ws: string) => ["workflows", ws, "computes"] as const,
@@ -63,6 +64,24 @@ export function useWorkflowRuns(id: string) {
     queryKey: workflowKeys.runs(ws, id),
     queryFn: () => listWorkflowRuns(id),
     ...pollWhile<WorkflowRun[]>((data) => Boolean(data?.some(isRunActive))),
+  });
+}
+
+/** Number of runs in a workflow row's status strip. */
+export const RECENT_RUNS = 10;
+
+/**
+ * The newest runs of one workflow for its row's status strip (the list API
+ * returns only the last run). Fetched per visible row, cached 30 s; the
+ * list's own polling refreshes it when the last run changes.
+ */
+export function useRecentWorkflowRuns(id: string, lastRunId: string | null) {
+  const ws = useWs();
+  return useQuery({
+    queryKey: [...workflowKeys.recent(ws, id), lastRunId],
+    queryFn: () => listWorkflowRuns(id, RECENT_RUNS),
+    staleTime: 30_000,
+    enabled: lastRunId !== null,
   });
 }
 

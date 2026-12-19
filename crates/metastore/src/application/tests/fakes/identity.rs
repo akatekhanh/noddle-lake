@@ -32,6 +32,8 @@ pub struct IdentityRows {
     pub tombstones: Vec<(i64, Uuid, String)>,
     /// (account, holder, still held): migration 0023's rows.
     pub account_admins: Vec<(Uuid, crate::domain::account_admin::AccountAdmin, bool)>,
+    /// (user, issuer, subject): migration 0036's subject bindings.
+    pub logins: Vec<(Uuid, String, String)>,
 }
 
 fn dup() -> AppError {
@@ -117,6 +119,7 @@ impl IdentityRepository for MemUow {
     }
     async fn delete_user(&mut self, id: Uuid) -> AppResult<()> {
         self.ids().users.retain(|u| u.id != id);
+        self.ids().logins.retain(|(u, _, _)| *u != id);
         Ok(())
     }
     async fn service_principals(&mut self) -> AppResult<Vec<ServicePrincipal>> {

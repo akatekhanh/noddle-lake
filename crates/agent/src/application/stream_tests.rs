@@ -207,6 +207,7 @@ fn job(options: &[(&str, &str)], start: &str, max_records: u64) -> ClaimedJob {
                 max_records,
             }),
             workspace_purge: None,
+            ai: None,
         },
     }
 }

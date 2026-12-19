@@ -57,6 +57,16 @@ impl Bucket {
         self.level > 0.0
     }
 
+    /// Milliseconds until `need` units are available (0 when they are).
+    pub fn wait_ms(&mut self, need: f64, now_ms: i64) -> u64 {
+        self.refill(now_ms);
+        let missing = need - self.level;
+        if missing <= 1e-9 || self.capacity <= 0.0 {
+            return 0;
+        }
+        (missing * PERIOD_MS / self.capacity).ceil() as u64
+    }
+
     /// Debit `n` units used, possibly into debt.
     pub fn debit(&mut self, n: u64, now_ms: i64) {
         self.refill(now_ms);
@@ -91,6 +101,16 @@ mod tests {
         assert!(!b.has_room(0));
         assert!(!b.has_room(60_000), "150 in debt, 100 refilled");
         assert!(b.has_room(91_000));
+    }
+
+    #[test]
+    fn waits_are_what_the_refill_needs() {
+        let mut b = Bucket::new(60, 0);
+        assert_eq!(b.wait_ms(1.0, 0), 0);
+        b.debit(60, 0);
+        assert_eq!(b.wait_ms(1.0, 0), 1_000, "one call a second");
+        b.debit(30, 0);
+        assert_eq!(b.wait_ms(1.0, 0), 31_000, "debt is repaid first");
     }
 
     #[test]

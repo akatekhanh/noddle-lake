@@ -1,20 +1,24 @@
 "use client";
 
+import { Gauge, ShieldCheck, Activity } from "lucide-react";
 import { useState } from "react";
-import { Button, Card, ErrorBanner, Field, Input, Select, Textarea, useToast } from "@/components/kit";
+import { Button, Card, ErrorBanner, Field, Select, Textarea, useToast } from "@/components/kit";
+import { GatedButton } from "@/components/patterns";
 import type { PiiMode, ServingEndpoint } from "@/lib/api/endpoints/ai";
 import { useUpdateServingConfig } from "../queries";
 import { Check } from "../shared/check";
-import { gatewayDraft, LIMIT_KEYS, LIMIT_LABEL, parseKeywords, validateGateway, withGateway, type GatewayDraft, type LimitKey } from "./gateway-form";
-import { PII_LABEL } from "./model";
+import { gatewayDraft, hasGatewayErrors, parseKeywords, validateGateway, withGateway, type GatewayDraft } from "./gateway-form";
+import { LimitsEditor } from "./limits-editor";
+import { MANAGE_REASON, PII_LABEL } from "./model";
+import { ReadOnlyNote } from "./read-only-note";
 
 const PII_MODES: PiiMode[] = ["none", "block", "mask"];
 
 /**
- * AI gateway settings of one endpoint (business-spec ai.ai_gateway): rate
- * limits, usage tracking, payload logging and guardrails. Read-only below
- * CAN_MANAGE. Saving sends the whole config with the served entities as
- * they are.
+ * Rate limits and guardrails of one endpoint (business-spec ai.ai_gateway):
+ * rate limits by endpoint, caller, user, group or service principal, usage
+ * tracking, payload logging and guardrails. Read-only below CAN_MANAGE.
+ * Saving sends the whole config with everything else as it is.
  */
 export function GatewayTab({ endpoint, canManage }: { endpoint: ServingEndpoint; canManage: boolean }) {
   // Remount when the saved config changes so the form shows what the server holds.
@@ -27,15 +31,12 @@ function GatewayForm({ endpoint, canManage }: { endpoint: ServingEndpoint; canMa
   const update = useUpdateServingConfig(endpoint.name);
   const { toast } = useToast();
   const errors = validateGateway(draft);
-  const shown = touched ? errors : {};
   const readOnly = !canManage;
-  const setLimit = (key: LimitKey, field: "calls" | "tokens", value: string) =>
-    setDraft((d) => ({ ...d, limits: { ...d.limits, [key]: { ...d.limits[key], [field]: value } } }));
   const keywordCount = parseKeywords(draft.keywords).length;
 
   const save = () => {
     setTouched(true);
-    if (Object.keys(errors).length > 0) return;
+    if (hasGatewayErrors(errors)) return;
     update.mutate(withGateway(endpoint.config, draft), { onSuccess: () => toast({ title: `Gateway settings of ${endpoint.name} saved.` }) });
   };
 
@@ -48,23 +49,16 @@ function GatewayForm({ endpoint, canManage }: { endpoint: ServingEndpoint; canMa
         save();
       }}
     >
-      {readOnly ? <p className="text-xs text-muted">You see these settings with CAN_VIEW; changing them needs CAN_MANAGE on the endpoint.</p> : null}
-      <Card title="Rate limits" description="Requests or tokens a minute; past a limit the gateway answers RESOURCE_EXHAUSTED. Empty means no limit.">
-        <div className="flex flex-col gap-3">
-          {LIMIT_KEYS.map((key) => (
-            <div key={key} className="grid items-start gap-3 sm:grid-cols-[8rem_1fr_1fr]">
-              <span className="text-[13px] font-medium text-foreground sm:pt-6">{LIMIT_LABEL[key]}</span>
-              <Field id={`limit-${key}-calls`} label="Calls a minute" error={shown[`${key}.calls`]}>
-                <Input id={`limit-${key}-calls`} inputMode="numeric" disabled={readOnly} value={draft.limits[key].calls} aria-invalid={shown[`${key}.calls`] ? true : undefined} onChange={(e) => setLimit(key, "calls", e.target.value)} />
-              </Field>
-              <Field id={`limit-${key}-tokens`} label="Tokens a minute" error={shown[`${key}.tokens`]}>
-                <Input id={`limit-${key}-tokens`} inputMode="numeric" disabled={readOnly} value={draft.limits[key].tokens} aria-invalid={shown[`${key}.tokens`] ? true : undefined} onChange={(e) => setLimit(key, "tokens", e.target.value)} />
-              </Field>
-            </div>
-          ))}
-        </div>
+      {readOnly ? <ReadOnlyNote /> : null}
+      <Card
+        title="Rate limits"
+        icon={Gauge}
+        count={draft.limits.length}
+        description="Calls or tokens a minute. Past a limit the gateway answers 429 RESOURCE_EXHAUSTED with Retry-After. A user or service principal limit replaces its per-caller bucket."
+      >
+        <LimitsEditor rows={draft.limits} errors={touched ? errors : {}} disabled={readOnly} onChange={(limits) => setDraft((d) => ({ ...d, limits }))} />
       </Card>
-      <Card title="Tracking and logging">
+      <Card title="Tracking and logging" icon={Activity}>
         <div className="flex flex-col gap-3">
           <Check
             id="usage-tracking"
@@ -80,11 +74,11 @@ function GatewayForm({ endpoint, canManage }: { endpoint: ServingEndpoint; canMa
             disabled={readOnly}
             checked={draft.payloadLogging}
             onChange={(payloadLogging) => setDraft((d) => ({ ...d, payloadLogging }))}
-            hint="Prompts and answers go only to system.ai.gateway_requests in this workspace's own lake, never to the control plane."
+            hint="Prompts and answers go only to system.ai.gateway_requests in this workspace's own lake, never to the control plane. For a table of your own, use Inference table."
           />
         </div>
       </Card>
-      <Card title="Guardrails" description="Applied by the gateway to requests and answers; a blocked request is PERMISSION_DENIED with the guardrail's name.">
+      <Card title="Guardrails" icon={ShieldCheck} description="Applied by the gateway to requests and answers; a blocked request is PERMISSION_DENIED with the guardrail's name.">
         <div className="flex flex-col gap-3">
           <Field id="blocked-keywords" label="Blocked keywords" hint={`One keyword or phrase per line, case-insensitive. ${keywordCount} set.`}>
             <Textarea id="blocked-keywords" rows={4} disabled={readOnly} value={draft.keywords} onChange={(e) => setDraft((d) => ({ ...d, keywords: e.target.value }))} />
@@ -95,14 +89,13 @@ function GatewayForm({ endpoint, canManage }: { endpoint: ServingEndpoint; canMa
         </div>
       </Card>
       {update.error ? <ErrorBanner error={update.error} /> : null}
-      {readOnly ? null : (
-        <div className="flex justify-end gap-2">
-          <Button onClick={() => setDraft(gatewayDraft(endpoint.config))}>Reset</Button>
-          <Button type="submit" variant="primary" loading={update.isPending}>
-            Save gateway settings
-          </Button>
-        </div>
-      )}
+      {touched && hasGatewayErrors(errors) ? <p className="text-right text-xs text-destructive">Fix the marked rate limits to save.</p> : null}
+      <div className="flex justify-end gap-2">
+        {readOnly ? null : <Button onClick={() => setDraft(gatewayDraft(endpoint.config))}>Reset</Button>}
+        <GatedButton allowed={canManage} reason={MANAGE_REASON} type="submit" variant="primary" loading={update.isPending}>
+          Save gateway settings
+        </GatedButton>
+      </div>
     </form>
   );
 }

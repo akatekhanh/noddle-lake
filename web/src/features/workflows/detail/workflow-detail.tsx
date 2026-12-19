@@ -4,7 +4,8 @@ import { Pause, Pencil, Play, Workflow as WorkflowIcon } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { Button, Chip, PageBody, PageHeader, Skeleton, TabPanel, Tabs, useToast } from "@/components/kit";
+import { Chip, PageBody, PageHeader, Skeleton, TabPanel, Tabs, useRecordRecent, useToast } from "@/components/kit";
+import { CopyId, GatedButton, PrincipalChip, RelativeTime } from "@/components/patterns";
 import { useWorkspaceRoute } from "@/consoles/workspace/workspace-context";
 import { QueryFailure } from "@/features/catalog/shared/query-state";
 import { AclPanel } from "@/features/permissions/acl/acl-panel";
@@ -18,6 +19,7 @@ import { RunNowDialog } from "../shared/run-now-dialog";
 import { RunsTab } from "./runs-tab";
 import { SettingsTab } from "./settings-tab";
 import { TasksTab } from "./tasks-tab";
+import { WorkflowStats } from "./workflow-stats";
 
 const TABS = [
   { value: "runs", label: "Runs" },
@@ -28,11 +30,13 @@ const PERMISSIONS = { value: "permissions", label: "Permissions" };
 
 const editLink = "inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-surface px-3 text-[13px] font-medium text-foreground hover:bg-subtle";
 
-function PauseButton({ workflow }: { workflow: Workflow }) {
+function PauseButton({ workflow, allowed }: { workflow: Workflow; allowed: boolean }) {
   const pause = useSetPaused();
   const { toast } = useToast();
   return (
-    <Button
+    <GatedButton
+      allowed={allowed}
+      reason="Pausing the trigger needs CAN_MANAGE on this workflow."
       icon={workflow.paused ? Play : Pause}
       loading={pause.isPending}
       onClick={() =>
@@ -46,7 +50,7 @@ function PauseButton({ workflow }: { workflow: Workflow }) {
       }
     >
       {workflow.paused ? "Resume" : "Pause"}
-    </Button>
+    </GatedButton>
   );
 }
 
@@ -61,6 +65,7 @@ function Detail({ workflow }: { workflow: Workflow }) {
   const { get, patch } = useUrlState();
   const can = useWorkflowAbilities(workflow);
   const [running, setRunning] = useState(false);
+  useRecordRecent({ href: `${root}/workflows/${workflow.id}`, label: workflow.name, kind: "Workflow", area: "workflows" });
   const items = can.managePermissions ? [...TABS, PERMISSIONS] : TABS;
   const requested = get("tab") ?? "runs";
   const tab = items.some((t) => t.value === requested) ? requested : "runs";
@@ -72,39 +77,37 @@ function Detail({ workflow }: { workflow: Workflow }) {
       <PageHeader
         title={workflow.name}
         icon={WorkflowIcon}
-        eyebrow={<Link href={`${root}/workflows`}>Workflows</Link>}
+        breadcrumbs={[{ label: "Workflows", href: `${root}/workflows` }, { label: workflow.name }]}
         description={workflow.description || undefined}
-        facts={
-          <>
-            <span>{triggerSummary(trigger)}</span>
-            {next ? <span>{next}</span> : null}
-            <span>
-              Owner <span className="text-foreground">{workflow.owner}</span>
-            </span>
-            <span>
-              Runs as <span className="text-foreground">{workflow.run_as ?? workflow.owner}</span>
-            </span>
-            {workflow.paused ? <Chip tone="outline">paused</Chip> : null}
-          </>
-        }
+        badges={workflow.paused ? <Chip tone="outline">paused</Chip> : null}
+        facts={[
+          { label: "Trigger", value: triggerSummary(trigger) },
+          { label: "Next", value: next, hidden: !next },
+          { label: "Owner", value: <PrincipalChip name={workflow.owner} /> },
+          { label: "Runs as", value: <PrincipalChip name={workflow.run_as ?? workflow.owner} /> },
+          { label: "Created", value: <RelativeTime ms={workflow.created_at} /> },
+          { label: "Id", value: <CopyId value={workflow.id} short={8} label="Copy workflow id" /> },
+        ]}
         actions={
           <>
-            {can.edit && trigger.kind !== "manual" ? <PauseButton workflow={workflow} /> : null}
+            {trigger.kind !== "manual" ? <PauseButton workflow={workflow} allowed={can.edit} /> : null}
             {can.edit ? (
               <Link href={`${root}/workflows/${workflow.id}/edit`} className={editLink}>
                 <Pencil aria-hidden className="size-3.5" />
                 Edit
               </Link>
-            ) : null}
-            {can.run ? (
-              <Button variant="primary" icon={Play} onClick={() => setRunning(true)}>
-                Run now
-              </Button>
-            ) : null}
+            ) : (
+              <GatedButton allowed={false} reason="Editing needs CAN_MANAGE on this workflow." icon={Pencil}>
+                Edit
+              </GatedButton>
+            )}
+            <GatedButton allowed={can.run} reason="Running needs CAN_MANAGE_RUN on this workflow." variant="primary" icon={Play} onClick={() => setRunning(true)}>
+              Run now
+            </GatedButton>
           </>
         }
       />
-      {!can.run ? <p className="mb-3 text-xs text-muted">Running, cancelling and repairing need CAN_MANAGE_RUN on this workflow.</p> : null}
+      <WorkflowStats workflow={workflow} />
       <Tabs aria-label="Workflow" value={tab} onValueChange={(value) => patch({ tab: value === "runs" ? null : value, task: null }, "push")} items={items}>
         <TabPanel value="runs">
           <RunsTab workflow={workflow} />
@@ -137,7 +140,7 @@ export function WorkflowDetail({ id }: { id: string }) {
   return (
     <PageBody>
       {workflow.error ? (
-        <QueryFailure error={workflow.error} onRetry={() => void workflow.refetch()} what="workflow" privilege="CAN_VIEW on the workflow" />
+        <QueryFailure error={workflow.error} onRetry={() => void workflow.refetch()} what="workflow" privilege="CAN_VIEW" securable="this workflow" />
       ) : (
         <div className="flex flex-col gap-2">
           <Skeleton className="h-8 w-1/3" />

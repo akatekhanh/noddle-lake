@@ -82,6 +82,35 @@ metastore_env() {
   # instead; saas: the key lets this process host hybrid accounts too.
   put LAKE_GRANT_SIGNING_KEY "$(abs_path "$(setting LAKE_GRANT_SIGNING_KEY dev/pki/grant-signing-key.pem)")"
   [ "$mode" = hybrid ] || storage_env
+  sign_in_env
+}
+
+# Sign-in (ADR-016) of the main metastore: platform tokens for the dev
+# Keycloak's ID tokens (exchangeToken) and Keycloak's admin API for the
+# Organizations. Only once LAKE_AUTH_SIGNING_KEY is set (dev/bootstrap.sh
+# --write): the metastore refuses a signing key without its issuer, and the
+# staff issuer and staff key go together. Dev tokens stay (LAKE_DEV_AUTH).
+sign_in_env() {
+  [ -n "$(setting LAKE_AUTH_SIGNING_KEY)" ] || return 0
+  pass LAKE_AUTH_SIGNING_KEY
+  pass LAKE_AUTH_SIGNING_KEY_PREVIOUS
+  pass LAKE_AUTH_ISSUER
+  pass LAKE_AUTH_TOKEN_TTL_SECS
+  put LAKE_AUTH_OIDC_ISSUER "$(setting LAKE_AUTH_OIDC_ISSUER "$KEYCLOAK_URL/realms/accounts")"
+  put LAKE_AUTH_OIDC_CLIENT_ID "$(setting LAKE_AUTH_OIDC_CLIENT_ID lake-console)"
+  if [ -n "$(setting LAKE_AUTH_STAFF_SIGNING_KEY)" ]; then
+    pass LAKE_AUTH_STAFF_SIGNING_KEY
+    pass LAKE_AUTH_STAFF_SIGNING_KEY_PREVIOUS
+    put LAKE_AUTH_STAFF_OIDC_ISSUER "$(setting LAKE_AUTH_STAFF_OIDC_ISSUER "$KEYCLOAK_URL/realms/staff")"
+    put LAKE_AUTH_STAFF_OIDC_CLIENT_ID "$(setting LAKE_AUTH_STAFF_OIDC_CLIENT_ID lake-platform-console)"
+  fi
+  if [ -n "$(setting LAKE_KEYCLOAK_ADMIN_CLIENT_SECRET)" ]; then
+    put LAKE_KEYCLOAK_URL "$KEYCLOAK_URL"
+    put LAKE_KEYCLOAK_REALM "$(setting LAKE_KEYCLOAK_REALM accounts)"
+    put LAKE_KEYCLOAK_ADMIN_CLIENT_ID "$(setting LAKE_KEYCLOAK_ADMIN_CLIENT_ID lake-metastore)"
+    pass LAKE_KEYCLOAK_ADMIN_CLIENT_SECRET
+    pass LAKE_KEYCLOAK_ORG_DOMAIN
+  fi
 }
 
 # LAKE_DATABASE_URL with the database name replaced by $1.
@@ -339,7 +368,20 @@ web_env() {
   domain=$(web_domain)
   [ -z "$domain" ] || put LAKE_WEB_DOMAIN "$domain"
   put LAKE_ACCOUNT_NAME "$(dev_account_name)"
+  # Sealed session cookies and handoff codes (32 bytes, base64; random per
+  # start when unset). LAKE_WEB_SESSION_SECRET is the older name.
+  pass LAKE_WEB_SESSION_KEY
   pass LAKE_WEB_SESSION_SECRET
+  # Sign-in through the dev Keycloak (ADR-016): the accounts realm for the
+  # account and workspace consoles, the staff realm for the platform console.
+  put LAKE_AUTH_OIDC_ISSUER "$(setting LAKE_AUTH_OIDC_ISSUER "$KEYCLOAK_URL/realms/accounts")"
+  put LAKE_AUTH_OIDC_CLIENT_ID "$(setting LAKE_AUTH_OIDC_CLIENT_ID lake-console)"
+  pass LAKE_WEB_OIDC_CLIENT_SECRET
+  put LAKE_AUTH_STAFF_OIDC_ISSUER "$(setting LAKE_AUTH_STAFF_OIDC_ISSUER "$KEYCLOAK_URL/realms/staff")"
+  put LAKE_AUTH_STAFF_OIDC_CLIENT_ID "$(setting LAKE_AUTH_STAFF_OIDC_CLIENT_ID lake-platform-console)"
+  pass LAKE_WEB_STAFF_OIDC_CLIENT_SECRET
+  # The static dev-token form: only when .env asks for it (off by default).
+  pass LAKE_WEB_DEV_SIGN_IN
 }
 
 # Starts "$@" in $dir as component $name with ENV_ARGS, in the background and

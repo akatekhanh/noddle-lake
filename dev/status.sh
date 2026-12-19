@@ -52,6 +52,9 @@ docker_row rustfs "$RUSTFS_PORT_" '[ "$(http_code "http://127.0.0.1:$RUSTFS_PORT
 docker_row clickhouse "$CH_PORT" '[ "$(http_code "http://127.0.0.1:$CH_PORT/ping")" = 200 ]'
 docker_row oltp "$OLTP_PORT" 'port_open "$OLTP_PORT"'
 docker_row redpanda "$(setting LAKE_REDPANDA_ADMIN_PORT 19644)" '[ "$(http_code "http://127.0.0.1:$(setting LAKE_REDPANDA_ADMIN_PORT 19644)/v1/cluster/health_overview")" = 200 ]'
+# Keycloak (ADR-016): healthy when both realms answer discovery.
+docker_row keycloak "$KC_PORT" '[ "$(http_code "$KEYCLOAK_URL/realms/accounts/.well-known/openid-configuration")" = 200 ] && [ "$(http_code "$KEYCLOAK_URL/realms/staff/.well-known/openid-configuration")" = 200 ]'
+docker_row mailpit "$MAILPIT_UI_PORT" '[ "$(http_code "http://127.0.0.1:$MAILPIT_UI_PORT/")" = 200 ]'
 proc_row metastore "$META_PORT" '[ "$(http_code "$META_URL/api/2.1/unity-catalog/metastore_summary" -H "Authorization: Bearer dev:$(admin_name)")" = 200 ] && port_open "$AGENT_PORT"'
 proc_row agent-1 "$([ "$MODE" = hybrid ] && echo "$PROXY_PORT" || echo -)" 'agent_connected_in metastore agent-1'
 proc_row gateway "$GATEWAY_PORT" 'port_open "$GATEWAY_PORT"'
@@ -65,3 +68,4 @@ if byoc_running; then
   proc_row gateway-byoc "$BYOC_GATEWAY_PORT" 'port_open "$BYOC_GATEWAY_PORT"'
 fi
 printf '\nmode: %s   byoc: %s   logs: .local/logs/   pids: .local/run/\n' "$MODE" "$BYOC"
+printf 'sign-in: %s/realms/{accounts,staff}   mail: http://localhost:%s\n' "$KEYCLOAK_URL" "$MAILPIT_UI_PORT"

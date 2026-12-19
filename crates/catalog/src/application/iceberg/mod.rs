@@ -1,6 +1,7 @@
 //! Iceberg REST catalog use cases (ADR-021 default: built in the metastore).
 //! A catalog is an Iceberg warehouse, a schema is a single-level namespace.
 
+mod comments;
 mod commit;
 mod tables;
 
@@ -10,6 +11,7 @@ use std::sync::Arc;
 use iceberg::spec::{SortOrder, TableMetadata, UnboundPartitionSpec};
 use iceberg::{TableRequirement, TableUpdate};
 
+pub use comments::{MAX_COMMENT, UpdateTable, comment_change};
 pub use commit::Committed;
 
 use lake_kernel::application::{AppError, AppResult, Missing, PageRequest};

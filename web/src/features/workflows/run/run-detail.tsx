@@ -1,7 +1,6 @@
 "use client";
 
 import { Ban, ExternalLink, Play, Wrench, Workflow as WorkflowIcon } from "lucide-react";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import {
@@ -21,7 +20,8 @@ import { useWorkspaceRoute } from "@/consoles/workspace/workspace-context";
 import { QueryFailure } from "@/features/catalog/shared/query-state";
 import { RunSlideOver } from "@/features/jobs/run/run-slide-over";
 import type { TaskRun, Workflow, WorkflowRun } from "@/lib/api/endpoints/workflows";
-import { formatDuration, formatTimestamp } from "@/lib/format";
+import { CopyId, PrincipalChip, RelativeTime } from "@/components/patterns";
+import { formatDuration } from "@/lib/format";
 import { useUrlState } from "@/lib/url-state";
 import { useWorkflowAbilities } from "../access";
 import { topologicalOrder } from "../dag";
@@ -133,23 +133,20 @@ function Detail({ workflow, run, now }: { workflow: Workflow; run: WorkflowRun; 
       <PageHeader
         title={`Run ${shortRunId(run.run_id)}`}
         icon={WorkflowIcon}
-        eyebrow={
-          <>
-            <Link href={`${root}/workflows`}>Workflows</Link> / <Link href={workflowHref}>{workflow.name}</Link>
-          </>
-        }
-        facts={
-          <>
-            <StatusPill {...statusProps(run.state)} size="md" />
-            <span>{TRIGGER_LABEL[run.trigger]}</span>
-            {run.attempt > 1 ? <span>Repair attempt {run.attempt}</span> : null}
-            <span>Started {formatTimestamp(run.started_at ?? run.created_at)}</span>
-            <span>Duration {formatDuration(runDuration(run, now))}</span>
-            <span>
-              Runs as <span className="text-foreground">{run.run_as ?? workflow.run_as}</span>
-            </span>
-          </>
-        }
+        breadcrumbs={[
+          { label: "Workflows", href: `${root}/workflows` },
+          { label: workflow.name, href: workflowHref },
+          { label: `Run ${shortRunId(run.run_id)}`, mono: true },
+        ]}
+        badges={<StatusPill {...statusProps(run.state)} size="md" />}
+        facts={[
+          { label: "Trigger", value: TRIGGER_LABEL[run.trigger] },
+          { label: "Attempt", value: `Repair attempt ${run.attempt}`, hidden: run.attempt <= 1 },
+          { label: "Started", value: <RelativeTime ms={run.started_at ?? run.created_at} /> },
+          { label: "Duration", value: formatDuration(runDuration(run, now)) },
+          { label: "Runs as", value: <PrincipalChip name={run.run_as ?? workflow.run_as} /> },
+          { label: "Run id", value: <CopyId value={run.run_id} short={8} label="Copy run id" /> },
+        ]}
         actions={
           can.run ? (
             <>
@@ -216,7 +213,7 @@ export function RunDetail({ workflowId, runId }: Props) {
   return (
     <PageBody>
       {error ? (
-        <QueryFailure error={error} onRetry={() => void (workflow.error ? workflow.refetch() : run.refetch())} what="run" privilege="CAN_VIEW on the workflow" />
+        <QueryFailure error={error} onRetry={() => void (workflow.error ? workflow.refetch() : run.refetch())} what="run" privilege="CAN_VIEW" securable="this workflow" />
       ) : (
         <div className="flex flex-col gap-2">
           <Skeleton className="h-8 w-1/3" />

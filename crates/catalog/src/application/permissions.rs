@@ -2,7 +2,7 @@
 
 mod effective;
 
-pub use effective::EffectivePermissions;
+pub use effective::{EffectivePermissions, serves_effective};
 
 use std::sync::Arc;
 
@@ -133,7 +133,8 @@ pub(super) fn hidden(kind: SecurableKind, full_name: &str) -> AppError {
         SecurableKind::Catalog => Missing::Catalog,
         SecurableKind::Schema => Missing::Schema,
         SecurableKind::Table => Missing::Table,
-        _ => Missing::Metastore,
+        SecurableKind::Metastore => Missing::Metastore,
+        other => Missing::Object(other.as_str()),
     };
     AppError::not_found(missing, full_name)
 }

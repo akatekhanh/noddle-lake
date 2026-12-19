@@ -75,8 +75,11 @@ impl AccountService {
         g.authenticated()?;
         let mut uow = self.core.begin(p.tenant).await?;
         let workspaces = all_workspaces(uow.as_mut()).await?;
-        let (account_admin, roles) = roles_of(&g, &workspaces).await?;
         let groups = groups_of(uow.as_mut(), &p.name).await?;
+        // The checks below may wait on the authorization store: no
+        // transaction stays open (idle) meanwhile.
+        drop(uow);
+        let (account_admin, roles) = roles_of(&g, &workspaces).await?;
         let account = tenancy::load(&self.core, p.tenant.account_id).await?;
         Ok(CurrentPrincipal {
             products: account.products,

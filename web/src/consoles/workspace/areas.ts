@@ -1,4 +1,4 @@
-import { Boxes, Briefcase, Database, DatabaseZap, Library, MessageSquareText, Network, Search, Server, Settings2, Store, Table2 } from "lucide-react";
+import { Bot, Boxes, Briefcase, ClipboardCheck, Database, DatabaseZap, FlaskConical, LayoutDashboard, Library, MessageSquareText, MessagesSquare, Network, Plug, Search, Server, Settings2, Store, Table2 } from "lucide-react";
 import type { ConsoleArea } from "@/components/kit";
 import { contract } from "@/generated/contract";
 
@@ -16,6 +16,7 @@ export type WorkspaceAreaId =
   | "catalog"
   | "jobs"
   | "sql"
+  | "dashboards"
   | "marts"
   | "oltp"
   | "settings"
@@ -24,11 +25,18 @@ export type WorkspaceAreaId =
   | "ai_gateway"
   | "vector_search"
   | "features"
-  | "playground";
+  | "playground"
+  | "qa"
+  | "mcp"
+  | "agents"
+  | "evaluation"
+  | "review";
 
 export const WORKSPACE_AREAS: ConsoleArea<WorkspaceAreaId>[] = [
   { id: "catalog", label: "Catalog", path: "catalog", icon: Library, group: "Data", layout: "full-bleed", ready: true },
   { id: "sql", label: "SQL", path: "sql", icon: Database, group: "Data", layout: "full-bleed", ready: true },
+  // Phase 15 (P15c): dashboards over SQL datasets, queries run as the viewer.
+  { id: "dashboards", label: "Dashboards", path: "dashboards", icon: LayoutDashboard, group: "Analytics", layout: "padded", ready: true },
   { id: "jobs", label: "Jobs", path: "jobs", icon: Briefcase, group: "Workloads", layout: "padded", ready: true },
   // Serving: copies of lake data for apps and dashboards (marts are not catalog objects).
   { id: "marts", label: "Marts", path: "marts", icon: Store, group: "Serving", layout: "padded", ready: true },
@@ -40,6 +48,14 @@ export const WORKSPACE_AREAS: ConsoleArea<WorkspaceAreaId>[] = [
   { id: "vector_search", label: "Vector search", path: "vector-search", icon: Search, group: "AI", layout: "padded", ready: true },
   { id: "features", label: "Feature tables", path: "features", icon: Table2, group: "AI", layout: "padded", ready: true },
   { id: "playground", label: "Playground", path: "playground", icon: MessageSquareText, group: "AI", layout: "padded", ready: true },
+  // Phase 16 (P16a): Q&A spaces - questions over curated data, answers run as the asker.
+  { id: "qa", label: "Q&A spaces", path: "qa", icon: MessagesSquare, group: "AI", layout: "padded", ready: true },
+  // Phase 16 (P16b): managed MCP servers - URLs, client configuration, tools preview.
+  { id: "mcp", label: "MCP servers", path: "mcp", icon: Plug, group: "AI", layout: "padded", ready: true },
+  // Phase 17 (P17a): agents served as endpoints, their evaluation and expert review.
+  { id: "agents", label: "Agents", path: "agents", icon: Bot, group: "AI", layout: "padded", ready: true },
+  { id: "evaluation", label: "Evaluation", path: "evaluation", icon: FlaskConical, group: "AI", layout: "padded", ready: true },
+  { id: "review", label: "Review app", path: "review", icon: ClipboardCheck, group: "AI", layout: "padded", ready: true },
   { id: "settings", label: "Settings", path: "settings", icon: Settings2, group: "Workspace", layout: "padded", ready: true },
 ];
 

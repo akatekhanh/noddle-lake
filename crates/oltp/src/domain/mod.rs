@@ -1,7 +1,9 @@
 //! Pure rules of operational Postgres: names, roles, LSNs, types, the
-//! pgoutput decoder and the change-feed planner. No I/O, no async.
+//! pgoutput decoder, the change-feed planner and (phase 17) online lookups.
+//! No I/O, no async.
 
 pub mod changes;
+pub mod lookup;
 pub mod lsn;
 pub mod names;
 pub mod pgoutput;

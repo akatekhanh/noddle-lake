@@ -1,7 +1,7 @@
 "use client";
 
 import { createContext, useContext, type ReactNode } from "react";
-import type { WorkspaceLevel } from "@/lib/api/types";
+import type { ProductId, WorkspaceLevel } from "@/lib/api/types";
 import { workspaceRoot } from "./areas";
 
 // The workspace of the current /w/<workspace>/ route. Areas build links
@@ -25,4 +25,22 @@ export function useWorkspaceRoute(): WorkspaceRoute {
 /** The route's workspace, or null outside the workspace console (shared components used by both consoles). */
 export function useOptionalWorkspaceRoute(): WorkspaceRoute | null {
   return useContext(WorkspaceContext);
+}
+
+/**
+ * The workspace console's selected product, its enabled products and the
+ * switch (product switcher state). `known` is false while the products are
+ * still loading (`enabled` is then a guess from the page); absent means known.
+ */
+export type WorkspaceProducts = { product: ProductId; enabled: ProductId[]; select: (product: ProductId) => void; known?: boolean };
+
+const ProductContext = createContext<WorkspaceProducts | null>(null);
+
+export function WorkspaceProductProvider({ value, children }: { value: WorkspaceProducts; children: ReactNode }) {
+  return <ProductContext.Provider value={value}>{children}</ProductContext.Provider>;
+}
+
+/** The selected product of the workspace console; null outside it. */
+export function useWorkspaceProduct(): WorkspaceProducts | null {
+  return useContext(ProductContext);
 }

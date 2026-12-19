@@ -12,6 +12,8 @@ import {
 export const SIGN_IN_PATH = "/sign-in";
 export const PLATFORM_ROOT = "/platform";
 export const PLATFORM_SIGN_IN_PATH = "/platform/sign-in";
+/** The account picker after a sign-in on the bare domain by a user of several accounts. */
+export const ACCOUNT_PICKER_PATH = "/sign-in/accounts";
 
 const PLATFORM_API = "/api/1.0/platform";
 

@@ -68,6 +68,21 @@ describe("suggestions", () => {
     expect(resolveRef(["orders"], none)).toBeNull();
   });
 
+  it("lists tables the caller may not read last, locked", () => {
+    const locked: Metadata = {
+      ...meta,
+      tables: () => [
+        { name: "audit", columns: [], locked: true },
+        { name: "orders", columns: [] },
+        { name: "archive", columns: [] },
+      ],
+    };
+    const items = suggest(at("SELECT * FROM demo.sales.")!, locked, none).items;
+    expect(items.map((i) => i.label)).toEqual(["orders", "archive", "audit"]);
+    expect(items[2]).toMatchObject({ locked: true, detail: "no SELECT" });
+    expect(items[0]!.locked).toBeUndefined();
+  });
+
   it("closes when the only match is already typed", () => {
     expect(labels("SELECT * FROM demo.sales.orders")).toEqual([]);
   });

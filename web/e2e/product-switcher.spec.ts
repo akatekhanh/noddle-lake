@@ -129,9 +129,10 @@ test("the AI gateway overview shows endpoints, limits, usage and provider connec
     const row = table.getByRole("row").filter({ hasText: name });
     await expect(row).toContainText("60 calls a minute per endpoint");
     await expect(row.getByRole("link", { name: `Gateway settings of ${name}` })).toHaveAttribute("href", `/w/${ws}/serving/${name}?tab=gateway`);
-    const requests = page.getByText("Requests 24 h", { exact: true }).first().locator("..");
-    await expect(requests).toContainText("1");
-    await expect(page.getByText("Tokens 24 h", { exact: true }).first().locator("..")).toContainText("12");
+    // The usage stat tiles: label, then the value.
+    const usage = page.getByRole("region", { name: "Usage, last 24 hours" });
+    await expect(usage).toContainText(/Requests 24 h\s*1(?!\d)/);
+    await expect(usage).toContainText(/Tokens 24 h\s*12(?!\d)/);
     await expect(page.getByText(/api\/1\.0\/ai\/v1/).first()).toBeVisible();
     const connections = page.getByRole("list", { name: "Provider connections" });
     await expect(connections).toContainText(connection);

@@ -56,7 +56,9 @@ describe("WorkflowDetail", () => {
     const { user } = renderWithProviders(<WorkflowDetail id={workflow.id} />, { url: `/w/default/workflows/${workflow.id}`, principal: "bob" });
     expect(await screen.findByRole("button", { name: "Run now" })).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Edit" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Pause" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Edit" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Pause" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Pause" })).toHaveAccessibleDescription("Pausing the trigger needs CAN_MANAGE on this workflow.");
     expect(screen.queryByRole("tab", { name: "Permissions" })).not.toBeInTheDocument();
     expect(await screen.findByText("No runs yet")).toBeInTheDocument();
     await user.click(screen.getByRole("tab", { name: "Settings" }));

@@ -38,12 +38,26 @@ pub trait UnitOfWork: CatalogUnitOfWork {
     fn oltp_daily(&mut self) -> &mut dyn super::OltpDailyRepository;
     /// Serving endpoints, vector search and feature tables (phase 10).
     fn ai(&mut self) -> &mut dyn super::AiRepository;
+    /// The workspace's AI function defaults (phase 14, migration 0038).
+    fn ai_functions(&mut self) -> &mut dyn super::AiFunctionRepository;
+    /// Dashboards of the calling workspace and their ACL (phase 15, migration 0040).
+    fn dashboards(&mut self) -> &mut dyn super::DashboardRepository;
+    /// Q&A spaces of the calling workspace and their ACL (phase 16, migration 0043).
+    fn qa_spaces(&mut self) -> &mut dyn super::QaSpaceRepository;
+    /// Evaluation datasets and runs (phase 17, migration 0046).
+    fn evaluations(&mut self) -> &mut dyn super::EvaluationRepository;
+    /// Quality monitors and their refreshes (phase 17, migration 0044).
+    fn quality_monitors(&mut self) -> &mut dyn super::QualityMonitorRepository;
     /// Users, service principals, secrets, roles and assignments (phase 9).
     fn identity(&mut self) -> &mut dyn super::IdentityRepository;
     /// Tokens, compute policies, secret scopes and their ACLs (phase 9).
     fn workspace_objects(&mut self) -> &mut dyn super::WorkspaceObjectRepository;
     /// Holders of the account_admin role (AC-ID-03).
     fn account_admins(&mut self) -> &mut dyn super::AccountAdminRepository;
+    /// Users by email and subject bindings (ADR-016, migration 0036).
+    fn sign_in(&mut self) -> &mut dyn super::SignInRepository;
+    /// Catalog search candidates (phase 14, migration 0039).
+    fn search(&mut self) -> &mut dyn super::SearchRepository;
 }
 
 /// The account's metastores (openapi MetastoreInfo).

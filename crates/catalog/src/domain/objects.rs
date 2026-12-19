@@ -120,6 +120,13 @@ pub enum ObjectSpec {
     ServiceCredential {
         role_arn: String,
     },
+    /// Phase 17 (P17c): a feature spec, a function securable with lookups
+    /// and on-demand functions instead of a SQL body (never callable).
+    FeatureSpec {
+        lookups: Vec<super::feature_spec::FeatureLookup>,
+        #[serde(default)]
+        functions: Vec<super::feature_spec::OnDemandFeature>,
+    },
 }
 
 impl ObjectSpec {
@@ -133,6 +140,7 @@ impl ObjectSpec {
             ObjectSpec::ExternalLocation { .. } => SecurableKind::ExternalLocation,
             ObjectSpec::Connection { .. } => SecurableKind::Connection,
             ObjectSpec::ServiceCredential { .. } => SecurableKind::ServiceCredential,
+            ObjectSpec::FeatureSpec { .. } => SecurableKind::Function,
         }
     }
 
@@ -201,6 +209,20 @@ pub struct ModelVersion {
     pub comment: Option<String>,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub created_by: String,
+    /// Phase 17: the definition of a version of kind agent (None for a
+    /// model's files).
+    pub agent: Option<super::agent::AgentConfig>,
+}
+
+impl ModelVersion {
+    /// `agent` or `model` (openapi ModelVersion.kind).
+    pub fn kind(&self) -> &'static str {
+        if self.agent.is_some() {
+            "agent"
+        } else {
+            "model"
+        }
+    }
 }
 
 /// A name an object may have (one level, no dots).

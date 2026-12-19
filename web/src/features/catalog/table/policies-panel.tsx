@@ -1,7 +1,6 @@
 "use client";
 
 import { Skeleton } from "@/components/kit";
-import { contract } from "@/generated/contract";
 import type { ColumnInfo } from "@/lib/api/types";
 import { useTablePolicies } from "../queries";
 import { QueryFailure } from "../shared/query-state";
@@ -10,10 +9,10 @@ import { ColumnMasksCard } from "./column-masks-card";
 import { PolicyEditor, type EditorTarget } from "./policy-editor";
 import { RowFilterCard } from "./row-filter-card";
 
-type Props = { table: string; columns: ColumnInfo[] | undefined };
+type Props = { table: string; columns: ColumnInfo[] | undefined; owner?: string };
 
 /** Row filter and column masks; reading or changing them needs MANAGE on the table. */
-export function PoliciesPanel({ table, columns }: Props) {
+export function PoliciesPanel({ table, columns, owner }: Props) {
   const policies = useTablePolicies(table);
   const { drawer, open, close } = useDrawer();
   const target = parseDrawer(drawer);
@@ -24,7 +23,10 @@ export function PoliciesPanel({ table, columns }: Props) {
         error={policies.error}
         onRetry={() => void policies.refetch()}
         what="table's policies"
-        privilege={contract.policies.managedBy}
+        privilege="MANAGE"
+        securable={table}
+        type="table"
+        owner={owner}
       />
     );
   }

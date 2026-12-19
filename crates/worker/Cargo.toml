@@ -18,7 +18,21 @@ path = "src/main.rs"
 anyhow.workspace = true
 thiserror.workspace = true
 serde_json.workspace = true
-duckdb = { version = "=1.20001.0", features = ["bundled"] }
+# vscalar + vscalar-arrow: the AI functions (ai_sql) as Arrow scalar
+# functions; arrow is already a dependency of duckdb (re-exported).
+duckdb = { version = "=1.20001.0", features = ["bundled", "vscalar", "vscalar-arrow"] }
+# ai_sql: statement rewrites (same version as lake-query-gateway) and the
+# AI gateway client.
+sqlparser = { version = "0.59", features = ["visitor"] }
+serde.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+
+[dev-dependencies]
+# tests/quality_metrics.rs: the quality monitor refresh SQL (rendered by
+# lake-catalog's domain::monitor) golden-tested on this DuckDB build.
+lake-catalog = { path = "../catalog" }
+chrono.workspace = true
 
 [lints]
 workspace = true

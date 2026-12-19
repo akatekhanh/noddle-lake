@@ -7,6 +7,7 @@
 pub mod billing_config;
 pub mod grpc;
 pub mod http;
+pub mod identity_provider;
 pub mod openfga;
 pub mod payments;
 pub mod platform_link;

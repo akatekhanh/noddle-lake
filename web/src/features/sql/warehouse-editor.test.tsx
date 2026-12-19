@@ -68,16 +68,37 @@ describe("SQL editor on a warehouse", () => {
     expect(computeState().computes.find((c) => c.id === warehouse.id)!.state).toBe("running");
   });
 
-  it("shows a refused table in the spec's words", async () => {
+  it("marks a table without SELECT before it runs, runs anyway, and names it when the server refuses", async () => {
     seedWarehouse();
-    warehouseState().next = { error: { error_code: "PERMISSION_DENIED", message: "PERMISSION_DENIED: no SELECT on sales.raw.orders" } };
+    // Owned by bob, no grant to the caller: listed, but no SELECT.
+    seedCatalog("sales", "bob");
+    seedSchema("sales", "raw", "bob");
+    seedTable("sales", "raw", "orders", "bob");
+    warehouseState().next = { error: { error_code: "PERMISSION_DENIED", message: "PERMISSION_DENIED: you do not have SELECT on this table." } };
     const { user } = renderWithProviders(<SqlWorkbench />, { url: URL });
     await ready();
     await typeSql("SELECT * FROM sales.raw.orders");
+    expect(await screen.findByText("1 table without access", {}, { timeout: 3000 })).toBeInTheDocument();
+    expect(document.querySelector(".cm-lintRange-warning")).toHaveTextContent("sales.raw.orders");
     await user.click(screen.getByRole("button", { name: "Run" }));
-    const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("Permission denied");
-    expect(alert).toHaveTextContent("you do not have SELECT on this table.");
+    const alert = await screen.findByRole("alert", { name: "Permission denied" });
+    expect(await within(alert).findByText("You don't have SELECT on sales.raw.orders")).toBeInTheDocument();
+    expect(within(alert).getByText("Ask its owner bob or a catalog admin.")).toBeInTheDocument();
+    expect(within(alert).getByRole("link", { name: "Open sales.raw.orders in Catalog explorer" })).toBeInTheDocument();
+    // The server's own words stay in a disclosure.
+    expect(within(alert).getByText("Server message")).toBeInTheDocument();
+    expect(within(alert).getByText("PERMISSION_DENIED: you do not have SELECT on this table.")).not.toBeVisible();
+    expect(warehouseState().executes).toHaveLength(1);
+  });
+
+  it("marks a table the caller cannot resolve as an error", async () => {
+    seedWarehouse();
+    renderWithProviders(<SqlWorkbench />, { url: URL });
+    await ready();
+    await typeSql("SELECT * FROM demo.sales.secret");
+    expect(await screen.findByText("1 table without access", {}, { timeout: 3000 })).toBeInTheDocument();
+    expect(document.querySelector(".cm-lintRange-error")).toHaveTextContent("demo.sales.secret");
+    expect(document.querySelector(".cm-lint-marker-error")).not.toBeNull();
   });
 
   it("lists only warehouses the caller can use", async () => {

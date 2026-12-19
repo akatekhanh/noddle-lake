@@ -36,15 +36,15 @@ describe("CatalogsOverview paging", () => {
     expect(await screen.findByText("cat_000")).toBeInTheDocument();
     expect(requests).toHaveLength(1);
     expect(requests[0]!.get("max_results")).toBe("50");
-    expect(screen.getByText("50+")).toBeInTheDocument();
-    expect(screen.getByText("5+")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Catalogs\s*50\+/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Isolated\s*5\+/ })).toBeInTheDocument();
     expect(screen.getByText("50 catalogs loaded, more on the server")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Load more" }));
     expect(await screen.findByText("100 catalogs loaded, more on the server")).toBeInTheDocument();
     expect(requests[1]!.get("page_token")).toBe("50");
     await user.click(screen.getByRole("button", { name: "Load more" }));
-    expect(await screen.findByText("120")).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: /^Catalogs\s*120\b/ })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
     expect(requests).toHaveLength(3);
   });

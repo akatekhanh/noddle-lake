@@ -7,12 +7,19 @@
 //!
 //! Output is read line by line and reduced to counts and the export schema;
 //! row values are dropped as they arrive.
+//!
+//! A sql job calling AI functions (phase 14) also gets LAKE_AI_GATEWAY_URL
+//! (this plane's AI gateway - the one address its sandbox's egress opens),
+//! LAKE_AI_TOKEN (the run-as principal's data token) and LAKE_AI_DEFAULTS;
+//! its `ai_progress` lines (stderr) and `ai_usage` line (stdout) are read
+//! as counts and nothing else of stderr is kept.
 
+use crate::domain::ai::AiUsage;
 use crate::domain::job::WorkerLimits;
 use crate::domain::serving::SourceColumn;
 use crate::ports::{
-    CancelSignal, DescribeRun, ExportReport, ExportRun, SqlReport, SqlRun, TargetState, Worker,
-    WorkerError, WorkerErrorKind,
+    AiRun, CancelSignal, DescribeRun, ExportReport, ExportRun, SqlReport, SqlRun, TargetState,
+    Worker, WorkerError, WorkerErrorKind,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -20,6 +27,10 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
+use tokio::sync::mpsc::UnboundedSender;
+
+#[path = "worker_ai.rs"]
+mod ai_io;
 
 /// Variables a worker may inherit; everything else is dropped.
 const INHERITED: &[&str] = &["PATH", "HOME", "TMPDIR", "RUST_LOG"];
@@ -29,6 +40,9 @@ pub struct ProcessWorker {
     /// Iceberg REST base of the metastore.
     endpoint: String,
     extension_dir: Option<PathBuf>,
+    /// This data plane's AI gateway (LAKE_AI_GATEWAY_URL), for sql jobs
+    /// calling AI functions; None: their functions say it is missing.
+    ai_gateway_url: Option<String>,
 }
 
 /// One worker process to start.
@@ -38,6 +52,8 @@ struct Launch {
     input: Option<Vec<u8>>,
     /// Read schema and metadata rows (export and describe runs).
     export: bool,
+    /// Where the worker's AI counts go (sql jobs calling AI functions).
+    ai_events: Option<UnboundedSender<AiUsage>>,
 }
 
 /// What one worker run printed, reduced.
@@ -52,6 +68,10 @@ struct Reduced {
     properties: BTreeMap<String, String>,
     attempts: u32,
     error: Option<(String, String)>,
+    /// The counts of the worker's final `ai_usage` line.
+    ai_final: Option<AiUsage>,
+    /// The counts of an evaluation run's last line (phase 17).
+    evaluation: Option<Value>,
 }
 
 impl Reduced {
@@ -72,6 +92,10 @@ impl Reduced {
                 let kind = value["kind"].as_str().unwrap_or("failed").to_string();
                 let message = value["message"].as_str().unwrap_or_default();
                 self.error = Some((kind, error_category(message)));
+            }
+            Some(crate::domain::ai::USAGE_EVENT) => self.ai_final = AiUsage::from_line(&value),
+            Some(crate::domain::evaluation::EVALUATION_EVENT) => {
+                self.evaluation = crate::domain::evaluation::summary(&value);
             }
             _ => {}
         }
@@ -143,7 +167,14 @@ impl ProcessWorker {
             bin,
             endpoint,
             extension_dir,
+            ai_gateway_url: None,
         }
+    }
+
+    /// The AI gateway sql jobs calling AI functions reach (phase 14).
+    pub fn with_ai_gateway(mut self, url: &str) -> Self {
+        self.ai_gateway_url = Some(url.trim_end_matches('/').to_string()).filter(|u| !u.is_empty());
+        self
     }
 
     /// One worker process for one job, with its compute's limits and tag.
@@ -200,9 +231,13 @@ impl ProcessWorker {
             mut cmd,
             input,
             export,
+            ai_events,
         } = launch;
         if input.is_some() {
             cmd.stdin(Stdio::piped());
+        }
+        if ai_events.is_some() {
+            cmd.stderr(Stdio::piped());
         }
         let mut child = cmd
             .spawn()
@@ -210,11 +245,24 @@ impl ProcessWorker {
         if let Some(input) = input {
             feed_stdin(&mut child, input)?;
         }
+        let progress = match (child.stderr.take(), &ai_events) {
+            (Some(stderr), Some(tx)) => {
+                Some(tokio::spawn(ai_io::read_progress(stderr, tx.clone())))
+            }
+            _ => None,
+        };
         let reduced = read_until_exit(&mut child, cancel, export).await?;
         let status = child
             .wait()
             .await
             .map_err(|_| crashed("lost the worker process"))?;
+        // Progress lines first, then the final counts: they go out last.
+        if let Some(task) = progress {
+            let _ = task.await;
+        }
+        if let (Some(tx), Some(usage)) = (&ai_events, reduced.ai_final) {
+            let _ = tx.send(usage);
+        }
         if status.success() {
             Ok(reduced)
         } else {
@@ -276,9 +324,15 @@ async fn read_until_exit(
     }
 }
 
-#[async_trait::async_trait]
-impl Worker for ProcessWorker {
-    async fn run_sql(&self, run: &SqlRun, cancel: CancelSignal) -> Result<SqlReport, WorkerError> {
+impl ProcessWorker {
+    /// One sql run; with `ai`, the worker reaches the AI gateway and its
+    /// counts go to `ai.events`.
+    async fn sql(
+        &self,
+        run: &SqlRun,
+        ai: Option<&AiRun>,
+        cancel: CancelSignal,
+    ) -> Result<SqlReport, WorkerError> {
         let target = (
             run.catalog.as_str(),
             run.token.expose(),
@@ -289,10 +343,14 @@ impl Worker for ProcessWorker {
         if run.transaction {
             cmd.arg("--transaction");
         }
+        if let Some(ai) = ai {
+            ai_io::env(&mut cmd, self.ai_gateway_url.as_deref(), ai);
+        }
         let launch = Launch {
             cmd,
             input: Some(statements_input(&run.statements)),
             export: false,
+            ai_events: ai.map(|a| a.events.clone()),
         };
         let reduced = self.run(launch, &run.work_dir, cancel).await?;
         // One count per statement, 0 for one that returned no rows.
@@ -308,6 +366,49 @@ impl Worker for ProcessWorker {
             attempts: reduced.attempts.max(1),
             row_counts,
         })
+    }
+}
+
+#[async_trait::async_trait]
+impl Worker for ProcessWorker {
+    async fn run_sql(&self, run: &SqlRun, cancel: CancelSignal) -> Result<SqlReport, WorkerError> {
+        self.sql(run, None, cancel).await
+    }
+
+    async fn run_sql_ai(
+        &self,
+        run: &SqlRun,
+        ai: &AiRun,
+        cancel: CancelSignal,
+    ) -> Result<SqlReport, WorkerError> {
+        self.sql(run, Some(ai), cancel).await
+    }
+
+    async fn run_evaluation(
+        &self,
+        run: &SqlRun,
+        ai: &AiRun,
+        cancel: CancelSignal,
+    ) -> Result<Value, WorkerError> {
+        let target = (
+            run.catalog.as_str(),
+            run.token.expose(),
+            run.work_dir.as_path(),
+        );
+        let mut cmd = self.limited(target, &run.limits);
+        cmd.arg("--sql-stdin")
+            .env(crate::domain::evaluation::EVALUATION_ENV, "1");
+        ai_io::env(&mut cmd, self.ai_gateway_url.as_deref(), ai);
+        let launch = Launch {
+            cmd,
+            input: Some(statements_input(&run.statements)),
+            export: false,
+            ai_events: None,
+        };
+        let reduced = self.run(launch, &run.work_dir, cancel).await?;
+        reduced
+            .evaluation
+            .ok_or_else(|| crashed("the evaluation reported no counts"))
     }
 
     async fn export(
@@ -329,6 +430,7 @@ impl Worker for ProcessWorker {
             cmd,
             input: None,
             export: true,
+            ai_events: None,
         };
         let reduced = self.run(launch, &run.work_dir, cancel).await?;
         let row_count = reduced
@@ -339,7 +441,6 @@ impl Worker for ProcessWorker {
             row_count,
         })
     }
-
     async fn describe(
         &self,
         run: &DescribeRun,
@@ -353,6 +454,7 @@ impl Worker for ProcessWorker {
             cmd,
             input: None,
             export: true,
+            ai_events: None,
         };
         let reduced = self.run(launch, &run.work_dir, cancel).await?;
         Ok(TargetState {
@@ -367,62 +469,5 @@ impl Worker for ProcessWorker {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn statements_go_in_as_one_json_array() {
-        let input = statements_input(&["SELECT 'it''s'".into(), "SELECT 2".into()]);
-        let parsed: Vec<String> = serde_json::from_slice(&input).unwrap();
-        assert_eq!(parsed, vec!["SELECT 'it''s'", "SELECT 2"]);
-    }
-
-    #[test]
-    fn categories_never_carry_values() {
-        assert_eq!(
-            error_category(
-                "job failed: Conversion Error: Could not convert string 'secret' to INT32"
-            ),
-            "Conversion Error"
-        );
-        assert_eq!(
-            error_category("session step lake failed: HTTP 403"),
-            "session step lake failed"
-        );
-        assert_eq!(error_category("value 'secret' is wrong"), "error");
-    }
-
-    #[test]
-    fn reduces_rows_to_counts_and_reads_the_export_schema() {
-        let mut r = Reduced {
-            export: true,
-            ..Reduced::default()
-        };
-        for line in [
-            r#"{"stmt":0,"row":{"column_name":"id","column_type":"INTEGER","null":"YES"}}"#,
-            r#"{"stmt":1,"row":{"row_count":3}}"#,
-            r#"{"stmt":1,"row":{"key":"noddle.change-feed.lsn","value":"0/2A"}}"#,
-            r#"{"stmt":2,"row":{"Count":3}}"#,
-            r#"{"event":"done","attempts":2}"#,
-        ] {
-            r.absorb(line);
-        }
-        assert_eq!(r.schema.len(), 1);
-        assert!(r.schema[0].nullable);
-        assert_eq!(r.exported_rows, Some(3));
-        assert_eq!(r.properties["noddle.change-feed.lsn"], "0/2A");
-        assert_eq!(r.attempts, 2);
-        assert_eq!(r.row_counts.get(&2), Some(&1));
-    }
-
-    #[test]
-    fn a_transient_worker_error_keeps_its_kind() {
-        let mut r = Reduced::default();
-        r.absorb(
-            r#"{"event":"error","kind":"transient","message":"job failed: TransactionContext Error: Failed to commit"}"#,
-        );
-        let e = r.failure();
-        assert_eq!(e.kind, WorkerErrorKind::Transient);
-        assert_eq!(e.category, "TransactionContext Error");
-    }
-}
+#[path = "worker_tests.rs"]
+mod tests;

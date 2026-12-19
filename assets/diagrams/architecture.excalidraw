@@ -24,10 +24,10 @@
    "roundness": null,
    "seed": 11001,
    "version": 2,
-   "versionNonce": 574322568,
+   "versionNonce": 182444451,
    "isDeleted": false,
    "boundElements": null,
-   "updated": 1797134410812,
+   "updated": 1797697354698,
    "link": null,
    "locked": false,
    "text": "Noddle Lake - architecture",
@@ -61,10 +61,10 @@
    "roundness": null,
    "seed": 11002,
    "version": 2,
-   "versionNonce": 1258267896,
+   "versionNonce": 2093137421,
    "isDeleted": false,
    "boundElements": null,
-   "updated": 1797134410812,
+   "updated": 1797697354698,
    "link": null,
    "locked": false,
    "text": "solid = request      dashed = outbound-only connection      details: contracts/architecture.yaml",
@@ -100,10 +100,10 @@
    },
    "seed": 11003,
    "version": 2,
-   "versionNonce": 569591432,
+   "versionNonce": 878294339,
    "isDeleted": false,
    "boundElements": null,
-   "updated": 1797134410812,
+   "updated": 1797697354698,
    "link": null,
    "locked": false
   },
@@ -128,10 +128,10 @@
    "roundness": null,
    "seed": 11004,
    "version": 2,
-   "versionNonce": 514868728,
+   "versionNonce": 523859053,
    "isDeleted": false,
    "boundElements": null,
-   "updated": 1797134410812,
+   "updated": 1797697354698,
    "link": null,
    "locked": false,
    "text": "PLATFORM CONTROL PLANE - manages every tenant account",
@@ -167,15 +167,15 @@
    },
    "seed": 11005,
    "version": 2,
-   "versionNonce": 400110984,
+   "versionNonce": 580392163,
    "isDeleted": false,
    "boundElements": [
     {
      "type": "text",
-     "id": "QrvBWWb0kzLZYB5idYMM8"
+     "id": "6AKi7xdXeKuczdgjc-VkT"
     }
    ],
-   "updated": 1797134410812,
+   "updated": 1797697354698,
    "link": null,
    "locked": false
   },
@@ -202,15 +202,15 @@
    },
    "seed": 11006,
    "version": 2,
-   "versionNonce": 1436862200,
+   "versionNonce": 38428365,
    "isDeleted": false,
    "boundElements": [
     {
      "type": "text",
-     "id": "vRL2XBPEdKBXDZFsOuask"
+     "id": "slD1fEzQhPTV_PMFXZ0Dc"
     }
    ],
-   "updated": 1797134410812,
+   "updated": 1797697354698,
    "link": null,
    "locked": false
   },
@@ -237,10 +237,10 @@
    },
    "seed": 11007,
    "version": 2,
-   "versionNonce": 1495876744,
+   "versionNonce": 1697218691,
    "isDeleted": false,
    "boundElements": null,
-   "updated": 1797134410812,
+   "updated": 1797697354698,
    "link": null,
    "locked": false
   },
@@ -265,10 +265,10 @@
    "roundness": null,
    "seed": 11008,
    "version": 2,
-   "versionNonce": 476129272,
+   "versionNonce": 2089745709,
    "isDeleted": false,
    "boundElements": null,
-   "updated": 1797134410812,
+   "updated": 1797697354698,
    "link": null,
    "locked": false,
    "text": "CONTROL PLANE - one per tenant account",
@@ -304,15 +304,15 @@
    },
    "seed": 11009,
    "version": 2,
-   "versionNonce": 866087816,
+   "versionNonce": 365721635,
    "isDeleted": false,
    "boundElements": [
     {
      "type": "text",
-     "id": "RsshwzJZ4uxY_iAkDGjQc"
+     "id": "9P7DVsruv3Kcu7i3mchpS"
     }
    ],
-   "updated": 1797134410812,
+   "updated": 1797697354698,
    "link": null,
    "locked": false
   },
@@ -339,15 +339,15 @@
    },
    "seed": 11010,
    "version": 2,
-   "versionNonce": 1860790520,
+   "versionNonce": 1433456525,
    "isDeleted": false,
    "boundElements": [
     {
      "type": "text",
-     "id": "Gtrqgp8cnP-Y_m40WHCRz"
+     "id": "jvvC9SG6yZmIAG-qLYbl5"
     }
    ],
-   "updated": 1797134410812,
+   "updated": 1797697354698,
    "link": null,
    "locked": false
   },
@@ -374,15 +374,15 @@
    },
    "seed": 11011,
    "version": 2,
-   "versionNonce": 1568129672,
+   "versionNonce": 309296067,
    "isDeleted": false,
    "boundElements": [
     {
      "type": "text",
-     "id": "wQXTs-Ezu_dXFUFa5XQiO"
+     "id": "N58FH1RiwXqcOHnUoGWxM"
     }
    ],
-   "updated": 1797134410812,
+   "updated": 1797697354698,
    "link": null,
    "locked": false
   },
@@ -409,15 +409,15 @@
    },
    "seed": 11012,
    "version": 2,
-   "versionNonce": 683772408,
+   "versionNonce": 724129261,
    "isDeleted": false,
    "boundElements": [
     {
      "type": "text",
-     "id": "ToLbEbF44tHUDc3p0TYsk"
+     "id": "jdRR1kGEIiXyQ85tA_ck9"
     }
    ],
-   "updated": 1797134410812,
+   "updated": 1797697354698,
    "link": null,
    "locked": false
   },
@@ -444,15 +444,15 @@
    },
    "seed": 11013,
    "version": 2,
-   "versionNonce": 1701720456,
+   "versionNonce": 1999702883,
    "isDeleted": false,
    "boundElements": [
     {
      "type": "text",
-     "id": "Sc9nbSj3_VgrnvbkgSnmt"
+     "id": "99XJsxpuhkzaD-jH2CUIB"
     }
    ],
-   "updated": 1797134410812,
+   "updated": 1797697354698,
    "link": null,
    "locked": false
   },
@@ -479,15 +479,15 @@
    },
    "seed": 11014,
    "version": 2,
-   "versionNonce": 351111928,
+   "versionNonce": 415371341,
    "isDeleted": false,
    "boundElements": [
     {
      "type": "text",
-     "id": "kYflTeN4yif9NC_eGReUH"
+     "id": "se0bzYN0PBwP3ACWQxZDD"
     }
    ],
-   "updated": 1797134410812,
+   "updated": 1797697354698,
    "link": null,
    "locked": false
   },
@@ -514,15 +514,15 @@
    },
    "seed": 11015,
    "version": 2,
-   "versionNonce": 582926472,
+   "versionNonce": 1482663683,
    "isDeleted": false,
    "boundElements": [
     {
      "type": "text",
-     "id": "PtbO87VRNrDwPVfAkkJ5j"
+     "id": "1_SBf-iBbweDs1d04K23D"
     }
    ],
-   "updated": 1797134410812,
+   "updated": 1797697354698,
    "link": null,
    "locked": false
   },
@@ -549,10 +549,10 @@
    },
    "seed": 11016,
    "version": 2,
-   "versionNonce": 2112973816,
+   "versionNonce": 471105197,
    "isDeleted": false,
    "boundElements": null,
-   "updated": 1797134410812,
+   "updated": 1797697354698,
    "link": null,
    "locked": false
   },
@@ -577,10 +577,10 @@
    "roundness": null,
    "seed": 11017,
    "version": 2,
-   "versionNonce": 623210376,
+   "versionNonce": 1014615715,
    "isDeleted": false,
    "boundElements": null,
-   "updated": 1797134410812,
+   "updated": 1797697354698,
    "link": null,
    "locked": false,
    "text": "DATA PLANE",
@@ -616,15 +616,15 @@
    },
    "seed": 11018,
    "version": 2,
-   "versionNonce": 1037118712,
+   "versionNonce": 1003102477,
    "isDeleted": false,
    "boundElements": [
     {
      "type": "text",
-     "id": "SnyLCsYYMoqLssdpLNZsL"
+     "id": "IRxxFPiO6IZ8p5lZ4A3Qk"
     }
    ],
-   "updated": 1797134410812,
+   "updated": 1797697354698,
    "link": null,
    "locked": false
   },
@@ -651,15 +651,15 @@
    },
    "seed": 11019,
    "version": 2,
-   "versionNonce": 618544776,
+   "versionNonce": 1445855811,
    "isDeleted": false,
    "boundElements": [
     {
      "type": "text",
-     "id": "nugp1nqMsV8wzrG7Und6b"
+     "id": "XcM9ykaIJbh2S_h_XnTLc"
     }
    ],
-   "updated": 1797134410812,
+   "updated": 1797697354698,
    "link": null,
    "locked": false
   },
@@ -686,15 +686,15 @@
    },
    "seed": 11020,
    "version": 2,
-   "versionNonce": 1309724152,
+   "versionNonce": 1834776429,
    "isDeleted": false,
    "boundElements": [
     {
      "type": "text",
-     "id": "ginexx6cNZP-T_udIOu2R"
+     "id": "-sWvZMRHbteOL0cpf7UKf"
     }
    ],
-   "updated": 1797134410812,
+   "updated": 1797697354698,
    "link": null,
    "locked": false
   },
@@ -721,15 +721,15 @@
    },
    "seed": 11021,
    "version": 2,
-   "versionNonce": 1923427720,
+   "versionNonce": 2119877091,
    "isDeleted": false,
    "boundElements": [
     {
      "type": "text",
-     "id": "bZFYMSPWbmu9VZ4OFfc62"
+     "id": "aa5vaGbeyJF7pAZeX46hn"
     }
    ],
-   "updated": 1797134410812,
+   "updated": 1797697354698,
    "link": null,
    "locked": false
   },
@@ -756,15 +756,15 @@
    },
    "seed": 11022,
    "version": 2,
-   "versionNonce": 1471434488,
+   "versionNonce": 991232461,
    "isDeleted": false,
    "boundElements": [
     {
      "type": "text",
-     "id": "Sh1CqJVx3Q_Jp4AVHFcjS"
+     "id": "bFtb9ooioJ9qaOMEIRp4I"
     }
    ],
-   "updated": 1797134410812,
+   "updated": 1797697354698,
    "link": null,
    "locked": false
   },
@@ -791,15 +791,15 @@
    },
    "seed": 11023,
    "version": 2,
-   "versionNonce": 1739996296,
+   "versionNonce": 1846447491,
    "isDeleted": false,
    "boundElements": [
     {
      "type": "text",
-     "id": "sfA3qnuNty9T7-Mum8seO"
+     "id": "6pJH46uMl0_xmGg9SHkDd"
     }
    ],
-   "updated": 1797134410812,
+   "updated": 1797697354698,
    "link": null,
    "locked": false
   },
@@ -826,15 +826,15 @@
    },
    "seed": 11024,
    "version": 2,
-   "versionNonce": 1128247288,
+   "versionNonce": 705511469,
    "isDeleted": false,
    "boundElements": [
     {
      "type": "text",
-     "id": "HchR9rM5uhhfWbzYhjVcb"
+     "id": "dW7_qxg7vrj77JN_7pDkM"
     }
    ],
-   "updated": 1797134410812,
+   "updated": 1797697354698,
    "link": null,
    "locked": false
   },
@@ -861,10 +861,10 @@
    },
    "seed": 11025,
    "version": 2,
-   "versionNonce": 1439525768,
+   "versionNonce": 948430115,
    "isDeleted": false,
    "boundElements": null,
-   "updated": 1797134410812,
+   "updated": 1797697354698,
    "link": null,
    "locked": false
   },
@@ -889,10 +889,10 @@
    "roundness": null,
    "seed": 11026,
    "version": 2,
-   "versionNonce": 1219948792,
+   "versionNonce": 1613673101,
    "isDeleted": false,
    "boundElements": null,
-   "updated": 1797134410812,
+   "updated": 1797697354698,
    "link": null,
    "locked": false,
    "text": "STORAGE",
@@ -928,15 +928,15 @@
    },
    "seed": 11027,
    "version": 2,
-   "versionNonce": 1999026824,
+   "versionNonce": 87378115,
    "isDeleted": false,
    "boundElements": [
     {
      "type": "text",
-     "id": "NGZ7TJcj7QvcgUBBkkQuF"
+     "id": "OWCWlaHP5ZFEehsbHedO4"
     }
    ],
-   "updated": 1797134410812,
+   "updated": 1797697354698,
    "link": null,
    "locked": false
   },
@@ -961,10 +961,10 @@
    "roundness": null,
    "seed": 11028,
    "version": 2,
-   "versionNonce": 2141065720,
+   "versionNonce": 171104493,
    "isDeleted": false,
    "boundElements": null,
-   "updated": 1797134410812,
+   "updated": 1797697354698,
    "link": null,
    "locked": false,
    "points": [
@@ -1005,10 +1005,10 @@
    "roundness": null,
    "seed": 11029,
    "version": 2,
-   "versionNonce": 1585326472,
+   "versionNonce": 162871395,
    "isDeleted": false,
    "boundElements": null,
-   "updated": 1797134410812,
+   "updated": 1797697354698,
    "link": null,
    "locked": false,
    "points": [
@@ -1049,10 +1049,10 @@
    "roundness": null,
    "seed": 11030,
    "version": 2,
-   "versionNonce": 1861817080,
+   "versionNonce": 27472717,
    "isDeleted": false,
    "boundElements": null,
-   "updated": 1797134410812,
+   "updated": 1797697354698,
    "link": null,
    "locked": false,
    "points": [
@@ -1093,10 +1093,10 @@
    "roundness": null,
    "seed": 11031,
    "version": 2,
-   "versionNonce": 1729083528,
+   "versionNonce": 1138111491,
    "isDeleted": false,
    "boundElements": null,
-   "updated": 1797134410812,
+   "updated": 1797697354698,
    "link": null,
    "locked": false,
    "points": [
@@ -1137,10 +1137,10 @@
    "roundness": null,
    "seed": 11032,
    "version": 2,
-   "versionNonce": 491516920,
+   "versionNonce": 853098925,
    "isDeleted": false,
    "boundElements": null,
-   "updated": 1797134410812,
+   "updated": 1797697354698,
    "link": null,
    "locked": false,
    "points": [
@@ -1181,10 +1181,10 @@
    "roundness": null,
    "seed": 11033,
    "version": 2,
-   "versionNonce": 613902216,
+   "versionNonce": 1939258275,
    "isDeleted": false,
    "boundElements": null,
-   "updated": 1797134410812,
+   "updated": 1797697354698,
    "link": null,
    "locked": false,
    "points": [
@@ -1225,10 +1225,10 @@
    "roundness": null,
    "seed": 11034,
    "version": 2,
-   "versionNonce": 547009784,
+   "versionNonce": 1123976205,
    "isDeleted": false,
    "boundElements": null,
-   "updated": 1797134410812,
+   "updated": 1797697354698,
    "link": null,
    "locked": false,
    "points": [
@@ -1269,10 +1269,10 @@
    "roundness": null,
    "seed": 11035,
    "version": 2,
-   "versionNonce": 1397831304,
+   "versionNonce": 1428508483,
    "isDeleted": false,
    "boundElements": null,
-   "updated": 1797134410812,
+   "updated": 1797697354698,
    "link": null,
    "locked": false,
    "text": "UC + Iceberg REST",
@@ -1306,10 +1306,10 @@
    "roundness": null,
    "seed": 11036,
    "version": 2,
-   "versionNonce": 778655224,
+   "versionNonce": 1980529261,
    "isDeleted": false,
    "boundElements": null,
-   "updated": 1797134410812,
+   "updated": 1797697354698,
    "link": null,
    "locked": false,
    "points": [
@@ -1350,10 +1350,10 @@
    "roundness": null,
    "seed": 11037,
    "version": 2,
-   "versionNonce": 1207510408,
+   "versionNonce": 450916067,
    "isDeleted": false,
    "boundElements": null,
-   "updated": 1797134410812,
+   "updated": 1797697354698,
    "link": null,
    "locked": false,
    "text": "load table + vended creds",
@@ -1387,10 +1387,10 @@
    "roundness": null,
    "seed": 11038,
    "version": 2,
-   "versionNonce": 733730552,
+   "versionNonce": 1422697677,
    "isDeleted": false,
    "boundElements": null,
-   "updated": 1797134410812,
+   "updated": 1797697354698,
    "link": null,
    "locked": false,
    "points": [
@@ -1431,10 +1431,10 @@
    "roundness": null,
    "seed": 11039,
    "version": 2,
-   "versionNonce": 1607152776,
+   "versionNonce": 659987075,
    "isDeleted": false,
    "boundElements": null,
-   "updated": 1797134410812,
+   "updated": 1797697354698,
    "link": null,
    "locked": false,
    "text": "authorize + rewrite",
@@ -1468,10 +1468,10 @@
    "roundness": null,
    "seed": 11040,
    "version": 2,
-   "versionNonce": 1024866296,
+   "versionNonce": 316179245,
    "isDeleted": false,
    "boundElements": null,
-   "updated": 1797134410812,
+   "updated": 1797697354698,
    "link": null,
    "locked": false,
    "points": [
@@ -1512,10 +1512,10 @@
    "roundness": null,
    "seed": 11041,
    "version": 2,
-   "versionNonce": 1887658888,
+   "versionNonce": 122049059,
    "isDeleted": false,
    "boundElements": null,
-   "updated": 1797134410812,
+   "updated": 1797697354698,
    "link": null,
    "locked": false,
    "text": "scoped creds",
@@ -1549,10 +1549,10 @@
    "roundness": null,
    "seed": 11042,
    "version": 2,
-   "versionNonce": 1450998008,
+   "versionNonce": 882480525,
    "isDeleted": false,
    "boundElements": null,
-   "updated": 1797134410812,
+   "updated": 1797697354698,
    "link": null,
    "locked": false,
    "points": [
@@ -1593,10 +1593,10 @@
    "roundness": null,
    "seed": 11043,
    "version": 2,
-   "versionNonce": 945664648,
+   "versionNonce": 731780547,
    "isDeleted": false,
    "boundElements": null,
-   "updated": 1797134410812,
+   "updated": 1797697354698,
    "link": null,
    "locked": false,
    "text": "reads",
@@ -1630,10 +1630,10 @@
    "roundness": null,
    "seed": 11044,
    "version": 2,
-   "versionNonce": 1265801720,
+   "versionNonce": 1967741933,
    "isDeleted": false,
    "boundElements": null,
-   "updated": 1797134410812,
+   "updated": 1797697354698,
    "link": null,
    "locked": false,
    "points": [
@@ -1674,10 +1674,10 @@
    "roundness": null,
    "seed": 11045,
    "version": 2,
-   "versionNonce": 1310073224,
+   "versionNonce": 1669096803,
    "isDeleted": false,
    "boundElements": null,
-   "updated": 1797134410812,
+   "updated": 1797697354698,
    "link": null,
    "locked": false,
    "text": "outbound only\nmTLS on :443\nnever inbound",
@@ -1711,10 +1711,10 @@
    "roundness": null,
    "seed": 11046,
    "version": 2,
-   "versionNonce": 1593613048,
+   "versionNonce": 1827755597,
    "isDeleted": false,
    "boundElements": null,
-   "updated": 1797134410812,
+   "updated": 1797697354698,
    "link": null,
    "locked": false,
    "points": [
@@ -1763,10 +1763,10 @@
    "roundness": null,
    "seed": 11047,
    "version": 2,
-   "versionNonce": 283685000,
+   "versionNonce": 372228355,
    "isDeleted": false,
    "boundElements": null,
-   "updated": 1797134410812,
+   "updated": 1797697354698,
    "link": null,
    "locked": false,
    "text": "synced tables",
@@ -1800,10 +1800,10 @@
    "roundness": null,
    "seed": 11048,
    "version": 2,
-   "versionNonce": 1402895352,
+   "versionNonce": 1986725037,
    "isDeleted": false,
    "boundElements": null,
-   "updated": 1797134410812,
+   "updated": 1797697354698,
    "link": null,
    "locked": false,
    "text": "In hybrid and BYOC the data plane and storage run in the customer's account; table data, query results, M2 metadata and storage credentials never leave it (P-BOUNDARY-01).",
@@ -1817,7 +1817,7 @@
    "lineHeight": 1.25
   },
   {
-   "id": "QrvBWWb0kzLZYB5idYMM8",
+   "id": "6AKi7xdXeKuczdgjc-VkT",
    "type": "text",
    "x": 921.13671875,
    "y": 176,
@@ -1835,12 +1835,12 @@
    "frameId": null,
    "index": "am",
    "roundness": null,
-   "seed": 412180360,
+   "seed": 1026992291,
    "version": 3,
-   "versionNonce": 333061768,
+   "versionNonce": 1121793603,
    "isDeleted": false,
    "boundElements": null,
-   "updated": 1797134410814,
+   "updated": 1797697354699,
    "link": null,
    "locked": false,
    "text": "fleet controller\nreleases, health",
@@ -1854,7 +1854,7 @@
    "lineHeight": 1.25
   },
   {
-   "id": "vRL2XBPEdKBXDZFsOuask",
+   "id": "slD1fEzQhPTV_PMFXZ0Dc",
    "type": "text",
    "x": 1162.46484375,
    "y": 176,
@@ -1872,12 +1872,12 @@
    "frameId": null,
    "index": "an",
    "roundness": null,
-   "seed": 625749640,
+   "seed": 507485251,
    "version": 3,
-   "versionNonce": 1162014200,
+   "versionNonce": 1298826093,
    "isDeleted": false,
    "boundElements": null,
-   "updated": 1797134410814,
+   "updated": 1797697354699,
    "link": null,
    "locked": false,
    "text": "billing\nusage, rating, invoices",
@@ -1891,7 +1891,7 @@
    "lineHeight": 1.25
   },
   {
-   "id": "RsshwzJZ4uxY_iAkDGjQc",
+   "id": "9P7DVsruv3Kcu7i3mchpS",
    "type": "text",
    "x": 138.4453125,
    "y": 356,
@@ -1909,12 +1909,12 @@
    "frameId": null,
    "index": "ao",
    "roundness": null,
-   "seed": 265624968,
+   "seed": 1160322019,
    "version": 3,
-   "versionNonce": 1462046088,
+   "versionNonce": 1996715491,
    "isDeleted": false,
    "boundElements": null,
-   "updated": 1797134410814,
+   "updated": 1797697354699,
    "link": null,
    "locked": false,
    "text": "scheduler\njobs as rows",
@@ -1928,7 +1928,7 @@
    "lineHeight": 1.25
   },
   {
-   "id": "Gtrqgp8cnP-Y_m40WHCRz",
+   "id": "jvvC9SG6yZmIAG-qLYbl5",
    "type": "text",
    "x": 395.3359375,
    "y": 356,
@@ -1946,12 +1946,12 @@
    "frameId": null,
    "index": "ap",
    "roundness": null,
-   "seed": 963128456,
+   "seed": 1040295811,
    "version": 3,
-   "versionNonce": 1671589624,
+   "versionNonce": 92376525,
    "isDeleted": false,
    "boundElements": null,
-   "updated": 1797134410814,
+   "updated": 1797697354699,
    "link": null,
    "locked": false,
    "text": "api gateway\nOIDC, routing",
@@ -1965,7 +1965,7 @@
    "lineHeight": 1.25
   },
   {
-   "id": "wQXTs-Ezu_dXFUFa5XQiO",
+   "id": "N58FH1RiwXqcOHnUoGWxM",
    "type": "text",
    "x": 671.84765625,
    "y": 356,
@@ -1983,12 +1983,12 @@
    "frameId": null,
    "index": "aq",
    "roundness": null,
-   "seed": 2076269448,
+   "seed": 252165923,
    "version": 3,
-   "versionNonce": 1899633800,
+   "versionNonce": 931185027,
    "isDeleted": false,
    "boundElements": null,
-   "updated": 1797134410814,
+   "updated": 1797697354699,
    "link": null,
    "locked": false,
    "text": "web ui\nReact SPA",
@@ -2002,7 +2002,7 @@
    "lineHeight": 1.25
   },
   {
-   "id": "ToLbEbF44tHUDc3p0TYsk",
+   "id": "jdRR1kGEIiXyQ85tA_ck9",
    "type": "text",
    "x": 890.23828125,
    "y": 356,
@@ -2020,12 +2020,12 @@
    "frameId": null,
    "index": "ar",
    "roundness": null,
-   "seed": 421309064,
+   "seed": 1923736259,
    "version": 3,
-   "versionNonce": 1818873848,
+   "versionNonce": 252202029,
    "isDeleted": false,
    "boundElements": null,
-   "updated": 1797134410814,
+   "updated": 1797697354699,
    "link": null,
    "locked": false,
    "text": "identity provider\nKeycloak: who signed in",
@@ -2039,7 +2039,7 @@
    "lineHeight": 1.25
   },
   {
-   "id": "Sc9nbSj3_VgrnvbkgSnmt",
+   "id": "99XJsxpuhkzaD-jH2CUIB",
    "type": "text",
    "x": 376.9765625,
    "y": 576,
@@ -2057,12 +2057,12 @@
    "frameId": null,
    "index": "as",
    "roundness": null,
-   "seed": 741742984,
+   "seed": 1367773795,
    "version": 3,
-   "versionNonce": 1138051976,
+   "versionNonce": 2106824995,
    "isDeleted": false,
    "boundElements": null,
-   "updated": 1797134410814,
+   "updated": 1797697354699,
    "link": null,
    "locked": false,
    "text": "metastore\nUC + Iceberg REST",
@@ -2076,7 +2076,7 @@
    "lineHeight": 1.25
   },
   {
-   "id": "kYflTeN4yif9NC_eGReUH",
+   "id": "se0bzYN0PBwP3ACWQxZDD",
    "type": "text",
    "x": 764.40625,
    "y": 576,
@@ -2094,12 +2094,12 @@
    "frameId": null,
    "index": "at",
    "roundness": null,
-   "seed": 407480456,
+   "seed": 2087472643,
    "version": 3,
-   "versionNonce": 127734008,
+   "versionNonce": 166215309,
    "isDeleted": false,
    "boundElements": null,
-   "updated": 1797134410814,
+   "updated": 1797697354699,
    "link": null,
    "locked": false,
    "text": "openfga\ngrants -> can_* checks",
@@ -2113,7 +2113,7 @@
    "lineHeight": 1.25
   },
   {
-   "id": "PtbO87VRNrDwPVfAkkJ5j",
+   "id": "1_SBf-iBbweDs1d04K23D",
    "type": "text",
    "x": 1177.3359375,
    "y": 576,
@@ -2131,12 +2131,12 @@
    "frameId": null,
    "index": "au",
    "roundness": null,
-   "seed": 2031310728,
+   "seed": 643405219,
    "version": 3,
-   "versionNonce": 422746760,
+   "versionNonce": 380271811,
    "isDeleted": false,
    "boundElements": null,
-   "updated": 1797134410814,
+   "updated": 1797697354699,
    "link": null,
    "locked": false,
    "text": "policy layer\nrow filters, masks",
@@ -2150,7 +2150,7 @@
    "lineHeight": 1.25
   },
   {
-   "id": "SnyLCsYYMoqLssdpLNZsL",
+   "id": "IRxxFPiO6IZ8p5lZ4A3Qk",
    "type": "text",
    "x": 104.21484375,
    "y": 796,
@@ -2168,12 +2168,12 @@
    "frameId": null,
    "index": "av",
    "roundness": null,
-   "seed": 315565704,
+   "seed": 511502659,
    "version": 3,
-   "versionNonce": 1019228664,
+   "versionNonce": 1557849325,
    "isDeleted": false,
    "boundElements": null,
-   "updated": 1797134410814,
+   "updated": 1797697354699,
    "link": null,
    "locked": false,
    "text": "data plane agent\nclaims jobs, mints STS",
@@ -2187,7 +2187,7 @@
    "lineHeight": 1.25
   },
   {
-   "id": "nugp1nqMsV8wzrG7Und6b",
+   "id": "XcM9ykaIJbh2S_h_XnTLc",
    "type": "text",
    "x": 384.8984375,
    "y": 796,
@@ -2205,12 +2205,12 @@
    "frameId": null,
    "index": "aw",
    "roundness": null,
-   "seed": 1111037320,
+   "seed": 1244973283,
    "version": 3,
-   "versionNonce": 336464264,
+   "versionNonce": 509865059,
    "isDeleted": false,
    "boundElements": null,
-   "updated": 1797134410814,
+   "updated": 1797697354699,
    "link": null,
    "locked": false,
    "text": "duckdb worker\n1 sandbox per job",
@@ -2224,7 +2224,7 @@
    "lineHeight": 1.25
   },
   {
-   "id": "ginexx6cNZP-T_udIOu2R",
+   "id": "-sWvZMRHbteOL0cpf7UKf",
    "type": "text",
    "x": 634.68359375,
    "y": 796,
@@ -2242,12 +2242,12 @@
    "frameId": null,
    "index": "ax",
    "roundness": null,
-   "seed": 1821189256,
+   "seed": 1594864771,
    "version": 3,
-   "versionNonce": 47657720,
+   "versionNonce": 1533656909,
    "isDeleted": false,
    "boundElements": null,
-   "updated": 1797134410814,
+   "updated": 1797697354699,
    "link": null,
    "locked": false,
    "text": "sync worker\nlake -> serving, OLTP",
@@ -2261,7 +2261,7 @@
    "lineHeight": 1.25
   },
   {
-   "id": "bZFYMSPWbmu9VZ4OFfc62",
+   "id": "aa5vaGbeyJF7pAZeX46hn",
    "type": "text",
    "x": 935.7890625,
    "y": 796,
@@ -2279,12 +2279,12 @@
    "frameId": null,
    "index": "ay",
    "roundness": null,
-   "seed": 1871139720,
+   "seed": 1556884515,
    "version": 3,
-   "versionNonce": 530815112,
+   "versionNonce": 948856835,
    "isDeleted": false,
    "boundElements": null,
-   "updated": 1797134410814,
+   "updated": 1797697354699,
    "link": null,
    "locked": false,
    "text": "clickhouse\ngold marts",
@@ -2298,7 +2298,7 @@
    "lineHeight": 1.25
   },
   {
-   "id": "Sh1CqJVx3Q_Jp4AVHFcjS",
+   "id": "bFtb9ooioJ9qaOMEIRp4I",
    "type": "text",
    "x": 1152.39453125,
    "y": 796,
@@ -2316,12 +2316,12 @@
    "frameId": null,
    "index": "az",
    "roundness": null,
-   "seed": 291742344,
+   "seed": 1196994499,
    "version": 3,
-   "versionNonce": 1348867064,
+   "versionNonce": 737037741,
    "isDeleted": false,
    "boundElements": null,
-   "updated": 1797134410814,
+   "updated": 1797697354699,
    "link": null,
    "locked": false,
    "text": "query gateway\nSQL + dashboard queries",
@@ -2335,7 +2335,7 @@
    "lineHeight": 1.25
   },
   {
-   "id": "sfA3qnuNty9T7-Mum8seO",
+   "id": "6pJH46uMl0_xmGg9SHkDd",
    "type": "text",
    "x": 1446.890625,
    "y": 796,
@@ -2353,12 +2353,12 @@
    "frameId": null,
    "index": "b00",
    "roundness": null,
-   "seed": 1893601672,
+   "seed": 550748003,
    "version": 3,
-   "versionNonce": 1605322632,
+   "versionNonce": 187199395,
    "isDeleted": false,
    "boundElements": null,
-   "updated": 1797134410814,
+   "updated": 1797697354699,
    "link": null,
    "locked": false,
    "text": "oltp postgres\nCloudNativePG",
@@ -2372,7 +2372,7 @@
    "lineHeight": 1.25
   },
   {
-   "id": "HchR9rM5uhhfWbzYhjVcb",
+   "id": "dW7_qxg7vrj77JN_7pDkM",
    "type": "text",
    "x": 1671.35546875,
    "y": 796,
@@ -2390,12 +2390,12 @@
    "frameId": null,
    "index": "b01",
    "roundness": null,
-   "seed": 1966252168,
+   "seed": 596368131,
    "version": 3,
-   "versionNonce": 728814840,
+   "versionNonce": 1838288909,
    "isDeleted": false,
    "boundElements": null,
-   "updated": 1797134410814,
+   "updated": 1797697354699,
    "link": null,
    "locked": false,
    "text": "ai gateway\nOpenAI-compatible, BYOK",
@@ -2409,7 +2409,7 @@
    "lineHeight": 1.25
   },
   {
-   "id": "NGZ7TJcj7QvcgUBBkkQuF",
+   "id": "OWCWlaHP5ZFEehsbHedO4",
    "type": "text",
    "x": 779.85546875,
    "y": 1014,
@@ -2427,12 +2427,12 @@
    "frameId": null,
    "index": "b02",
    "roundness": null,
-   "seed": 1042108296,
+   "seed": 1006600867,
    "version": 3,
-   "versionNonce": 544020104,
+   "versionNonce": 2019590979,
    "isDeleted": false,
    "boundElements": null,
-   "updated": 1797134410814,
+   "updated": 1797697354699,
    "link": null,
    "locked": false,
    "text": "object storage   |   RustFS or S3   |   Iceberg tables, volumes",

@@ -1,6 +1,7 @@
 "use client";
 
-import { Card, DataTable, EmptyState, StatusPill, Toolbar, type Column } from "@/components/kit";
+import { Avatar, Card, DataTable, EmptyState, StatusPill, Toolbar, type Column } from "@/components/kit";
+import { CopyId } from "@/components/patterns";
 import { includesText } from "@/lib/format";
 import type { ScimServicePrincipal } from "@/lib/api/types";
 import { useUrlState } from "@/lib/url-state";
@@ -13,14 +14,22 @@ const columns: Column<ScimServicePrincipal>[] = [
     id: "name",
     header: "Service principal",
     cell: (row) => (
-      <span className="flex flex-col items-start gap-1">
-        <span className="font-medium break-all text-ink">{row.displayName}</span>
-        <AccountAdminChip identity={row} />
+      <span className="flex items-start gap-2">
+        <Avatar name={row.displayName ?? "?"} kind="service_principal" size="md" />
+        <span className="flex min-w-0 flex-col items-start gap-1">
+          <span className="font-medium break-all text-ink">{row.displayName}</span>
+          <AccountAdminChip identity={row} />
+        </span>
       </span>
     ),
     sortValue: (row) => (row.displayName ?? "").toLowerCase(),
   },
-  { id: "app", header: "Application id", flex: true, cell: (row) => <span className="font-mono text-xs break-all">{row.applicationId}</span> },
+  {
+    id: "app",
+    header: "Application id",
+    flex: true,
+    cell: (row) => (row.applicationId ? <CopyId value={row.applicationId} label={`Copy application id of ${row.displayName}`} /> : <span className="text-muted">-</span>),
+  },
   { id: "status", header: "Status", cell: (row) => <StatusPill status={row.active === false ? "suspended" : "active"} label={row.active === false ? "Deactivated" : "Active"} /> },
 ];
 
@@ -43,6 +52,7 @@ export function ServicePrincipalsTab() {
           error={sps.error}
           onRetry={() => void sps.refetch()}
           onRowClick={(row) => patch({ drawer: row.id ?? null }, "push")}
+          activeKey={get("drawer")}
           defaultSort={{ id: "name", desc: false }}
           empty={
             filter ? (

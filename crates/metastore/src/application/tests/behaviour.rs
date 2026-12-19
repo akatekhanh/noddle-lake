@@ -38,21 +38,23 @@ async fn internal_callers_skip_external_only_checks() {
 async fn denied_check_is_permission_denied_with_the_copy_text() {
     let h = harness();
     seed(&h).await;
-    h.authz
-        .denied
-        .lock()
-        .unwrap()
-        .push("can_read_metadata".into());
-    let err = h
-        .services
+    // A browsable table (getTable answers) whose action needs MANAGE.
+    h.authz.denied.lock().unwrap().push("can_manage".into());
+    h.services
         .catalogs
         .get_table(&ext("eve"), "c.s.t")
+        .await
+        .unwrap();
+    let err = h
+        .services
+        .policies
+        .get(&ext("eve"), "c.s.t")
         .await
         .unwrap_err();
     match err {
         AppError::PermissionDenied(m) => assert_eq!(
             m,
-            "PERMISSION_DENIED: you do not have READ METADATA on this table."
+            "PERMISSION_DENIED: you do not have MANAGE on this table."
         ),
         other => panic!("{other:?}"),
     }

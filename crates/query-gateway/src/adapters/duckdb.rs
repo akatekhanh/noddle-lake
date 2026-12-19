@@ -8,12 +8,18 @@
 //! configuration is locked; the profile comes from DuckDB's profiling API.
 //!
 //! The statement runs on a blocking thread; cancelling interrupts it.
+//!
+//! Phase 14: with an AI gateway configured (`with_ai`), a statement that
+//! calls AI functions gets them registered on its connection (lake-worker's
+//! ai_sql) with the caller's data token, and runs `ai_sql::prepare`d.
 
 use super::duckdb_value::{to_json, type_name};
 use crate::domain::statement::alias;
 use crate::domain::statements::Rows;
+use crate::ports::warehouse::AiSession;
 use crate::ports::warehouse::{Cancel, EngineFailure, EngineOutput, EngineRun, WarehouseEngine};
 use duckdb::profiling::ProfilingInfo;
+use lake_worker::ai_sql::{self, AiLimits, AiRuntime, AiTransport};
 use lake_worker::catalog::AttachSpec;
 use lake_worker::federation::{self, ForeignAttach};
 use lake_worker::session::SessionBuilder;
@@ -21,7 +27,7 @@ use lake_worker::session::lockdown::ALLOWED_DIRECTORIES;
 use lake_worker::session::plan::{Step, StepKind};
 use serde_json::{Map, Value};
 use std::path::PathBuf;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 
 pub struct DuckDbEngine {
     /// Iceberg REST base the catalogs are attached from.
@@ -31,6 +37,8 @@ pub struct DuckDbEngine {
     extension_dir: Option<String>,
     /// One spill directory per statement lives under it.
     scratch: PathBuf,
+    /// The AI gateway the AI functions call, and their limits.
+    ai: Option<(Arc<dyn AiTransport>, AiLimits)>,
 }
 
 impl DuckDbEngine {
@@ -45,7 +53,28 @@ impl DuckDbEngine {
             storage_prefix: storage_prefix.to_string(),
             extension_dir,
             scratch,
+            ai: None,
         }
+    }
+
+    /// Run AI functions through `transport` (the data plane's AI gateway).
+    pub fn with_ai(mut self, transport: Arc<dyn AiTransport>, limits: AiLimits) -> Self {
+        self.ai = Some((transport, limits));
+        self
+    }
+
+    /// A statement's AI runtime; without a gateway the functions refuse.
+    fn ai_runtime(&self, session: AiSession) -> Arc<AiRuntime> {
+        let (transport, limits) = self.ai.clone().unwrap_or_else(|| {
+            let none: Arc<dyn AiTransport> = Arc::new(ai_sql::Unconfigured);
+            (none, AiLimits::WAREHOUSE)
+        });
+        Arc::new(AiRuntime::new(
+            transport,
+            &session.data_token,
+            session.defaults,
+            limits,
+        ))
     }
 
     /// The session plan: the worker's, with one ATTACH per catalog and the
@@ -148,6 +177,8 @@ struct Blocking {
     redact: AttachSpec,
     /// Foreign attachments, whose passwords are removed from errors too.
     foreign: Vec<ForeignAttach>,
+    /// The AI functions' runtime when the statement calls them.
+    ai: Option<Arc<AiRuntime>>,
 }
 
 impl Blocking {
@@ -155,6 +186,17 @@ impl Blocking {
     fn redacted(&self, message: &str) -> String {
         federation::redact_all(&self.foreign, &self.redact.redact(message))
     }
+}
+
+/// The statement as the engine runs it: AI rewrites applied (phase 14).
+fn engine_sql(job: &Blocking) -> Result<String, EngineFailure> {
+    let Some(rt) = &job.ai else {
+        return Ok(job.sql.clone());
+    };
+    ai_sql::prepare(&job.sql, rt).map_err(|e| match e.code {
+        ai_sql::Code::PermissionDenied => EngineFailure::PermissionDenied(e.to_string()),
+        _ => EngineFailure::Query(e.to_string()),
+    })
 }
 
 fn execute(
@@ -165,6 +207,10 @@ fn execute(
     let conn = duckdb::Connection::open_in_memory()
         .map_err(|e| EngineFailure::Unavailable(e.to_string()))?;
     let _ = handle.send(conn.interrupt_handle());
+    if let Some(rt) = &job.ai {
+        ai_sql::register(&conn, rt.clone())
+            .map_err(|e| EngineFailure::Unavailable(format!("AI functions: {e}")))?;
+    }
     for step in &job.steps {
         if let Err(e) = conn.execute_batch(&step.sql) {
             if step.kind == (StepKind::Lockdown { required: false }) {
@@ -177,9 +223,9 @@ fn execute(
             });
         }
     }
+    let sql = engine_sql(&job)?;
     let limited = format!(
-        "SELECT * FROM ({}) AS noddle_statement LIMIT {}",
-        job.sql,
+        "SELECT * FROM ({sql}) AS noddle_statement LIMIT {}",
         u64::from(job.row_limit) + 1
     );
     let mut stmt = conn.prepare(&limited).map_err(fail)?;
@@ -217,6 +263,27 @@ fn execute(
 #[async_trait::async_trait]
 impl WarehouseEngine for DuckDbEngine {
     async fn run(&self, run: EngineRun, cancel: Cancel) -> Result<EngineOutput, EngineFailure> {
+        self.run_engine(run, None, cancel).await
+    }
+
+    async fn run_with_ai(
+        &self,
+        run: EngineRun,
+        ai: Option<AiSession>,
+        cancel: Cancel,
+    ) -> Result<EngineOutput, EngineFailure> {
+        self.run_engine(run, ai, cancel).await
+    }
+}
+
+impl DuckDbEngine {
+    async fn run_engine(
+        &self,
+        run: EngineRun,
+        ai: Option<AiSession>,
+        cancel: Cancel,
+    ) -> Result<EngineOutput, EngineFailure> {
+        let ai = ai.map(|s| self.ai_runtime(s));
         let dir = self
             .scratch
             .join(format!("statement-{}", uuid::Uuid::new_v4()));
@@ -227,6 +294,7 @@ impl WarehouseEngine for DuckDbEngine {
             row_limit: run.row_limit,
             redact: AttachSpec::new(&self.endpoint, "", "", &run.catalog_token),
             foreign: run.foreign.clone(),
+            ai: ai.clone(),
         };
         for e in federation::egress(&run.foreign) {
             tracing::debug!(egress = %e, "statement reads a foreign catalog");
@@ -236,6 +304,7 @@ impl WarehouseEngine for DuckDbEngine {
         let result = tokio::select! {
             r = &mut task => r,
             () = cancel.cancelled() => {
+                ai.iter().for_each(|rt| rt.cancel());
                 if let Ok(handle) = rx.recv_timeout(std::time::Duration::from_secs(5)) {
                     handle.interrupt();
                 }
@@ -343,5 +412,76 @@ mod tests {
         assert!(out.rows.truncated);
         let profile = crate::domain::profile::map(&out.profile.unwrap());
         assert!(!profile.operators.is_empty());
+    }
+
+    struct Gateway;
+
+    impl AiTransport for Gateway {
+        fn chat(
+            &self,
+            token: &str,
+            endpoint: &str,
+            body: &Value,
+        ) -> Result<String, ai_sql::AiError> {
+            if endpoint == "denied" {
+                return Err(ai_sql::AiError::new(
+                    ai_sql::Code::PermissionDenied,
+                    "ai",
+                    "serving endpoint \"denied\": you do not have CAN_QUERY on this serving_endpoint.",
+                ));
+            }
+            Ok(format!(
+                "{token}:{}",
+                body["messages"][0]["content"].as_str().unwrap_or_default()
+            ))
+        }
+        fn embed(&self, _: &str, _: &str, _: &[String]) -> Result<Vec<Vec<f64>>, ai_sql::AiError> {
+            Ok(vec![])
+        }
+        fn vector_query(
+            &self,
+            _: &str,
+            _: &str,
+            _: &Value,
+        ) -> Result<ai_sql::transport::VectorAnswer, ai_sql::AiError> {
+            Ok(ai_sql::transport::VectorAnswer::default())
+        }
+    }
+
+    #[tokio::test]
+    async fn runs_ai_functions_as_the_caller() {
+        let engine = DuckDbEngine::new(
+            "http://127.0.0.1:9/iceberg",
+            "s3://",
+            None,
+            std::env::temp_dir(),
+        )
+        .with_ai(Arc::new(Gateway), AiLimits::WAREHOUSE);
+        let session = || AiSession {
+            data_token: "tok".into(),
+            defaults: ai_sql::AiDefaults::default(),
+        };
+        let mut r = run(&[]);
+        r.sql = "SELECT ai_query('chat', 'hi') AS a".into();
+        let out = engine
+            .run_with_ai(r.clone(), Some(session()), Cancel::default())
+            .await
+            .unwrap();
+        assert_eq!(out.rows.rows, vec![vec![Value::String("tok:hi".into())]]);
+        r.sql = "SELECT ai_query('denied', 'hi') AS a".into();
+        let e = engine
+            .run_with_ai(r.clone(), Some(session()), Cancel::default())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&e, EngineFailure::PermissionDenied(m) if m.contains("PERMISSION_DENIED: ai_query: serving endpoint")),
+            "{e:?}"
+        );
+        // Without the session the functions are not there at all.
+        r.sql = "SELECT ai_gen('hi')".into();
+        assert!(matches!(
+            engine.run(r, Cancel::default()).await,
+            Err(EngineFailure::Query(_))
+        ));
     }
 }

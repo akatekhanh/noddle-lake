@@ -1,15 +1,24 @@
 "use client";
 
-import { Plus, Table2 } from "lucide-react";
+import { ListTree, Plus, Table2 } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
-import { Button, Card, Chip, DataTable, EmptyState, PageBody, PageHeader, Toolbar, type Column } from "@/components/kit";
+import { Button, Card, Chip, cn, DataTable, EmptyState, focusRingClass, PageBody, PageHeader, Toolbar, type Column } from "@/components/kit";
+import { useWorkspaceRoute } from "@/consoles/workspace/workspace-context";
 import { useCatalogHref } from "@/features/catalog/use-catalog-href";
 import type { FeatureTable } from "@/lib/api/endpoints/ai";
 import { includesText } from "@/lib/format";
 import { useUrlState } from "@/lib/url-state";
 import { useFeatureTables } from "../queries";
+import type { OnlineTable } from "./api";
 import { CreateFeatureTable } from "./create-feature-table";
+import { OnlineCell } from "./online-cell";
+import { PublishOnline } from "./publish-online";
+import { useOnlineTables } from "./queries";
+
+/** A link styled as a secondary button (a link must not wrap a button). */
+export const LINK_BUTTON =
+  "inline-flex h-control items-center gap-1.5 rounded-md border border-border bg-surface px-3 text-body text-foreground shadow-xs hover:border-muted/40 hover:bg-subtle hover:text-ink";
 
 type Href = (catalog?: string, schema?: string, table?: string) => string;
 
@@ -18,7 +27,9 @@ function tableHref(catalogHref: Href, fullName: string): string {
   return catalogHref(catalog, schema, table);
 }
 
-function columns(catalogHref: Href): Column<FeatureTable>[] {
+type Online = { byTable: Map<string, OnlineTable>; onPublish: (table: FeatureTable) => void };
+
+function columns(catalogHref: Href, online: Online): Column<FeatureTable>[] {
   return [
     {
       id: "name",
@@ -47,6 +58,7 @@ function columns(catalogHref: Href): Column<FeatureTable>[] {
     { id: "timestamp", header: "Timestamp key", cell: (row) => (row.timestamp_key ? <span className="font-mono text-xs">{row.timestamp_key}</span> : <span className="text-muted">-</span>), hideBelow: "sm" },
     { id: "comment", header: "Comment", flex: true, cell: (row) => row.comment ?? <span className="text-muted">-</span> },
     { id: "owner", header: "Owner", cell: (row) => row.owner ?? "-", sortValue: (row) => row.owner ?? "", hideBelow: "md" },
+    { id: "online", header: "Online", cell: (row) => <OnlineCell online={online.byTable.get(row.full_name)} onPublish={() => online.onPublish(row)} /> },
   ];
 }
 
@@ -57,7 +69,11 @@ function columns(catalogHref: Href): Column<FeatureTable>[] {
  */
 export function FeatureTablesPage() {
   const tables = useFeatureTables();
+  const onlineTables = useOnlineTables();
   const catalogHref = useCatalogHref();
+  const [publishing, setPublishing] = useState<FeatureTable | null>(null);
+  const byTable = new Map((onlineTables.data ?? []).map((t) => [t.feature_table, t]));
+  const { root } = useWorkspaceRoute();
   const { get, patch } = useUrlState();
   const [creating, setCreating] = useState(false);
   const q = get("q") ?? "";
@@ -68,18 +84,24 @@ export function FeatureTablesPage() {
       <PageHeader
         title="Feature tables"
         icon={Table2}
-        description="Catalog tables with a primary key, and optionally a timestamp key, for training sets and lookups. Grants, lineage and audit work as for any table."
+        description="Catalog tables with a primary key, and optionally a timestamp key, for training sets and lookups. Publish one online to serve its features from the operational Postgres. Grants, lineage and audit work as for any table."
         actions={
-          <Button variant="primary" icon={Plus} onClick={() => setCreating(true)}>
-            Create feature table
-          </Button>
+          <>
+            <Link href={`${root}/features/specs`} className={cn(LINK_BUTTON, focusRingClass)}>
+              <ListTree aria-hidden className="size-4 text-muted" />
+              Feature specs
+            </Link>
+            <Button variant="primary" icon={Plus} onClick={() => setCreating(true)}>
+              Create feature table
+            </Button>
+          </>
         }
       />
       <Toolbar search={{ value: q, onChange: (value) => patch({ q: value || null }), placeholder: "Filter by name or key" }} />
       <Card flush>
         <DataTable
           aria-label="Feature tables"
-          columns={columns(catalogHref)}
+          columns={columns(catalogHref, { byTable, onPublish: setPublishing })}
           rows={rows}
           rowKey={(row) => row.full_name}
           error={tables.error}
@@ -104,6 +126,7 @@ export function FeatureTablesPage() {
         />
       </Card>
       <CreateFeatureTable open={creating} onOpenChange={setCreating} />
+      <PublishOnline table={publishing} onClose={() => setPublishing(null)} />
     </PageBody>
   );
 }

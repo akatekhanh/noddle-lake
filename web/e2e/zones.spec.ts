@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { qaAdmin, openNav, platformAdminPrincipal } from "./helpers";
+import { isMobile, qaAdmin, openNav, platformAdminPrincipal } from "./helpers";
 import { lake, signIn, signInPlatform } from "./admin-setup";
 import { qa, qaShot } from "./qa";
 
@@ -38,7 +38,7 @@ test("the console switcher moves from the account into a workspace and back", as
   const workspace = `zw_${testInfo.project.name}_${Date.now().toString(36)}`;
   await lake(request, admin, null, "POST", "/1.0/lake/workspaces", { name: workspace });
   await signIn(page, admin);
-  await openNav(page, testInfo);
+  // The console switcher sits in the top bar on every screen size (not in the phone's nav drawer).
   await page.getByRole("button", { name: "Console: Account" }).last().click();
   await page.getByRole("menuitem", { name: workspace }).click();
   await page.waitForURL(`**/w/${workspace}/**`);
@@ -49,10 +49,12 @@ test("the console switcher moves from the account into a workspace and back", as
     await expect(nav.getByRole("link", { name: area })).toBeVisible();
   }
   await expect(nav.getByRole("link", { name: "Identity" })).toHaveCount(0);
-  const switcher = page.getByRole("button", { name: `Workspace: ${workspace}` }).last();
-  await expect(switcher).toBeVisible();
   await qaShot(page, testInfo, "zones-workspace", nav);
 
+  // Close the phone's nav drawer: the switcher is in the top bar behind it.
+  if (isMobile(testInfo)) await page.keyboard.press("Escape");
+  const switcher = page.getByRole("button", { name: `Workspace: ${workspace}` }).last();
+  await expect(switcher).toBeVisible();
   await switcher.click();
   await page.getByRole("menuitem", { name: "Account console" }).click();
   await page.waitForURL("**/account/**");

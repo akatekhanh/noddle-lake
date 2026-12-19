@@ -17,6 +17,11 @@
 //!                                      read-only operations as
 //!                                      `support:<name>` (support_reads)
 //! Signed tokens:
+//!   `<platform token>`                 ADR-016: an ES256 JWT from
+//!                                      exchangeToken; audience noddle-lake
+//!                                      here (its principal, account and
+//!                                      workspace), noddle-lake-platform on
+//!                                      the /1.0/platform operations only
 //!   `<data token>`                     resolvePolicies only (DataCaller)
 //!   `job:<token>`                      a worker running a claimed job, for
 //!                                      its run-as principal in the job's
@@ -58,6 +63,7 @@ use super::error::{internal_response, unauthenticated};
 use crate::application::tenancy::provisioning::tenant_of;
 use crate::domain::Account;
 use crate::domain::tenancy::validate_account_name;
+use lake_auth::domain::jws::looks_like_jws;
 use lake_kernel::application::AppError;
 use lake_kernel::domain::principal::is_reserved_principal;
 use lake_kernel::domain::{Name, Principal, PrincipalName, Tenant};
@@ -90,6 +96,8 @@ pub enum Token {
     Access(String),
     /// `pat:<value>`, prefix removed.
     Pat(String),
+    /// A platform token (compact JWS) from exchangeToken (ADR-016).
+    Signed(String),
 }
 
 fn bearer(header: Option<&str>) -> Result<&str, &'static str> {
@@ -166,6 +174,9 @@ pub fn parse_token(header: Option<&str>) -> Result<Token, &'static str> {
     if let Some(value) = token.strip_prefix("pat:") {
         return Ok(Token::Pat(value.to_string()));
     }
+    if looks_like_jws(token) {
+        return Ok(Token::Signed(token.to_string()));
+    }
     if let Some(name) = token.strip_prefix("devplatform:") {
         return Ok(Token::Platform(principal(name)?));
     }
@@ -229,6 +240,18 @@ async fn dev_tenant(
     Ok((tenant, account))
 }
 
+impl Resolved {
+    /// A principal's own call: no job, no support grant.
+    fn caller(principal: Principal, account: Account) -> Self {
+        Resolved {
+            principal,
+            job: None,
+            account,
+            support: None,
+        }
+    }
+}
+
 /// Resolve a token to a principal, its tenant and account, and the job a
 /// job token belongs to.
 async fn resolve(state: &AppState, token: Token) -> Result<Resolved, AppError> {
@@ -248,6 +271,10 @@ async fn resolve(state: &AppState, token: Token) -> Result<Resolved, AppError> {
             })
         }
         Token::Access(_) | Token::Pat(_) => identity_token(state, token).await,
+        Token::Signed(raw) => {
+            let (principal, account) = state.services.sign_in.authenticate(&raw).await?;
+            Ok(Resolved::caller(principal, account))
+        }
         Token::Compute(credential) => {
             let principal = state.services.compute.authenticate(&credential).await?;
             let account = state
@@ -255,12 +282,7 @@ async fn resolve(state: &AppState, token: Token) -> Result<Resolved, AppError> {
                 .tenancy
                 .served(principal.tenant.account_id)
                 .await?;
-            Ok(Resolved {
-                principal,
-                job: None,
-                account,
-                support: None,
-            })
+            Ok(Resolved::caller(principal, account))
         }
         Token::Support {
             staff,

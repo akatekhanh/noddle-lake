@@ -5,6 +5,7 @@
 pub mod clickhouse;
 pub mod control;
 mod control_foreign;
+mod control_metric_views;
 pub mod cors;
 pub mod duckdb;
 pub mod duckdb_listing;

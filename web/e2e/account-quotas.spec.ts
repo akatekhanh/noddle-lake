@@ -44,9 +44,9 @@ test("account admin sees quotas, hits RESOURCE_EXHAUSTED, and succeeds after the
   await areaShot(page, testInfo, "quotas", "02-refused");
   await qaShot(page, testInfo, "account-quotas", second);
   await second.getByRole("button", { name: "Cancel" }).click();
-  await page.getByRole("searchbox", { name: "Filter workspaces" }).fill("w2_");
+  await page.getByRole("searchbox", { name: "Filter by name or host label" }).fill("w2_");
   await expect(page.getByRole("table", { name: "Workspaces" }).getByRole("row", { name: /w2_/ })).toHaveCount(0);
-  await page.getByRole("searchbox", { name: "Filter workspaces" }).fill("");
+  await page.getByRole("searchbox", { name: "Filter by name or host label" }).fill("");
 
   await platformApi(request, platform, "PATCH", `/1.0/platform/accounts/${account.id}`, { quotas: { max_workspaces: 3 } });
   await page.reload();

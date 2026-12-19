@@ -13,6 +13,25 @@ describe("PageHeader", () => {
     expect(screen.getByText("Owner ann")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Create schema" })).toBeInTheDocument();
   });
+
+  it("takes an element icon and keeps a minimum title width so actions wrap under it on phones", () => {
+    const { container } = render(
+      <PageHeader
+        title="orders"
+        icon={<span data-testid="object-icon" />}
+        breadcrumbs={[{ label: "Catalog", href: "/c" }, { label: "orders" }]}
+        facts={[{ label: "Owner", value: "ann" }]}
+        actions={<button>Query</button>}
+      />,
+    );
+    expect(screen.getByTestId("object-icon")).toBeInTheDocument();
+    const title = container.querySelector('[data-slot="page-title"]')!;
+    const actions = container.querySelector('[data-slot="page-actions"]')!;
+    expect(title.className).toContain("min-w-[min(100%,12rem)]");
+    expect(title.parentElement).toBe(actions.parentElement);
+    expect(title.parentElement!.className).toContain("flex-wrap");
+    expect(screen.getByText("ann")).toBeInTheDocument();
+  });
 });
 
 describe("Card", () => {

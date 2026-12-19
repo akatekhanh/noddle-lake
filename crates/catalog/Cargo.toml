@@ -16,11 +16,13 @@ uuid.workspace = true
 chrono.workspace = true
 async-trait = "0.1"
 iceberg = "0.11"
-# Policy expressions are parsed into a tree when set (policy_layer).
-sqlparser = "0.59"
+# Policy expressions are parsed into a tree when set (policy_layer); metric
+# view definitions are walked with its visitor (phase 15).
+sqlparser = { version = "0.59", features = ["visitor"] }
+# Metric view definitions are YAML (phase 15; already a workspace crate).
+serde_yaml.workspace = true
 
 [dev-dependencies]
-serde_yaml.workspace = true
 
 [lints]
 workspace = true

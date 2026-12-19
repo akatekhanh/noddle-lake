@@ -1,32 +1,39 @@
 "use client";
 
-import * as Tooltip from "@radix-ui/react-tooltip";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { cn } from "../cn";
+import { Tooltip } from "../tooltip";
 import { isActiveHref, type NavItem } from "./types";
 
 type Props = { items: NavItem[]; collapsed: boolean; onNavigate?: () => void };
 
+/** The item whose href is the longest prefix of the path (nested areas win over their parent). */
+export function activeNavItem(items: NavItem[], pathname: string): NavItem | undefined {
+  return items.filter((item) => isActiveHref(item.href, pathname)).sort((a, b) => b.href.length - a.href.length)[0];
+}
+
 /** Grouped area links in registry order; collapsed shows icons with tooltips. */
 export function NavList({ items, collapsed, onNavigate }: Props) {
-  const pathname = usePathname();
+  const pathname = usePathname() ?? "";
+  const active = activeNavItem(items, pathname);
   const groups = [...new Set(items.map((item) => item.group))];
   return (
-    <nav aria-label="Areas" className="flex flex-col gap-4 px-2">
-      {groups.map((group) => (
-        <div key={group}>
-          {collapsed ? (
-            <div aria-hidden className="mx-2 mb-1 border-t border-border" />
+    <nav aria-label="Areas" className={cn("flex flex-col gap-4", collapsed ? "px-2" : "px-2.5")}>
+      {groups.map((group, index) => (
+        <div key={group || `group-${index}`}>
+          {/* An empty group name (e.g. a Home link) has no caption. */}
+          {!group ? null : collapsed ? (
+            index > 0 ? <div aria-hidden className="mx-1.5 mb-2 border-t border-border" /> : null
           ) : (
-            <div className="px-2 pb-1 text-[10px] font-semibold tracking-wider text-muted uppercase">{group}</div>
+            <div className="caps px-2 pb-1.5 text-[10.5px] tracking-[0.08em]">{group}</div>
           )}
           <ul className="flex flex-col gap-0.5">
             {items
               .filter((item) => item.group === group)
               .map((item) => (
                 <li key={item.id}>
-                  <NavLink item={item} active={isActiveHref(item.href, pathname)} collapsed={collapsed} onNavigate={onNavigate} />
+                  <NavLink item={item} active={item === active} collapsed={collapsed} onNavigate={onNavigate} />
                 </li>
               ))}
           </ul>
@@ -45,25 +52,28 @@ function NavLink({ item, active, collapsed, onNavigate }: { item: NavItem; activ
       aria-current={active ? "page" : undefined}
       aria-label={collapsed ? item.label : undefined}
       className={cn(
-        "relative flex h-7 items-center gap-2 rounded-md px-2 text-[12.5px]",
-        active ? "bg-accent-soft font-medium text-accent" : "text-foreground hover:bg-subtle",
-        collapsed && "justify-center",
+        "group/nav relative flex h-8 items-center gap-2.5 rounded-lg text-body transition-colors",
+        collapsed ? "justify-center px-0" : "px-1",
+        active ? "bg-accent-soft font-medium text-ink" : "text-foreground hover:bg-subtle hover:text-ink",
       )}
     >
-      {active ? <span aria-hidden className="absolute top-1 bottom-1 left-0 w-0.5 rounded bg-accent" /> : null}
-      <Icon aria-hidden className={cn("size-4 shrink-0", active ? "text-accent" : "text-ink")} />
+      {/* The icon sits in a small tile: soft grey at rest, lifted on hover, accent when active (ui.rules: active nav uses accent). */}
+      <span
+        aria-hidden
+        className={cn(
+          "flex size-6 shrink-0 items-center justify-center rounded-md transition-[background-color,color,box-shadow]",
+          active ? "bg-accent text-surface shadow-xs" : "bg-subtle text-muted group-hover/nav:bg-surface group-hover/nav:text-ink group-hover/nav:shadow-segment",
+        )}
+      >
+        <Icon aria-hidden className="size-[15px] shrink-0" />
+      </span>
       {collapsed ? null : <span className="truncate">{item.label}</span>}
     </Link>
   );
   if (!collapsed) return link;
   return (
-    <Tooltip.Root>
-      <Tooltip.Trigger asChild>{link}</Tooltip.Trigger>
-      <Tooltip.Portal>
-        <Tooltip.Content side="right" sideOffset={8} className="z-50 rounded bg-ink px-2 py-1 text-xs text-surface">
-          {item.label}
-        </Tooltip.Content>
-      </Tooltip.Portal>
-    </Tooltip.Root>
+    <Tooltip content={item.label} side="right">
+      {link}
+    </Tooltip>
   );
 }

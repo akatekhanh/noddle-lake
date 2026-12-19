@@ -55,8 +55,9 @@ export async function setWorkflowPaused(id: string, paused: boolean): Promise<Wo
 }
 
 /** The newest page of runs (newest first); the matrix shows only recent runs. */
-export async function listWorkflowRuns(id: string): Promise<WorkflowRun[]> {
-  return unwrap(await http().GET("/1.0/lake/workflows/{id}/runs", { params: { path: { id } } })).runs;
+export async function listWorkflowRuns(id: string, maxResults?: number): Promise<WorkflowRun[]> {
+  const query = maxResults ? { max_results: maxResults } : undefined;
+  return unwrap(await http().GET("/1.0/lake/workflows/{id}/runs", { params: { path: { id }, query } })).runs;
 }
 
 export async function runWorkflow(id: string, parameters?: Record<string, string>): Promise<WorkflowRun> {

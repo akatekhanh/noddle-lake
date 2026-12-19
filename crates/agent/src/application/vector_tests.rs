@@ -147,6 +147,7 @@ fn job(id: &str, sql: serde_json::Value) -> ClaimedJob {
             vector_sync: serde_json::from_value(sql).ok(),
             stream_ingest: None,
             workspace_purge: None,
+            ai: None,
         },
     }
 }

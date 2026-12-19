@@ -138,6 +138,14 @@ impl AreaNeed {
             "ai" if !ai_read(operation) => AreaNeed::WorkspaceAccess,
             "warehouse" | "insights" => AreaNeed::SqlAccess,
             "serving" => AreaNeed::WorkspaceOrSql,
+            // Phase 15: viewing a dashboard is consumption; authoring is SQL work.
+            "dashboards" if !matches!(operation, "listDashboards" | "getDashboard") => {
+                AreaNeed::WorkspaceOrSql
+            }
+            // Phase 16: viewing a Q&A space is consumption; curating is SQL work.
+            "qa_spaces" if !matches!(operation, "listQaSpaces" | "getQaSpace") => {
+                AreaNeed::WorkspaceOrSql
+            }
             _ => AreaNeed::AnyAccess,
         }
     }
@@ -175,8 +183,21 @@ pub struct ScimUser {
     pub id: Uuid,
     pub user_name: String,
     pub display_name: Option<String>,
+    /// SCIM emails[primary], lower-cased, when userName is not the email
+    /// (migration 0036; the token exchange finds a user by either).
+    pub email: Option<String>,
     pub active: bool,
     pub created_at: DateTime<Utc>,
+}
+
+impl ScimUser {
+    /// The address the identity provider knows this user by: its email,
+    /// else its userName when that is an email.
+    pub fn sign_in_email(&self) -> Option<String> {
+        self.email
+            .clone()
+            .or_else(|| lake_auth::domain::normalize_email(&self.user_name))
+    }
 }
 
 /// A service principal; its principal name is its application id.

@@ -23,6 +23,7 @@ const SPEC_TYPE: Record<string, string> = {
   tokens: "tokens",
   "serving-endpoints": "serving_endpoint",
   "vector-search-endpoints": "vector_search_endpoint",
+  dashboards: "dashboard",
 };
 
 type Direct = { principal: string; level: string };

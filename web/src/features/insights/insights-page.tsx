@@ -7,6 +7,7 @@ import { useUrlState } from "@/lib/url-state";
 import { HealthSection } from "./health/health-section";
 import { WINDOWS } from "./health/time";
 import { HistoryFilters } from "./history/history-filters";
+import { HistorySummary } from "./history/history-summary";
 import { HistoryTable } from "./history/history-table";
 import { QuerySlideOver } from "./history/query-slide-over";
 import { historyFilter, parseView, type HistoryParams, type View } from "./model";
@@ -30,7 +31,14 @@ function HistoryView({ params, anchor, onRefresh }: { params: HistoryParams & { 
   return (
     <>
       <HistoryFilters params={params} computes={computes.data} onChange={(changes) => patch({ ...changes, drawer: null })} onRefresh={onRefresh} />
-      <HistoryTable view={params.view} history={history} filtered={filtered} onOpen={(entry) => patch({ drawer: entry.statement_id }, "push")} />
+      <HistorySummary rows={rows} more={Boolean(history.hasNextPage)} />
+      <HistoryTable
+        view={params.view}
+        history={history}
+        filtered={filtered}
+        activeId={selected?.statement_id ?? null}
+        onOpen={(entry) => patch({ drawer: entry.statement_id }, "push")}
+      />
       <QuerySlideOver entry={selected} onClose={() => patch({ drawer: null })} />
     </>
   );

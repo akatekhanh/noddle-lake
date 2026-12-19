@@ -1,4 +1,5 @@
 import { fetchAllPages, http, unwrap } from "../client";
+import type { components } from "../schema";
 import type {
   CatalogInfo,
   CreateCatalog,
@@ -116,6 +117,14 @@ export async function listTablesPage(
 
 export async function getTable(fullName: string): Promise<TableInfo> {
   return unwrap(await http().GET("/2.1/unity-catalog/tables/{full_name}", { params: { path: { full_name: fullName } } }));
+}
+
+/** Phase 14 updateTable body: the table's comment and column comments ("" clears). */
+export type UpdateTable = components["schemas"]["UpdateTable"];
+
+/** updateTable (MODIFY on the table, its owner holds it): comments in one Iceberg commit. */
+export async function updateTable(fullName: string, body: UpdateTable): Promise<TableInfo> {
+  return unwrap(await http().PATCH("/2.1/unity-catalog/tables/{full_name}", { params: { path: { full_name: fullName } }, body }));
 }
 
 /** One schema by catalog.schema, visible exactly when listSchemas would list it. */

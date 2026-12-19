@@ -172,7 +172,7 @@ async fn account_tokens_are_refused_by_every_platform_operation() {
     let ops: Vec<Operation> = operations()
         .unwrap()
         .into_iter()
-        .filter(Operation::is_platform)
+        .filter(|o| o.is_platform() && o.platform_token)
         .collect();
     assert!(ops.len() >= 6, "{ops:?}");
     let callers = [

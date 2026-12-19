@@ -71,6 +71,7 @@ pub const SERVICES9: &[(&str, &str)] = &[
     ("deleteServiceCredential", "catalog"),
     ("listModelVersions", "catalog"),
     ("createModelVersion", "catalog"),
+    ("createAgentVersion", "catalog"),
     ("setRegisteredModelAlias", "catalog"),
     ("deleteRegisteredModelAlias", "catalog"),
     ("listUsers", "identity"),

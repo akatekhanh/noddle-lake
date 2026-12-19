@@ -35,6 +35,11 @@ const FUNCTION_LIST = [
   "NOW", "NTILE", "NULLIF", "PERCENT_RANK", "QUANTILE", "RANK", "REGEXP_MATCHES", "REGEXP_REPLACE", "REPLACE", "ROUND",
   "ROW_NUMBER", "RTRIM", "SPLIT_PART", "STDDEV", "STRFTIME", "STRING_AGG", "STRPTIME", "SUBSTRING", "SUM", "TRIM",
   "TRY_CAST", "UPPER", "VARIANCE",
+  // AI functions (business-spec ai.ai_functions); vector_search is a table function.
+  "AI_ANALYZE_SENTIMENT", "AI_CLASSIFY", "AI_EXTRACT", "AI_FIX_GRAMMAR", "AI_GEN", "AI_MASK", "AI_QUERY", "AI_SIMILARITY",
+  "AI_SUMMARIZE", "AI_TRANSLATE", "VECTOR_SEARCH",
+  // A metric view's measures are read through MEASURE(<name>) (business-spec metric_views).
+  "MEASURE",
 ];
 
 export const KEYWORDS = new Set(KEYWORD_LIST);

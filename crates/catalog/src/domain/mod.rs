@@ -3,11 +3,15 @@
 //! (guarded by tests/test_spec.py P-LAYER-01).
 
 pub mod access;
+pub mod agent;
 pub mod binding;
 pub mod descriptor;
 pub mod effective;
+pub mod feature_spec;
 pub mod foreign;
 pub mod kafka;
+pub mod metric_view;
+pub mod monitor;
 pub mod names;
 pub mod objects;
 pub mod orphan;

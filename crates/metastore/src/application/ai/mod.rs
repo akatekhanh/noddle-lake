@@ -13,9 +13,16 @@
 //! creator, not the request's declared checks (openapi x-authz lists only
 //! the endpoint's own level).
 
+pub mod agents;
 pub mod channel;
 mod continuous;
+pub mod evaluation;
+pub mod feature_session;
+pub mod feature_specs;
 mod features;
+pub mod inference;
+pub mod job_access;
+pub mod review;
 pub mod sync;
 mod vector;
 
@@ -27,7 +34,7 @@ use super::Core;
 use crate::domain::ai::config::{EntityTarget, check_name};
 use crate::domain::ai::usage::{self, UsageBucket};
 use crate::domain::ai::{
-    EndpointState, EndpointView, NO_HOSTING, ServingConfig, ServingEndpoint, ServingLevel,
+    EndpointState, EndpointView, InferenceTableNames, ServingConfig, ServingEndpoint, ServingLevel,
 };
 use crate::ports::UnitOfWork;
 use lake_catalog::application::access;
@@ -40,6 +47,7 @@ use lake_kernel::application::{AppError, AppResult, Missing};
 use lake_kernel::domain::tuple::object;
 use lake_kernel::domain::{AuthzKind, Principal, RelationTuple, TupleOp};
 
+pub use feature_specs::{CreateFeatureSpec, FeatureSpecView, FunctionRequest, LookupRequest};
 pub use features::CreateFeatureTable;
 pub use vector::{CreateVectorIndex, IndexView};
 
@@ -117,6 +125,7 @@ async fn endpoint_views(
         out.push(EndpointView {
             caller_level: ServingLevel::highest(at(0), at(1), at(2)),
             endpoint,
+            tables: Default::default(),
         });
     }
     Ok(out)
@@ -127,6 +136,19 @@ async fn endpoint_view(g: &Guard<'_>, e: ServingEndpoint) -> AppResult<EndpointV
         .await?
         .pop()
         .ok_or_else(|| AppError::internal("endpoint view lost its endpoint"))
+}
+
+/// The view with the current names of the endpoint's inference tables.
+async fn with_table_names(
+    uow: &mut dyn UnitOfWork,
+    mut v: EndpointView,
+) -> AppResult<EndpointView> {
+    let t = v.endpoint.tables;
+    v.tables = InferenceTableNames {
+        payload: inference::table_name(uow, t.payload).await?,
+        traces: inference::table_name(uow, t.traces).await?,
+    };
+    Ok(v)
 }
 
 /// A connection the AI gateway calls: its id and non-secret base URL.
@@ -157,8 +179,9 @@ pub(super) async fn ai_connection(uow: &mut dyn UnitOfWork, name: &str) -> AppRe
 
 /// The creator's right to what the configuration serves: each connection
 /// exists, is OPENAI_COMPATIBLE and the creator holds USE CONNECTION; each
-/// registered model exists and the creator holds EXECUTE, after which it is
-/// refused, as no model is hosted (ADR-026).
+/// registered model exists and the creator holds EXECUTE, after which a
+/// version that is not an agent is refused, as no model is hosted
+/// (ADR-026); an agent version (phase 17) is run by the AI gateway.
 async fn check_entities(
     g: &Guard<'_>,
     uow: &mut dyn UnitOfWork,
@@ -182,9 +205,8 @@ async fn check_entities(
             )));
         }
     }
-    if !models.is_empty() {
-        return Err(AppError::FailedPrecondition(NO_HOSTING.into()));
-    }
+    agents::served_agents(uow, config).await?;
+    feature_session::check_served_specs(g, uow, config, creator).await?;
     Ok(())
 }
 
@@ -196,12 +218,17 @@ fn endpoint_tuples(e: &ServingEndpoint) -> [RelationTuple; 2] {
     ]
 }
 
-/// Whether every served entity is an external model (nothing to provision).
+/// Whether every served entity is an external model or an agent version
+/// (nothing to provision); `check_entities` refuses anything else.
 fn all_external(config: &ServingConfig) -> bool {
-    config
-        .served_entities
-        .iter()
-        .all(|e| matches!(e.target(), Ok(EntityTarget::External { .. })))
+    config.served_entities.iter().all(|e| {
+        matches!(
+            e.target(),
+            Ok(EntityTarget::External { .. }
+                | EntityTarget::ModelVersion { .. }
+                | EntityTarget::FeatureSpec { .. })
+        )
+    })
 }
 
 impl AiService {
@@ -220,12 +247,12 @@ impl AiService {
         .await?;
         let mut uow = self.core.begin(p.tenant).await?;
         let rows = uow.ai().endpoints().await?;
-        drop(uow);
         let views = endpoint_views(&g, rows).await?;
-        Ok(views
-            .into_iter()
-            .filter(|v| v.caller_level.is_some())
-            .collect())
+        let mut out = Vec::new();
+        for v in views.into_iter().filter(|v| v.caller_level.is_some()) {
+            out.push(with_table_names(uow.as_mut(), v).await?);
+        }
+        Ok(out)
     }
 
     /// Record the endpoint with the caller as its creator (CAN_MANAGE).
@@ -247,7 +274,7 @@ impl AiService {
         let mut uow = self.core.begin(p.tenant).await?;
         check_entities(&g, uow.as_mut(), &config, &p.name).await?;
         let now = self.core.now();
-        let endpoint = ServingEndpoint {
+        let mut endpoint = ServingEndpoint {
             id: self.core.new_id(),
             workspace_id: p.tenant.workspace_id,
             name: name.to_string(),
@@ -260,32 +287,40 @@ impl AiService {
             creator: p.name.clone(),
             created_at: now,
             updated_at: now,
+            tables: Default::default(),
         };
-        uow.ai().insert_endpoint(&endpoint).await?;
-        let ops: Vec<TupleOp> = endpoint_tuples(&endpoint)
+        let mut ops: Vec<TupleOp> = endpoint_tuples(&endpoint)
             .into_iter()
             .map(TupleOp::Write)
             .collect();
+        ops.extend(
+            self.ensure_inference_tables(&g, uow.as_mut(), &mut endpoint, p.tenant)
+                .await?,
+        );
+        uow.ai().insert_endpoint(&endpoint).await?;
         uow.outbox().enqueue(&ops).await?;
-        self.core.commit(uow, p.tenant).await?;
-        Ok(EndpointView {
+        let view = EndpointView {
             endpoint,
             caller_level: Some(ServingLevel::CanManage),
-        })
+            tables: Default::default(),
+        };
+        let view = with_table_names(uow.as_mut(), view).await?;
+        self.core.commit(uow, p.tenant).await?;
+        Ok(view)
     }
 
     pub async fn get_endpoint(&self, p: &Principal, name: &str) -> AppResult<EndpointView> {
         let g = self.core.guard("getServingEndpoint", p).await?;
         let mut uow = self.core.begin(p.tenant).await?;
         let e = load_endpoint(uow.as_mut(), name).await?;
-        drop(uow);
         g.check(
             "check serving_endpoint CAN_VIEW",
             AuthzKind::ServingEndpoint,
             e.id,
         )
         .await?;
-        endpoint_view(&g, e).await
+        let view = endpoint_view(&g, e).await?;
+        with_table_names(uow.as_mut(), view).await
     }
 
     /// Replace the configuration; the recorded creator's rights are checked again.
@@ -313,9 +348,14 @@ impl AiService {
         };
         e.config = config;
         e.updated_at = self.core.now();
+        let ops = self
+            .ensure_inference_tables(&g, uow.as_mut(), &mut e, p.tenant)
+            .await?;
         uow.ai().update_endpoint(&e).await?;
+        uow.outbox().enqueue(&ops).await?;
+        let names = with_table_names(uow.as_mut(), endpoint_view(&g, e).await?).await?;
         self.core.commit(uow, p.tenant).await?;
-        endpoint_view(&g, e).await
+        Ok(names)
     }
 
     /// Delete the endpoint with its tuples and ACL rows.

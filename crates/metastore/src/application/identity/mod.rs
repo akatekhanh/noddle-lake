@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use uuid::Uuid;
 
-use super::Core;
+use super::{Core, signin};
 use crate::domain::account_admin::AccountAdmin;
 use crate::domain::identity::ScimUser;
 use crate::ports::UnitOfWork;
@@ -42,6 +42,21 @@ pub struct UserChange {
     pub user_name: Option<String>,
     pub display_name: Option<String>,
     pub active: Option<bool>,
+    /// SCIM emails[primary]; Some("") clears it (migration 0036).
+    pub email: Option<String>,
+}
+
+/// A SCIM email: None for empty, lower-cased, INVALID_PARAMETER_VALUE when
+/// it is not an email.
+fn parse_email(raw: &str) -> AppResult<Option<String>> {
+    if raw.trim().is_empty() {
+        return Ok(None);
+    }
+    lake_auth::domain::normalize_email(raw)
+        .map(Some)
+        .ok_or_else(|| {
+            AppError::invalid(format!("INVALID_PARAMETER_VALUE: {raw:?} is not an email"))
+        })
 }
 
 fn missing(what: &'static str, id: &str) -> AppError {
@@ -101,6 +116,7 @@ impl IdentityService {
             id: self.core.new_id(),
             user_name,
             display_name: req.display_name,
+            email: req.email.as_deref().map(parse_email).transpose()?.flatten(),
             active: req.active.unwrap_or(true),
             created_at: self.core.now(),
         };
@@ -113,6 +129,8 @@ impl IdentityService {
         }
         uow.identity().insert_user(&user).await?;
         self.core.commit(uow, p.tenant).await?;
+        // identity.onboarding: an account without its own IdP invites the user.
+        signin::onboarding::invite(&self.core, p.tenant.account_id, &user).await;
         Ok(user)
     }
 
@@ -138,11 +156,26 @@ impl IdentityService {
         if let Some(d) = req.display_name {
             user.display_name = Some(d);
         }
+        if let Some(e) = req.email.as_deref() {
+            user.email = parse_email(e)?;
+        }
+        let was_active = user.active;
         if let Some(a) = req.active {
             user.active = a;
         }
         uow.identity().update_user(&user).await?;
         self.core.commit(uow, p.tenant).await?;
+        // Deactivating (SCIM active=false) leaves the Organization; the
+        // exchange refuses the user's next sign-in either way (AC-AUTH-03).
+        match (was_active, user.active) {
+            (true, false) => {
+                signin::onboarding::remove(&self.core, p.tenant.account_id, &user).await
+            }
+            (false, true) => {
+                signin::onboarding::invite(&self.core, p.tenant.account_id, &user).await
+            }
+            _ => {}
+        }
         Ok(user)
     }
 
@@ -157,6 +190,8 @@ impl IdentityService {
             uow.outbox().enqueue(&[op]).await?;
         }
         uow.identity().delete_user(user.id).await?;
-        self.core.commit(uow, p.tenant).await
+        self.core.commit(uow, p.tenant).await?;
+        signin::onboarding::remove(&self.core, p.tenant.account_id, &user).await;
+        Ok(())
     }
 }

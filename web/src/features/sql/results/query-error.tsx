@@ -1,6 +1,6 @@
 "use client";
 
-import { Copy } from "lucide-react";
+import { Copy, Sparkles } from "lucide-react";
 import { Button, ErrorBanner, useToast } from "@/components/kit";
 import { ApiError, describeError, isApiError, message } from "@/lib/api/errors";
 import { describeEngineMessage } from "./engine-message";
@@ -18,9 +18,10 @@ export function statementErrorView(error: unknown): { title: string; detail: str
 
 /**
  * A failed statement, inline (business-spec fe_behaviour: inline): a short
- * title, the one sentence that says what is wrong, and Copy error.
+ * title, the one sentence that says what is wrong, Copy error and, with
+ * the SQL assistant, Fix with assistant.
  */
-export function QueryError({ error }: { error: unknown }) {
+export function QueryError({ error, onFix }: { error: unknown; onFix?: (error: string) => void }) {
   const { toast } = useToast();
   const view = statementErrorView(error);
   const copy = async () => {
@@ -38,9 +39,16 @@ export function QueryError({ error }: { error: unknown }) {
       <div className="w-full">
         <ErrorBanner error={shown} />
       </div>
-      <Button size="sm" variant="ghost" icon={Copy} onClick={() => void copy()}>
-        Copy error
-      </Button>
+      <div className="flex flex-wrap gap-1">
+        <Button size="sm" variant="ghost" icon={Copy} onClick={() => void copy()}>
+          Copy error
+        </Button>
+        {onFix ? (
+          <Button size="sm" variant="ghost" icon={Sparkles} onClick={() => onFix(`${view.title}: ${view.detail}`)}>
+            Fix with assistant
+          </Button>
+        ) : null}
+      </div>
     </div>
   );
 }

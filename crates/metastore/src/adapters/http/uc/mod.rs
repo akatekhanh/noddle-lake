@@ -7,6 +7,7 @@ pub mod foreign;
 pub mod grants;
 pub mod metastores;
 pub mod objects;
+pub mod tables;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -53,7 +54,11 @@ pub async fn list_catalogs(
     Caller(p): Caller,
     Query(q): Query<PageQuery>,
 ) -> Res<ListCatalogsResponse> {
-    let (items, next) = s.services.catalogs.list_catalogs(&p, page(&q)).await?;
+    let (items, next) = s
+        .services
+        .catalogs
+        .list_catalogs_browsed(&p, page(&q))
+        .await?;
     Ok(Json(ListCatalogsResponse {
         catalogs: items.into_iter().map(Into::into).collect(),
         next_page_token: next,
@@ -84,7 +89,11 @@ pub async fn get_catalog(
     Path(name): Path<String>,
 ) -> Res<CatalogInfo> {
     Ok(Json(
-        s.services.catalogs.get_catalog(&p, &name).await?.into(),
+        s.services
+            .catalogs
+            .get_catalog_browsed(&p, &name)
+            .await?
+            .into(),
     ))
 }
 
@@ -122,7 +131,7 @@ pub async fn list_schemas(
     let (items, next) = s
         .services
         .catalogs
-        .list_schemas(&p, catalog, page(&q))
+        .list_schemas_browsed(&p, catalog, page(&q))
         .await?;
     Ok(Json(ListSchemasResponse {
         schemas: items.into_iter().map(Into::into).collect(),
@@ -136,7 +145,11 @@ pub async fn get_schema(
     Path(full_name): Path<String>,
 ) -> Res<SchemaInfo> {
     Ok(Json(
-        s.services.catalogs.get_schema(&p, &full_name).await?.into(),
+        s.services
+            .catalogs
+            .get_schema_browsed(&p, &full_name)
+            .await?
+            .into(),
     ))
 }
 
@@ -172,7 +185,7 @@ pub async fn list_tables(
     let (items, next) = s
         .services
         .catalogs
-        .list_tables(&p, catalog, schema, page(&q))
+        .list_tables_browsed(&p, catalog, schema, page(&q))
         .await?;
     Ok(Json(ListTablesResponse {
         tables: items.into_iter().map(Into::into).collect(),
@@ -186,7 +199,11 @@ pub async fn get_table(
     Path(full_name): Path<String>,
 ) -> Res<TableInfo> {
     Ok(Json(
-        s.services.catalogs.get_table(&p, &full_name).await?.into(),
+        s.services
+            .catalogs
+            .get_table_browsed(&p, &full_name)
+            .await?
+            .into(),
     ))
 }
 

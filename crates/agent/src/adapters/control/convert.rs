@@ -2,6 +2,7 @@
 
 use super::proto::{self, agent_message::Body as Up, control_message::Body as Down};
 use crate::application::protocol::{Inbound, Outbound};
+use crate::domain::ai::AiAccess;
 use crate::domain::job::{
     CatalogToken, ChangeFeed, ClaimedJob, ComputeSpec, JobKind, JobSpec, OltpProvision, ServeCopy,
     SyncTable, SystemColumn, SystemExport,
@@ -9,6 +10,16 @@ use crate::domain::job::{
 use crate::domain::purge::WorkspacePurgeSpec;
 use crate::domain::stream::StreamIngest;
 use crate::domain::vector::{DataToken, VectorSync};
+
+/// agent.proto AiUsage: counts only.
+fn ai_usage(u: crate::domain::ai::AiUsage) -> proto::AiUsage {
+    proto::AiUsage {
+        rows: u.rows,
+        failed_rows: u.failed_rows,
+        calls: u.calls,
+        tokens: u.tokens,
+    }
+}
 
 pub fn outbound(message: Outbound) -> proto::AgentMessage {
     let body = match message {
@@ -37,11 +48,13 @@ pub fn outbound(message: Outbound) -> proto::AgentMessage {
             attempt,
             message,
             fraction,
+            ai,
         } => Up::Progress(proto::JobProgress {
             job_id,
             message,
             fraction,
             attempt,
+            ai: ai.map(ai_usage),
         }),
         Outbound::Complete {
             job_id,
@@ -159,6 +172,9 @@ fn job_spec(spec: proto::JobSpec) -> Option<JobSpec> {
         vector_sync: spec.vector_sync.map(vector_sync),
         stream_ingest: spec.stream_ingest.map(stream_ingest),
         workspace_purge,
+        ai: spec
+            .ai
+            .map(|a| AiAccess::new(a.data_token, a.defaults_json)),
     })
 }
 
@@ -260,6 +276,39 @@ mod tests {
     }
 
     #[test]
+    fn ai_access_comes_in_and_ai_counts_go_out() {
+        let sql = proto::JobSpec {
+            kind: "sql".into(),
+            ai: Some(proto::AiAccess {
+                data_token: "tok".into(),
+                defaults_json: r#"{"chat_endpoint":"chat"}"#.into(),
+            }),
+            ..Default::default()
+        };
+        let ai = job_spec(sql).unwrap().ai.unwrap();
+        assert_eq!(ai.expose_token(), "tok");
+        assert!(ai.defaults_json.contains("chat"));
+        let usage = crate::domain::ai::AiUsage {
+            rows: 3,
+            failed_rows: 1,
+            calls: 2,
+            tokens: 9,
+        };
+        let progress = Outbound::Progress {
+            job_id: "j".into(),
+            attempt: 1,
+            message: "ai".into(),
+            fraction: -1.0,
+            ai: Some(usage),
+        };
+        let Some(Up::Progress(p)) = outbound(progress).body else {
+            panic!("progress");
+        };
+        let ai = p.ai.unwrap();
+        assert_eq!((ai.rows, ai.failed_rows, ai.calls, ai.tokens), (3, 1, 2, 9));
+    }
+
+    #[test]
     fn every_report_puts_the_attempt_on_the_wire() {
         let reports = [
             Outbound::Progress {
@@ -267,6 +316,7 @@ mod tests {
                 attempt: 4,
                 message: "m".into(),
                 fraction: 0.5,
+                ai: None,
             },
             Outbound::Complete {
                 job_id: "j".into(),

@@ -130,10 +130,10 @@ Jobs and database instances are workspace objects with their own levels instead:
 
 ## Open the console from another machine
 
-The console (3470) and the query gateway (8485) listen on `127.0.0.1` only, and the browser calls both. Forward both ports through SSH from the machine with the browser:
+The console (3470), Keycloak (8470, where sign-in happens) and the query gateway (8485) listen on `127.0.0.1` only, and the browser calls all three. Forward them through SSH from the machine with the browser:
 
 ```sh
-ssh -L 3470:127.0.0.1:3470 -L 8485:127.0.0.1:8485 <user>@<dev-host>
+ssh -L 3470:127.0.0.1:3470 -L 8470:127.0.0.1:8470 -L 8485:127.0.0.1:8485 <user>@<dev-host>
 ```
 
 Then open `http://localhost:3470` on that machine. The console calls the gateway at `http://localhost:8485`, which the tunnel carries, and the gateway allows that origin (`LAKE_GATEWAY_ALLOWED_ORIGINS`). Keep the local port numbers the same as the remote ones; a different console port would be a different origin.

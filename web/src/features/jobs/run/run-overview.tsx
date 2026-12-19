@@ -1,12 +1,13 @@
 import { AlertTriangle } from "lucide-react";
 import { Card } from "@/components/kit";
 import type { Job } from "@/lib/api/types";
+import { AiUsageCard } from "./ai-usage";
 import { RunFacts } from "./run-facts";
 import { StateTimeline } from "./state-timeline";
 
 type Props = { job: Job; me: string; now: number };
 
-/** Overview tab: timeline, facts, the SQL (payload.sql of a sql job), result summary and error. */
+/** Overview tab: timeline, facts, the SQL (payload.sql of a sql job), AI function counts, result summary and error. */
 export function RunOverview({ job, me, now }: Props) {
   const { sql, catalog } = job.payload;
   return (
@@ -31,6 +32,7 @@ export function RunOverview({ job, me, now }: Props) {
           <pre className="overflow-x-auto font-mono text-xs leading-5 whitespace-pre-wrap text-foreground">{sql}</pre>
         </Card>
       ) : null}
+      <AiUsageCard job={job} />
       <Card title="Result summary" description="What the agent reported on completion; never table data.">
         {job.result ? (
           <pre className="overflow-x-auto font-mono text-xs leading-5 text-foreground">{JSON.stringify(job.result, null, 2)}</pre>

@@ -11,8 +11,8 @@ describe("MartsPage", () => {
     seedMart("orders", "sales.raw.orders");
     const { user } = renderWithProviders(<MartsPage />, { url: PATH });
     const table = await screen.findByRole("table", { name: "Marts" });
-    const row = (await within(table).findByRole("cell", { name: "orders" })).closest("tr")!;
-    expect(within(row).getByText("sales.raw.orders")).toBeInTheDocument();
+    const row = (await within(table).findByRole("cell", { name: /^orders/ })).closest("tr")!;
+    expect(within(row).getByText("from sales.raw.orders")).toBeInTheDocument();
     expect(await within(row).findByText("Succeeded")).toBeInTheDocument();
     await user.click(within(row).getByRole("button", { name: "Query orders in SQL editor" }));
     expect(currentUrl().pathname).toBe("/w/default/sql");
@@ -22,7 +22,7 @@ describe("MartsPage", () => {
   it("shows a mart's details and that its access follows the source table", async () => {
     seedMart("orders", "sales.raw.orders", { snapshot_id: 9, served_snapshot_id: 7 });
     const { user } = renderWithProviders(<MartsPage />, { url: PATH });
-    await user.click(await screen.findByRole("cell", { name: "orders" }));
+    await user.click(await screen.findByRole("cell", { name: /^orders/ }));
     const panel = await screen.findByRole("dialog", { name: "orders" });
     expect(within(panel).getByText("copying 9")).toBeInTheDocument();
     expect(within(panel).getByText(/has no grants of its own/)).toBeInTheDocument();

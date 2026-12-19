@@ -1,6 +1,5 @@
 "use client";
 
-import { FolderArchive } from "lucide-react";
 import { Chip, TabPanel } from "@/components/kit";
 import { PermissionsPanel } from "@/features/permissions/permissions-panel";
 import { fullName } from "../paths";
@@ -21,7 +20,6 @@ export function VolumeDetail({ catalog, schema, volume }: { catalog: string; sch
       catalog={catalog}
       schema={schema}
       name={volume}
-      icon={FolderArchive}
       query={info}
       privilege="READ VOLUME (or READ METADATA), with USE SCHEMA and USE CATALOG"
       tabs={TABS}

@@ -3,6 +3,7 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { Chip } from "@/components/kit";
+import { ObjectIcon, securableIconKind } from "@/components/patterns";
 import type { PrivilegeSource } from "@/lib/api/types";
 import { useSecurableHref } from "./use-securable-href";
 
@@ -16,7 +17,13 @@ const KIND_LABEL: Record<PrivilegeSource["kind"], string> = {
 
 function Where({ source }: { source: PrivilegeSource }) {
   const href = useSecurableHref()(source.securable_type, source.full_name);
-  const name = <span className="font-mono text-xs">{source.full_name}</span>;
+  const kind = securableIconKind(source.securable_type);
+  const name = (
+    <span className="inline-flex items-baseline gap-1">
+      {kind ? <ObjectIcon kind={kind} className="self-center" /> : null}
+      <span className="font-mono text-xs">{source.full_name}</span>
+    </span>
+  );
   return (
     <>
       {source.securable_type}{" "}

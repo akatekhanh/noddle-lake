@@ -35,6 +35,43 @@ describe("GatewayPage", () => {
     expect(within(connections).queryByText("pg")).not.toBeInTheDocument();
   });
 
+  it("shows aggregate 24-hour usage only: totals, per-endpoint counts and the new limit keys, never payloads or traces", async () => {
+    seedServingEndpoint("support-bot", {}, {
+      rate_limits: [
+        { key: "group", principal: "analysts", tokens: 5000, renewal_period: "minute" },
+        { key: "service_principal", principal: "etl-bot", calls: 10, renewal_period: "minute" },
+      ],
+      fallback: ["support-bot-1"],
+      inference_table: { enabled: true, catalog: "main", schema: "ai", table_prefix: "bot" },
+    });
+    seedServingEndpoint("search");
+    ai.current.usage["support-bot"] = [
+      { start: 1, requests: 40, input_tokens: 300, output_tokens: 100, errors: 2, p95_ms: 900 },
+      { start: 2, requests: 10, input_tokens: 50, output_tokens: 50, errors: 0, p95_ms: 1500 },
+    ];
+    ai.current.usage["search"] = [{ start: 1, requests: 50, input_tokens: 10, output_tokens: 0, errors: 0, p95_ms: 200 }];
+    renderWithProviders(<GatewayPage />, { url: "/w/default/ai-gateway" });
+
+    const tiles = await screen.findByRole("region", { name: "Usage, last 24 hours" });
+    const tile = (label: string) => within(tiles).getByText(label).closest(".shadow-card")!;
+    await waitFor(() => expect(tile("Requests 24 h")).toHaveTextContent("100"));
+    expect(tile("Tokens 24 h")).toHaveTextContent("510");
+    expect(tile("Errors 24 h")).toHaveTextContent("2.0% of requests");
+    expect(tile("p95 latency 24 h")).toHaveTextContent("1 s");
+    expect(tile("Endpoints")).toHaveTextContent("0 with guardrails, 1 with rate limits");
+
+    const table = screen.getByRole("table", { name: "Gateway settings by endpoint" });
+    const bot = within(table).getByRole("row", { name: /support-bot/ });
+    expect(within(bot).getByText("5000 tokens a minute for group analysts")).toBeInTheDocument();
+    expect(within(bot).getByText("10 calls a minute for service principal etl-bot")).toBeInTheDocument();
+    expect(within(bot).getByText("fallback to 1 entity")).toBeInTheDocument();
+    expect(within(bot).getByText("inference table")).toBeInTheDocument();
+    expect(bot).toHaveTextContent("50");
+    expect(bot).toHaveTextContent("500");
+    // Links go to each endpoint's settings, never to its traces or payloads.
+    expect(screen.getAllByRole("link").map((a) => a.getAttribute("href"))).not.toContainEqual(expect.stringMatching(/tab=(traces|inference)/));
+  });
+
   it("says so when the provider connections cannot be listed, instead of showing none", async () => {
     seedServingEndpoint("support-bot");
     server.use(

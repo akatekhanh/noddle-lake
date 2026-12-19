@@ -22,8 +22,17 @@ async function openSql(page: Page) {
   return editor;
 }
 
+/**
+ * CodeMirror ignores Enter on a completion list updated less than its
+ * interactionDelay (75 ms) ago - the key then types a newline - and every
+ * keystroke re-queries the catalog-backed source: let the list settle first.
+ */
+async function settled(page: Page) {
+  await page.waitForTimeout(250);
+}
+
 async function runAndWait(page: Page) {
-  await page.getByLabel("SQL", { exact: true }).press("Control+Enter");
+  await page.getByLabel("SQL", { exact: true }).press("ControlOrMeta+Enter");
   await expect(page.getByRole("table", { name: "Query results" })).toBeVisible({ timeout: 120_000 });
 }
 
@@ -79,9 +88,14 @@ test("names complete from the catalog while typing", async ({ page }, testInfo) 
   // demo has more than one schema: narrow to sales before accepting.
   await page.keyboard.type("sa", { delay: 20 });
   await expect(list.getByRole("option").first()).toContainText("sales");
+  await settled(page);
   await page.keyboard.press("Enter");
   await page.keyboard.type(".", { delay: 20 });
   await expect(list.getByRole("option", { name: /orders/ })).toBeVisible({ timeout: 30_000 });
+  // Narrow as for the schema, then accept the settled list.
+  await page.keyboard.type("or", { delay: 20 });
+  await expect(list.getByRole("option").first()).toContainText("orders");
+  await settled(page);
   await page.keyboard.press("Enter");
   await expect(editor).toHaveText("select * from demo.sales.orders");
   await page.keyboard.type(" o where o.re", { delay: 20 });
@@ -98,7 +112,7 @@ test("several statements: the one at the cursor runs, and engine errors read pla
   await page.keyboard.press("End");
   await page.keyboard.press("ArrowUp");
   await expect(page.getByText("Statement 2 of 3.")).toBeVisible();
-  await page.keyboard.press("Control+Enter");
+  await page.keyboard.press("ControlOrMeta+Enter");
   const alert = page.getByRole("alert");
   await expect(alert).toBeVisible({ timeout: 120_000 });
   await expect(alert).not.toContainText("DB::Exception");
@@ -108,18 +122,24 @@ test("several statements: the one at the cursor runs, and engine errors read pla
 });
 
 test("the catalog list loads a page at a time", async ({ page }, testInfo) => {
-  qa(testInfo, "sql-ui-catalog-paging", "The workspace Catalog page lists catalogs 50 per request (max_results=50) and counts the loaded rows");
-  const requests: string[] = [];
-  page.on("request", (request) => {
-    if (/\/api\/2\.1\/unity-catalog\/catalogs\?/.test(request.url())) requests.push(request.url());
+  qa(testInfo, "sql-ui-catalog-paging", "The workspace Catalog page lists catalogs 50 per request (max_results=50), Load more only when the server has a next page, and counts the loaded rows");
+  // Lists are trimmed to what the caller may browse (architecture.yaml#web_app.access_cues): admin (metastore
+  // admin) sees the most catalogs of the personas.
+  await signInPersona(page, "admin");
+  const pages: { url: string; next: boolean }[] = [];
+  page.on("response", async (response) => {
+    if (!/\/api\/2\.1\/unity-catalog\/catalogs\?/.test(response.url())) return;
+    const body = (await response.json().catch(() => ({}))) as { next_page_token?: string };
+    pages.push({ url: response.url(), next: Boolean(body.next_page_token) });
   });
   await page.goto(at("/catalog"));
   await expect(page.getByRole("heading", { name: "Catalog", level: 1 })).toBeVisible({ timeout: 30_000 });
-  // The dev DB holds ~1.5k test catalogs the persona may not browse: the first pages can hold none of its own.
-  const more = page.getByRole("button", { name: "Load more", exact: true });
-  await expect(more).toBeVisible({ timeout: 60_000 });
-  expect(requests.length).toBeGreaterThan(0);
-  for (const url of requests) expect(new URL(url).searchParams.get("max_results")).toBe("50");
-  const tiles = page.getByText("Catalogs", { exact: true }).first().locator("..");
-  await qaShot(page, testInfo, "sql-ui-catalog-paging", [tiles, more]);
+  const table = page.getByRole("table", { name: "Catalogs" });
+  await expect(table.getByRole("row").nth(1)).toBeVisible({ timeout: 60_000 });
+  await expect.poll(() => pages.length).toBeGreaterThan(0);
+  for (const { url } of pages) expect(new URL(url).searchParams.get("max_results")).toBe("50");
+  await expect(page.getByRole("button", { name: "Load more", exact: true })).toHaveCount(pages.at(-1)!.next ? 1 : 0);
+  const tiles = page.getByRole("group", { name: "Catalogs by type" });
+  await expect(tiles.getByRole("button", { name: /^Catalogs \d+/ })).toBeVisible();
+  await qaShot(page, testInfo, "sql-ui-catalog-paging", [tiles, table]);
 });

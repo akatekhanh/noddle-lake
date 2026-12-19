@@ -4,6 +4,9 @@
 //! embeddings never reach this crate (M2, data plane only).
 
 pub mod config;
+pub mod evaluation;
+pub mod feature_serving;
+pub mod gateway;
 pub mod index;
 pub mod levels;
 pub mod usage;
@@ -12,6 +15,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 pub use config::{ServingConfig, Task};
+pub use gateway::{InferenceKind, InferenceTableNames, InferenceTables};
 pub use index::{EmbeddingSource, IndexStatus, SyncMode};
 pub use levels::{ServingLevel, VectorLevel};
 pub use usage::{UsageBucket, UsageEvent};
@@ -61,6 +65,8 @@ pub struct ServingEndpoint {
     pub creator: String,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// The inference tables it created (phase 13).
+    pub tables: InferenceTables,
 }
 
 /// An endpoint with the caller's highest level on it.
@@ -68,6 +74,8 @@ pub struct ServingEndpoint {
 pub struct EndpointView {
     pub endpoint: ServingEndpoint,
     pub caller_level: Option<ServingLevel>,
+    /// Names of its inference tables, when it has any (phase 13).
+    pub tables: InferenceTableNames,
 }
 
 /// One vector search endpoint of a workspace.

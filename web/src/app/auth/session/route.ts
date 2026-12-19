@@ -1,13 +1,19 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { bootstrapAccount, handoffUrl, hostRequest, isSameHost, signInLanding } from "@/lib/hosts/host-session";
+import { normalHost } from "@/lib/hosts/console-host";
+import { bootstrapAccount, devHandoff, handoffUrl, hostRequest, isSameHost, signInLanding } from "@/lib/hosts/host-session";
 import { encodeSession, isValidAccountName, isValidName, SESSION_COOKIE } from "@/lib/session/dev-token";
-import { ACCOUNT_RULE, invalid, NAME_RULE, refuseForeign, setSessionCookie } from "@/lib/session/session-route";
+import { endIdpSession, oidcClient } from "@/lib/session/oidc";
+import { ACCOUNT_RULE, devFormDisabled, invalid, NAME_RULE, refuseForeign, setSessionCookie } from "@/lib/session/session-route";
+import { ACCOUNT_COOKIE, openAccount } from "@/lib/session/sso-session";
 
-// Development sign-in of the account and workspace consoles (ADR-016
-// default). Sets or clears the HttpOnly cookie holding the principal and,
-// from phase 5, the account; no business logic here - the metastore
-// validates the token built from it on every call. The platform session
-// has its own route and cookie (../platform-session/route.ts).
+// The account session of the account and workspace consoles.
+// DELETE signs out: it clears this host's cookies (the identity-provider
+// session and a dev session) and ends the session at the identity provider
+// (architecture.yaml#web_app.auth.session).
+// POST is the static dev-token form (LAKE_WEB_DEV_SIGN_IN=1 only; 404
+// otherwise): it sets the HttpOnly cookie holding the principal and the
+// account; the metastore validates the dev token built from it on every
+// call and accepts it only with LAKE_DEV_AUTH on loopback.
 //
 // With one host per console (architecture.yaml#web_app.hosts) the cookie is
 // set only on the host the session lands on: this host when it is that
@@ -19,6 +25,8 @@ type Body = { principal?: unknown; account?: unknown; workspace?: unknown; conso
 const text = (v: unknown) => (typeof v === "string" && v.trim() !== "" ? v.trim() : null);
 
 export async function POST(request: NextRequest) {
+  const off = devFormDisabled();
+  if (off) return off;
   const refused = refuseForeign(request, true);
   if (refused) return refused;
   const body = (await request.json().catch(() => ({}))) as Body;
@@ -50,13 +58,17 @@ export async function POST(request: NextRequest) {
     const response = NextResponse.json({ ...session, redirect: result.landing.next });
     return setSessionCookie(response, request, SESSION_COOKIE, encodeSession(session));
   }
-  return NextResponse.json({ ...session, redirect: handoffUrl(req, session, result.landing) });
+  return NextResponse.json({ ...session, redirect: handoffUrl(req, devHandoff(session), result.landing) });
 }
 
 export async function DELETE(request: NextRequest) {
   const refused = refuseForeign(request, false);
   if (refused) return refused;
+  const sso = openAccount(request.cookies.get(ACCOUNT_COOKIE)?.value, normalHost(request.headers.get("host") ?? request.nextUrl.host));
+  const client = oidcClient("accounts");
+  if (sso && client) await endIdpSession(client, sso.refresh);
   const response = NextResponse.json({ signedOut: true });
+  response.cookies.delete(ACCOUNT_COOKIE);
   response.cookies.delete(SESSION_COOKIE);
   return response;
 }

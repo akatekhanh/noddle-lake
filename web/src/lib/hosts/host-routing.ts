@@ -8,7 +8,7 @@
 // (src/lib/api/client.ts). A path of another console goes to that
 // console's host: within one account through /auth/go (which mints the
 // one-time handoff code), to the platform host plainly (nothing crosses).
-import { PLATFORM_ROOT, PLATFORM_SIGN_IN_PATH, SIGN_IN_PATH } from "@/lib/session/console-routing";
+import { ACCOUNT_PICKER_PATH, PLATFORM_ROOT, PLATFORM_SIGN_IN_PATH, SIGN_IN_PATH } from "@/lib/session/console-routing";
 import type { DevSession, PlatformSession } from "@/lib/session/dev-token";
 import type { ConsoleHost } from "./console-host";
 
@@ -81,7 +81,11 @@ export function routePage(ctx: PageContext): PageAction {
   // The bare domain is the product's public domain, not a console: it serves
   // the sign-in entry only. Console paths (/platform, /account, /w/...) live
   // on their hosts and are not found here.
-  if (host.kind === "bare") return pathname === "/" ? redirect(SIGN_IN_PATH) : { type: "not-found" };
+  // After a sign-in there, a user of several accounts picks one (the account picker).
+  if (host.kind === "bare") {
+    if (pathname === ACCOUNT_PICKER_PATH) return { type: "next" };
+    return pathname === "/" ? redirect(SIGN_IN_PATH) : { type: "not-found" };
+  }
   if (under(pathname, PLATFORM_ROOT)) return { type: "redirect", location: `${ctx.platformOrigin}${next}`, crossHost: "platform" };
   if (!ctx.session) return signIn(SIGN_IN_PATH, next);
   const target = workspaceOfPath(pathname);

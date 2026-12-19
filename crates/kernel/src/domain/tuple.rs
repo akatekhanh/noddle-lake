@@ -45,10 +45,14 @@ pub enum AuthzKind {
     /// Phase 10 workspace objects (business-spec workspace_objects).
     ServingEndpoint,
     VectorSearchEndpoint,
+    /// Phase 15 workspace object (business-spec workspace_objects dashboard).
+    Dashboard,
+    /// Phase 16 workspace object (business-spec workspace_objects qa_space).
+    QaSpace,
 }
 
 impl AuthzKind {
-    pub const ALL: [AuthzKind; 26] = [
+    pub const ALL: [AuthzKind; 28] = [
         AuthzKind::Account,
         AuthzKind::Workspace,
         AuthzKind::Group,
@@ -75,6 +79,8 @@ impl AuthzKind {
         AuthzKind::Tokens,
         AuthzKind::ServingEndpoint,
         AuthzKind::VectorSearchEndpoint,
+        AuthzKind::Dashboard,
+        AuthzKind::QaSpace,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -105,6 +111,8 @@ impl AuthzKind {
             AuthzKind::Tokens => "tokens",
             AuthzKind::ServingEndpoint => "serving_endpoint",
             AuthzKind::VectorSearchEndpoint => "vector_search_endpoint",
+            AuthzKind::Dashboard => "dashboard",
+            AuthzKind::QaSpace => "qa_space",
         }
     }
 

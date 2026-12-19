@@ -43,6 +43,7 @@ pub const OPERATION_CHECKS: OperationChecks = &[
         &["check schema READ METADATA", "filter table READ METADATA"],
     ),
     ("getTable", &["check table READ METADATA"]),
+    ("updateTable", &["check table MODIFY"]),
     ("getPermissions", &["filter any MANAGE"]),
     ("updatePermissions", &["check any MANAGE"]),
     (
@@ -126,6 +127,10 @@ pub const OPERATION_CHECKS: OperationChecks = &[
     ),
     (
         "createModelVersion",
+        &["check registered_model CREATE MODEL VERSION"],
+    ),
+    (
+        "createAgentVersion",
         &["check registered_model CREATE MODEL VERSION"],
     ),
     (
@@ -228,6 +233,10 @@ pub fn relation_of(object_type: Option<AuthzKind>, permission: &str) -> Option<S
 
 /// The declaration of catalog operation `op`.
 pub fn declaration(op: &'static str) -> AppResult<Declaration> {
+    let metric_views = super::metric_views::OPERATION_CHECKS;
+    if metric_views.iter().any(|(id, _)| *id == op) {
+        return Declaration::find(metric_views, op, relation_of);
+    }
     Declaration::find(OPERATION_CHECKS, op, relation_of)
 }
 
@@ -418,7 +427,8 @@ mod tests {
 
     #[test]
     fn every_declared_check_parses() {
-        for (op, checks) in OPERATION_CHECKS {
+        let metric_views = super::super::metric_views::OPERATION_CHECKS;
+        for (op, checks) in OPERATION_CHECKS.iter().chain(metric_views) {
             for c in *checks {
                 if *c == "authenticated" {
                     continue;

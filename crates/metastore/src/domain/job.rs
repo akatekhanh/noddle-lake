@@ -80,11 +80,15 @@ pub enum JobKind {
     /// prefixes and the serving database (agent.proto WorkspacePurge,
     /// ADR-039); queued by the account purge only.
     WorkspacePurge,
+    /// Score an evaluation dataset against a serving endpoint and write the
+    /// run's result table (business-spec ai.evaluation, phase 17); queued
+    /// by createEvaluationRun only, run as its creator.
+    Evaluation,
 }
 
 impl JobKind {
     /// The kinds openapi Job.kind lists.
-    pub const ALL: [JobKind; 14] = [
+    pub const ALL: [JobKind; 15] = [
         JobKind::Ingest,
         JobKind::Transform,
         JobKind::QualityScan,
@@ -99,10 +103,11 @@ impl JobKind {
         JobKind::VectorSync,
         JobKind::StreamIngest,
         JobKind::WorkspacePurge,
+        JobKind::Evaluation,
     ];
 
     /// Kinds a data-plane agent can run today; other kinds wait for their runner.
-    pub const AGENT_KINDS: [JobKind; 9] = [
+    pub const AGENT_KINDS: [JobKind; 10] = [
         JobKind::Sql,
         JobKind::ServeCopy,
         JobKind::SyncTable,
@@ -112,6 +117,7 @@ impl JobKind {
         JobKind::VectorSync,
         JobKind::StreamIngest,
         JobKind::WorkspacePurge,
+        JobKind::Evaluation,
     ];
 
     /// Kinds only the service owning their record queues (createMart and
@@ -128,6 +134,7 @@ impl JobKind {
                 | JobKind::SystemExport
                 | JobKind::VectorSync
                 | JobKind::WorkspacePurge
+                | JobKind::Evaluation
         )
     }
 
@@ -147,6 +154,7 @@ impl JobKind {
             JobKind::VectorSync => "vector_sync",
             JobKind::StreamIngest => "stream_ingest",
             JobKind::WorkspacePurge => "workspace_purge",
+            JobKind::Evaluation => "evaluation",
         }
     }
 
@@ -189,6 +197,8 @@ pub struct Job {
     pub result: Option<Value>,
     pub created_at: DateTime<Utc>,
     pub finished_at: Option<DateTime<Utc>>,
+    /// AI function counts of the current attempt (phase 14; counts only).
+    pub ai_usage: Option<super::job_ai::AiUsage>,
 }
 
 impl Job {
@@ -216,6 +226,7 @@ impl Job {
             result: None,
             created_at: now,
             finished_at: None,
+            ai_usage: None,
         })
     }
 
@@ -340,6 +351,7 @@ fn required_fields(kind: JobKind) -> (&'static [&'static str], &'static [&'stati
         JobKind::SystemExport => (&["system_table"], &["from_cursor", "to_cursor"]),
         JobKind::VectorSync => (&["index_id", "catalog", "source_table"], &["snapshot_id"]),
         JobKind::WorkspacePurge => (&["account_id", "workspace_id"], &[]),
+        JobKind::Evaluation => (&["evaluation_run_id", "catalog", "source_table"], &[]),
         _ => (&[], &[]),
     }
 }
@@ -465,7 +477,8 @@ mod tests {
                 "oltp_provision",
                 "system_export",
                 "vector_sync",
-                "workspace_purge"
+                "workspace_purge",
+                "evaluation"
             ]
         );
     }

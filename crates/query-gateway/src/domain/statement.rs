@@ -10,7 +10,9 @@
 //!   catalog's tables, each loaded as the caller (USE CATALOG, USE SCHEMA,
 //!   SELECT and the policy rule are the catalog's checks).
 //! - Table functions (`read_parquet`, `query`, ...) are refused: they read
-//!   storage by path, around the catalog.
+//!   storage by path, around the catalog. The one exception is
+//!   `vector_search(...)` (phase 14), which lake-worker's ai_sql answers
+//!   through the AI gateway as the caller before the engine runs.
 //! - Named parameters (`:name` or `$name`) become literals in the AST.
 
 use sqlparser::ast::{
@@ -116,6 +118,7 @@ pub fn check(
     let mut rewrite = Rewrite {
         defaults,
         params,
+        skip_relation: false,
         ctes: BTreeSet::new(),
         tables: BTreeSet::new(),
         catalogs: BTreeSet::new(),
@@ -134,6 +137,8 @@ pub fn check(
 struct Rewrite<'a> {
     defaults: &'a Defaults,
     params: BTreeMap<&'a str, &'a Parameter>,
+    /// The next relation is vector_search's name, not a table.
+    skip_relation: bool,
     ctes: BTreeSet<String>,
     tables: BTreeSet<String>,
     catalogs: BTreeSet<String>,
@@ -208,6 +213,11 @@ impl Rewrite<'_> {
     }
 }
 
+/// `vector_search`, unqualified (lake_worker::ai_sql answers it).
+fn is_vector_search(name: &ObjectName) -> bool {
+    matches!(name.0.as_slice(), [part] if part.as_ident().is_some_and(|i| i.value.eq_ignore_ascii_case(lake_worker::ai_sql::rewrite::VECTOR_SEARCH)))
+}
+
 impl VisitorMut for Rewrite<'_> {
     type Break = StatementError;
 
@@ -220,6 +230,14 @@ impl VisitorMut for Rewrite<'_> {
 
     fn pre_visit_table_factor(&mut self, factor: &mut TableFactor) -> ControlFlow<StatementError> {
         match factor {
+            TableFactor::Table {
+                name,
+                args: Some(_),
+                ..
+            } if is_vector_search(name) => {
+                self.skip_relation = true;
+                ControlFlow::Continue(())
+            }
             TableFactor::Table { args: None, .. }
             | TableFactor::Derived { .. }
             | TableFactor::NestedJoin { .. } => ControlFlow::Continue(()),
@@ -228,6 +246,9 @@ impl VisitorMut for Rewrite<'_> {
     }
 
     fn pre_visit_relation(&mut self, relation: &mut ObjectName) -> ControlFlow<StatementError> {
+        if std::mem::take(&mut self.skip_relation) {
+            return ControlFlow::Continue(());
+        }
         let shown = relation.to_string();
         let mut parts = Vec::with_capacity(relation.0.len());
         for part in &relation.0 {
@@ -371,6 +392,27 @@ mod tests {
             check("SELECT * FROM a.b.c.d", &defaults(), &[]),
             Err(StatementError::BadName(_))
         ));
+    }
+
+    // covers("AC-AI14-04")
+    #[test]
+    fn accepts_vector_search_as_the_only_table_function() {
+        let c = ok(
+            "SELECT v.id, o.total FROM vector_search(index => 'main.docs.idx', query_text => 'refunds', num_results => 3) AS v JOIN orders o ON o.id = v.id",
+        );
+        assert!(
+            c.sql.contains("vector_search(index => 'main.docs.idx'"),
+            "{}",
+            c.sql
+        );
+        assert_eq!(
+            tables("SELECT * FROM vector_search(index => 'i', query_text => 'x')"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            check("SELECT * FROM main.s.vector_search('x')", &defaults(), &[]),
+            Err(StatementError::TableFunction)
+        );
     }
 
     #[test]

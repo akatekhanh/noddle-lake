@@ -30,8 +30,9 @@ workspace consoles. Open risks: R-12 to R-15. Open ADRs keep their
   metastore, agent-1, query + AI gateways, web console on 3470; `--byoc` adds a
   byoc deployment; pids `.local/run/`, logs
   `.local/logs/`). `dev/smoke.sh` runs a job + mart + gateway query;
-  `dev/seed-personas.sh [--check]` seeds the sign-in page's dev users
-  (`web/src/lib/session/dev-personas.json`; `up.sh --no-seed` skips);
+  `dev/seed-personas.sh [--check]` seeds the dev personas as Keycloak users
+  and directory principals (`web/src/lib/session/dev-personas.json`; prints their
+  emails; every console signs in through Keycloak SSO; `up.sh --no-seed` skips);
   `dev/status.sh`; `dev/down.sh [--all]`. Manual steps: the quickstart appendix.
 - **Gate before commit:**
   - `uv run --with pytest --with pyyaml --with jsonschema pytest tests/test_spec.py -q`
@@ -151,4 +152,4 @@ This repository is **public**.
 All bound to 127.0.0.1 (values in `.env.example`): Postgres 5442, OpenFGA
 8090 (HTTP) / 8091 (gRPC), RustFS 9100 (S3 + STS) / 9101 (console),
 ClickHouse 8123, OLTP Postgres 5443, Redpanda 19092 (Kafka) / 18081 (schema registry) / 19644 (admin), metastore 8480, agent stream 8490 (gRPC + mTLS), agent catalog proxy 8492 (loopback, hybrid), query
-gateway 8485, AI gateway 8487, web console 3470; the `--byoc` deployment uses metastore 8580, agent stream 8590, gateway 8585. The e2e harness starts its own copies on 8481, 8491, 8486 and 8488 (AI gateway); its byoc site uses 8586 and 8588.
+gateway 8485, AI gateway 8487, web console 3470, Keycloak 8470, Mailpit 8471 (UI) / 8472 (SMTP); the `--byoc` deployment uses metastore 8580, agent stream 8590, gateway 8585. The e2e harness starts its own copies on 8481, 8491, 8486 and 8488 (AI gateway); its byoc site uses 8586 and 8588.

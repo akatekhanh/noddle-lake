@@ -29,6 +29,7 @@ use crate::domain::foreign::{
     self, ForeignOrigin, ForeignSource, Freshness, NOT_A_LAKE_TABLE, READ_ONLY,
     connection_type_name, freshness, supports_foreign_catalog,
 };
+use crate::domain::metric_view::{METRIC_VIEW_TYPE, NOT_A_DATA_TABLE};
 use crate::domain::securable::Audit;
 use crate::domain::{
     AccessPath, Catalog, IsolationMode, ObjectSpec, SecurableKind, Table, UcObject,
@@ -51,6 +52,15 @@ pub fn ensure_writable_table(t: &Table) -> AppResult<()> {
     if foreign::is_foreign_table(t) {
         return Err(AppError::PermissionDenied(READ_ONLY.into()));
     }
+    ensure_not_metric_view(t)
+}
+
+/// Refuse a table operation on a metric view (business-spec metric_views:
+/// it holds a definition, no data files).
+pub fn ensure_not_metric_view(t: &Table) -> AppResult<()> {
+    if t.table_type == METRIC_VIEW_TYPE {
+        return Err(AppError::invalid(NOT_A_DATA_TABLE));
+    }
     Ok(())
 }
 
@@ -59,7 +69,7 @@ pub fn ensure_lake_table(t: &Table) -> AppResult<()> {
     if foreign::is_foreign_table(t) {
         return Err(AppError::invalid(NOT_A_LAKE_TABLE));
     }
-    Ok(())
+    ensure_not_metric_view(t)
 }
 
 /// A connection that can back a foreign catalog, with its type and options.

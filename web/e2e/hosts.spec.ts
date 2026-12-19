@@ -81,8 +81,7 @@ test("the account console hands the session to a workspace host with a one-time 
 test("a dev user from the bare domain lands on its workspace host", async ({ page, request }) => {
   const deployment = await deploymentName(request, WORKSPACE);
   await page.goto(`${base.origin}/sign-in`);
-  await page.getByRole("button", { name: /analyst/ }).click();
-  await page.getByRole("button", { name: "Sign in" }).click();
+  await signIn(page, "analyst");
   await expect(page).toHaveURL(new RegExp(`^${origin(deployment)}/w/${WORKSPACE}`));
 });
 
@@ -106,6 +105,6 @@ test("a session of another account is refused on a host", async ({ page, context
   await page.goto(`${origin(deployment)}/sign-in`);
   await page.getByLabel("Account").fill("acme");
   await signIn(page, "acme-admin");
-  await expect(page.getByRole("alert")).toContainText("PERMISSION_DENIED");
+  await expect(page.getByRole("region", { name: "Development sign-in" }).getByRole("alert")).toContainText("PERMISSION_DENIED");
   await expect(page).toHaveURL(new RegExp(`^${origin(deployment)}/sign-in`));
 });

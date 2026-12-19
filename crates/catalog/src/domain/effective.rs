@@ -288,4 +288,34 @@ mod tests {
             vec![(SourceKind::Inherited, Some(Privilege::Browse))]
         );
     }
+
+    #[test]
+    fn schema_objects_inherit_like_tables() {
+        let mut c = chain();
+        c[0].kind = SecurableKind::Volume;
+        c[0].full_name = "c.s.v".into();
+        c[0].owner = Some("bob".into());
+        c[0].grants = vec![grant("bob", "ALL PRIVILEGES")];
+        c[1].grants = vec![grant("eng", "READ VOLUME")];
+        let read = explain(Privilege::ReadVolume, &c, &bob());
+        let kinds: Vec<_> = read.iter().map(|s| (s.kind, s.granted)).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                (SourceKind::Direct, Some(Privilege::AllPrivileges)),
+                (SourceKind::Ownership, None),
+                (SourceKind::Inherited, Some(Privilege::ReadVolume)),
+            ]
+        );
+        assert_eq!(read[2].full_name, "c.s");
+        // EXECUTE on a function: from the schema's grant to a group.
+        c[0].kind = SecurableKind::Function;
+        c[0].owner = Some("olga".into());
+        c[0].grants.clear();
+        c[1].grants = vec![grant("eng", "EXECUTE")];
+        let execute = explain(Privilege::Execute, &c, &bob());
+        assert_eq!(execute.len(), 1);
+        assert_eq!(execute[0].kind, SourceKind::Inherited);
+        assert_eq!(execute[0].group.as_deref(), Some("eng"));
+    }
 }

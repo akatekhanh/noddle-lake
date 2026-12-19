@@ -93,11 +93,20 @@ describe("ServingPage", () => {
 });
 
 describe("ServingDetail", () => {
-  it("saves gateway settings: rate limits, payload logging and guardrails with PII masking", async () => {
-    seedServingEndpoint("churn-api");
+  it("saves rate limits by key with a principal, payload logging and guardrails with PII masking", async () => {
+    seedServingEndpoint("churn-api", {}, { fallback: ["churn-api-1"] });
     const { user } = renderWithProviders(<ServingDetail name="churn-api" />, { url: "/w/default/serving/churn-api?tab=gateway" });
     const form = await screen.findByRole("form", { name: "Gateway settings" });
-    await user.type(within(form).getByLabelText("Calls a minute", { selector: "#limit-principal-calls" }), "60");
+    await user.click(within(form).getByRole("button", { name: "Add limit" }));
+    await user.type(within(form).getByLabelText("Limit 1 calls a minute"), "60");
+    await user.click(within(form).getByRole("button", { name: "Add limit" }));
+    await pick(user, "Limit 2 applies to", "Group");
+    await user.type(within(form).getByLabelText("Limit 2 tokens a minute"), "5000");
+    await user.click(within(form).getByRole("button", { name: "Save gateway settings" }));
+    expect(await within(form).findByText("Name the group.")).toBeInTheDocument();
+    expect(ai.current.calls.some((c) => c.op === "updateServingEndpointConfig")).toBe(false);
+
+    await user.type(within(form).getByLabelText("Limit 2 group"), "analysts");
     await user.click(within(form).getByLabelText("Payload logging"));
     await user.type(within(form).getByLabelText("Blocked keywords"), "project falcon{enter}salary");
     await pick(user, "PII handling", "Mask PII in requests and answers");
@@ -106,20 +115,29 @@ describe("ServingDetail", () => {
     const put = ai.current.calls.find((c) => c.op === "updateServingEndpointConfig");
     expect(put?.body).toMatchObject({
       served_entities: [{ name: "churn-api-1" }],
-      rate_limits: [{ key: "principal", calls: 60, renewal_period: "minute" }],
+      fallback: ["churn-api-1"],
+      rate_limits: [
+        { key: "principal", calls: 60, renewal_period: "minute" },
+        { key: "group", principal: "analysts", tokens: 5000, renewal_period: "minute" },
+      ],
       payload_logging: true,
       usage_tracking: true,
       guardrails: { blocked_keywords: ["project falcon", "salary"], pii: "mask" },
     });
   });
 
-  it("shows gateway settings read-only to a CAN_VIEW holder and refuses the query box", async () => {
-    seedServingEndpoint("churn-api", { creator: "carol" });
+  it("shows gateway settings read-only to a CAN_VIEW holder, with the reason, and refuses the query box", async () => {
+    seedServingEndpoint("churn-api", { creator: "carol" }, { rate_limits: [{ key: "user", principal: "bob", calls: 5, renewal_period: "minute" }] });
     ai.current.levels["ann:churn-api"] = "CAN_VIEW";
     const { user } = renderWithProviders(<ServingDetail name="churn-api" />, { url: "/w/default/serving/churn-api?tab=gateway" });
     const form = await screen.findByRole("form", { name: "Gateway settings" });
+    expect(within(form).getByText(/needs CAN_MANAGE on this endpoint/)).toBeInTheDocument();
     expect(within(form).getByLabelText("Payload logging")).toBeDisabled();
-    expect(within(form).queryByRole("button", { name: "Save gateway settings" })).not.toBeInTheDocument();
+    expect(within(form).getByLabelText("Limit 1 user")).toHaveValue("bob");
+    expect(within(form).getByLabelText("Limit 1 user")).toBeDisabled();
+    expect(within(form).getByRole("button", { name: "Add limit" })).toBeDisabled();
+    expect(within(form).getByRole("button", { name: "Save gateway settings" })).toBeDisabled();
+    expect(within(form).getByText("Needs CAN_MANAGE on this endpoint.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Delete" })).not.toBeInTheDocument();
     await user.click(screen.getByRole("tab", { name: "Query" }));
     expect(await screen.findByText(/needs CAN_QUERY on it/)).toBeInTheDocument();
@@ -160,7 +178,7 @@ describe("ServingDetail", () => {
     expect(within(charts).getByRole("img", { name: /^Requests: 2 buckets, peak 120/ })).toBeInTheDocument();
     expect(within(charts).getByRole("img", { name: /^Tokens: 2 buckets, peak 1,400/ })).toBeInTheDocument();
     expect(within(charts).getByRole("img", { name: /^p95 latency: 2 buckets, peak 1 s/ })).toBeInTheDocument();
-    const tile = (label: string) => screen.getByText(label, { selector: "div.uppercase" }).parentElement!;
+    const tile = (label: string) => screen.getByText(label, { selector: "div.caps" }).closest(".shadow-card")!;
     expect(tile("Requests")).toHaveTextContent("200");
     expect(tile("Tokens")).toHaveTextContent("2,000");
     expect(tile("Errors")).toHaveTextContent("31.5% of requests");

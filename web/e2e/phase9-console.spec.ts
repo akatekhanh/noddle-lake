@@ -5,10 +5,7 @@ import { qa, qaShot } from "./qa";
 
 // Phase-9 console over the real dev stack: volumes and models in the catalog
 // explorer, the account Catalog's External data, service-principal secrets
-// and workspace settings (assignments, secret scopes, tokens). The phase-9
-// operations are planned in the contract and not served yet, so the spec
-// runs only with E2E_PHASE9=1 once the backend lands them.
-test.skip(!process.env.E2E_PHASE9, "phase-9 operations are not served yet (set E2E_PHASE9=1 once they are)");
+// and workspace settings (assignments, secret scopes, tokens).
 
 test("catalog explorer creates a volume and a model, and opens them", async ({ page, request }, testInfo) => {
   qa(testInfo, "catalog-volume-model", "catalog explorer creates a volume and a registered model and opens them");
@@ -49,7 +46,13 @@ test("account admin generates a service-principal secret that is shown once", as
   const admin = qaAdmin();
   await signIn(page, admin);
   await openNav(page, testInfo);
-  await page.getByRole("link", { name: "Identity" }).last().click();
+  // A click that lands before the account home has hydrated is lost; click until the Identity page is in
+  // (next dev may compile the route first).
+  const identity = page.getByRole("heading", { name: "Identity", level: 1 });
+  await expect(async () => {
+    if (!(await identity.isVisible())) await page.getByRole("link", { name: "Identity" }).last().click();
+    await expect(identity).toBeVisible({ timeout: 10_000 });
+  }).toPass({ timeout: 45_000 });
   await page.getByRole("tab", { name: "Service principals" }).click();
   await page.getByRole("button", { name: "Create service principal" }).click();
   await page.getByLabel("Display name").fill(`bot_${Date.now().toString(36)}`);

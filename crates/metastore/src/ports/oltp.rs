@@ -63,6 +63,20 @@ pub trait OltpRepository: Send {
     async fn update_synced(&mut self, t: &SyncedTable) -> AppResult<()>;
     async fn delete_synced(&mut self, id: Uuid) -> AppResult<bool>;
 
+    /// Mark synced table `synced_table` as the online table of feature table
+    /// `feature_table` (phase 17, migration 0047); AlreadyExists when that
+    /// feature table already has one in the workspace.
+    async fn insert_online(
+        &mut self,
+        synced_table: Uuid,
+        feature_table: Uuid,
+        created_by: &str,
+    ) -> AppResult<()>;
+    /// The synced tables of the workspace's online tables, by source table.
+    async fn online_tables(&mut self) -> AppResult<Vec<SyncedTable>>;
+    /// The synced table of `feature_table`'s online table, if it has one.
+    async fn online_table(&mut self, feature_table: Uuid) -> AppResult<Option<SyncedTable>>;
+
     /// Fails with AlreadyExists when the source or the lake table has a feed.
     async fn insert_feed(&mut self, f: &ChangeFeed) -> AppResult<()>;
     async fn feed(&mut self, id: Uuid) -> AppResult<Option<ChangeFeed>>;

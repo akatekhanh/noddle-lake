@@ -17,6 +17,7 @@ const KIND_LABELS: Record<JobKind, string> = {
   vector_sync: "Vector index sync",
   stream_ingest: "Stream ingest",
   workspace_purge: "Workspace purge",
+  evaluation: "Evaluation run",
 };
 
 export const JOB_STATES: JobStatus[] = ["pending", "running", "succeeded", "failed", "cancelled"];

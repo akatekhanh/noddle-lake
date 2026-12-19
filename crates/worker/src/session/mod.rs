@@ -6,9 +6,11 @@
 pub mod lockdown;
 pub mod plan;
 
+use crate::ai_sql::{self, AiRuntime};
 use crate::catalog::AttachSpec;
 use lockdown::LockdownPolicy;
 use plan::{Paths, Step, StepKind};
+use std::sync::Arc;
 
 /// What happened to one optional step that DuckDB rejected.
 #[derive(Clone, Debug, PartialEq)]
@@ -30,6 +32,8 @@ pub struct Session {
     pub alias: String,
     /// Optional lockdown settings this DuckDB build refused.
     pub skipped: Vec<Skipped>,
+    /// The AI functions' runtime, when registered (phase 14).
+    pub ai: Option<Arc<AiRuntime>>,
 }
 
 pub struct SessionBuilder {
@@ -39,6 +43,7 @@ pub struct SessionBuilder {
     without: Vec<String>,
     spec: AttachSpec,
     paths: Paths,
+    ai: Option<Arc<AiRuntime>>,
 }
 
 impl SessionBuilder {
@@ -51,7 +56,14 @@ impl SessionBuilder {
             without: vec![],
             spec,
             paths: Paths::default(),
+            ai: None,
         }
+    }
+
+    /// Register the AI functions on every session (phase 14).
+    pub fn ai(mut self, runtime: Option<Arc<AiRuntime>>) -> Self {
+        self.ai = runtime;
+        self
     }
 
     /// Keeps one more local directory reachable (e.g. a serve-copy export dir).
@@ -102,6 +114,9 @@ impl SessionBuilder {
             error: e.to_string(),
         };
         let conn = duckdb::Connection::open_in_memory().map_err(|e| fail("open", &e))?;
+        if let Some(rt) = &self.ai {
+            ai_sql::register(&conn, rt.clone()).map_err(|e| fail("ai_functions", &e))?;
+        }
         let mut skipped = vec![];
         for step in self.steps() {
             if let Err(e) = conn.execute_batch(&step.sql) {
@@ -125,6 +140,7 @@ impl SessionBuilder {
             conn,
             alias: self.spec.alias.clone(),
             skipped,
+            ai: self.ai.clone(),
         })
     }
 }

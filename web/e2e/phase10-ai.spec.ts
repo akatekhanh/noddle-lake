@@ -4,10 +4,7 @@ import { signIn } from "./admin-setup";
 import { qa, qaShot } from "./qa";
 
 // Phase-10 AI areas over the real dev stack: model serving, the AI gateway
-// overview, vector search, feature tables and the playground. The phase-10
-// operations are planned in the contract and not served yet, so the spec
-// runs only with E2E_PHASE10=1 once the backend and the AI gateway land.
-test.skip(!process.env.E2E_PHASE10, "phase-10 operations are not served yet (set E2E_PHASE10=1 once they are)");
+// overview, vector search, feature tables and the playground.
 
 test("every AI area opens under the AI product", async ({ page }, testInfo) => {
   qa(testInfo, "ai-areas", "every AI area opens under the AI product");

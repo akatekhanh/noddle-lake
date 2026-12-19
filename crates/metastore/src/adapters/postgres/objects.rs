@@ -72,6 +72,7 @@ type VersionRow = (
     Option<String>,
     DateTime<Utc>,
     String,
+    Option<serde_json::Value>,
 );
 
 fn version(r: VersionRow) -> ModelVersion {
@@ -85,7 +86,11 @@ fn version(r: VersionRow) -> ModelVersion {
         comment,
         created_at,
         created_by,
+        agent,
     ) = r;
+    // A stored definition was checked when written; one that no longer
+    // parses is shown as no definition rather than failing the listing.
+    let agent = agent.and_then(|a| serde_json::from_value(a).ok());
     ModelVersion {
         model_id,
         version,
@@ -96,6 +101,7 @@ fn version(r: VersionRow) -> ModelVersion {
         comment,
         created_at,
         created_by,
+        agent,
     }
 }
 
@@ -226,7 +232,7 @@ impl ObjectRepository for PgUnitOfWork {
     async fn model_versions(&mut self, model: Uuid) -> AppResult<Vec<ModelVersion>> {
         let rows: Vec<VersionRow> = sqlx::query_as(
             "SELECT model_id, version, status, source, storage_location, run_id, comment, \
-             created_at, created_by FROM uc_model_versions WHERE model_id = $1 \
+             created_at, created_by, agent FROM uc_model_versions WHERE model_id = $1 \
              ORDER BY version DESC",
         )
         .bind(model)
@@ -239,8 +245,8 @@ impl ObjectRepository for PgUnitOfWork {
     async fn insert_model_version(&mut self, v: &ModelVersion) -> AppResult<()> {
         let done = sqlx::query(
             "INSERT INTO uc_model_versions (account_id, model_id, version, status, source, \
-             storage_location, run_id, comment, created_at, created_by) \
-             SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10 WHERE $3 = 1 + coalesce( \
+             storage_location, run_id, comment, created_at, created_by, kind, agent) \
+             SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12 WHERE $3 = 1 + coalesce( \
              (SELECT max(version) FROM uc_model_versions WHERE model_id = $2), 0)",
         )
         .bind(self.tenant.account_id)
@@ -253,6 +259,14 @@ impl ObjectRepository for PgUnitOfWork {
         .bind(&v.comment)
         .bind(v.created_at)
         .bind(&v.created_by)
+        .bind(v.kind())
+        .bind(
+            v.agent
+                .as_ref()
+                .map(serde_json::to_value)
+                .transpose()
+                .map_err(|e| AppError::internal(format!("agent definition: {e}")))?,
+        )
         .execute(&mut *self.tx)
         .await
         .map_err(db_err)?;

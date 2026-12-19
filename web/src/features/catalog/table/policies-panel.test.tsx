@@ -59,9 +59,10 @@ describe("PoliciesPanel", () => {
         HttpResponse.json({ error_code: "PERMISSION_DENIED", message: "PERMISSION_DENIED: MANAGE required" }, { status: 403 }),
       ),
     );
-    renderWithProviders(<PoliciesPanel table={NAME} columns={undefined} />);
-    expect(await screen.findByText("You do not have access")).toBeInTheDocument();
-    expect(screen.getByText(/MANAGE on the table/)).toBeInTheDocument();
+    renderWithProviders(<PoliciesPanel table={NAME} columns={undefined} owner="ann" />);
+    expect(await screen.findByText(`You don't have MANAGE on ${NAME}`)).toBeInTheDocument();
+    expect(screen.getByText("Ask its owner ann or a catalog admin.")).toBeInTheDocument();
+    expect(screen.queryByText(/MANAGE required/)).not.toBeInTheDocument();
   });
 
   it("calls from the route's workspace", async () => {

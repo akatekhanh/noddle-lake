@@ -5,7 +5,7 @@ import { Button, Card, Chip, DataTable, Dialog, EmptyState, ErrorBanner, Field, 
 import { AccountStatusPill } from "@/features/tenancy/account-status";
 import { MODE_LABEL } from "@/features/tenancy/labels";
 import type { Fleet, FleetAccount, MaintenanceWindow } from "@/lib/api/endpoints/platform-ops";
-import { formatRelative } from "@/lib/format";
+import { NameCell, RelativeTime } from "@/components/patterns";
 import { useSetFeatureFlag, useUpdateFleetSettings } from "../ops-queries";
 
 const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -24,22 +24,43 @@ export function FleetAccounts({ fleet, error, onRetry, now }: Props) {
   // The live row, so a flag change shows as soon as the fleet refetches.
   const editing = fleet?.accounts.find((a) => a.account.id === editingId) ?? null;
   const columns: Column<FleetAccount>[] = [
-    { id: "account", header: "Account", flex: true, cell: (r) => <span className="font-mono text-xs break-all">{r.account.name}</span>, sortValue: (r) => r.account.name },
-    { id: "mode", header: "Mode", cell: (r) => MODE_LABEL[r.account.deployment_mode], sortValue: (r) => r.account.deployment_mode },
-    { id: "status", header: "Status", hideBelow: "sm", cell: (r) => <AccountStatusPill status={r.account.status} /> },
-    { id: "ring", header: "Channel / ring", cell: (r) => `${r.settings.release_channel} / ${r.settings.ring}`, sortValue: (r) => r.settings.ring },
+    {
+      id: "account",
+      header: "Account",
+      flex: true,
+      cell: (r) => <NameCell name={<span className="font-mono text-xs break-all">{r.account.name}</span>} secondary={<span>{MODE_LABEL[r.account.deployment_mode]}</span>} />,
+      sortValue: (r) => r.account.name,
+      flags: (r) => r.feature_flags.filter((f) => f.enabled).map((f) => f.flag),
+    },
+    { id: "status", header: "Status", hideBelow: "sm", cell: (r) => <AccountStatusPill status={r.account.status} />, sortValue: (r) => r.account.status },
+    {
+      id: "ring",
+      header: "Channel / ring",
+      cell: (r) => (
+        <div className="flex flex-col">
+          <span>
+            {r.settings.release_channel} / {r.settings.ring}
+          </span>
+          <span className="text-[11px] text-muted">target {r.target_release?.version ?? "-"}</span>
+        </div>
+      ),
+      sortValue: (r) => r.settings.ring,
+    },
     { id: "window", header: "Maintenance", hideBelow: "md", cell: (r) => windowLabel(r.settings.maintenance_window) },
-    { id: "target", header: "Target", hideBelow: "md", cell: (r) => r.target_release?.version ?? "-" },
     {
       id: "deployment",
       header: "Deployment",
       hideBelow: "md",
       cell: (r) =>
-        r.account.deployment_mode !== "byoc"
-          ? "-"
-          : `${r.account.deployment?.version ?? "not reported"}, ${r.account.deployment?.last_seen_at ? formatRelative(r.account.deployment.last_seen_at, now) : "never seen"}`,
+        r.account.deployment_mode !== "byoc" ? (
+          "-"
+        ) : (
+          <div className="flex flex-col">
+            <span>{r.account.deployment?.version ?? "not reported"}</span>
+            <RelativeTime ms={r.account.deployment?.last_seen_at} now={now} fallback="never seen" className="text-[11px] text-muted tabular-nums" />
+          </div>
+        ),
     },
-    { id: "flags", header: "Flags", hideBelow: "sm", cell: (r) => r.feature_flags.filter((f) => f.enabled).map((f) => f.flag).join(", ") || "-" },
   ];
   return (
     <>

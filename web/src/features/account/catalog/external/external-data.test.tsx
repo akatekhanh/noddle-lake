@@ -20,7 +20,7 @@ describe("Account console > Catalog > External data", () => {
 
   it("creates a storage credential whose keys are sent once and never shown", async () => {
     const { user } = open();
-    expect(await screen.findByText("No storage credentials")).toBeInTheDocument();
+    expect(await screen.findByText("No storage credentials yet")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Create credential" }));
     const dialog = screen.getByRole("dialog", { name: "Create storage credential" });
     await user.type(within(dialog).getByLabelText("Name"), "dev_keys");

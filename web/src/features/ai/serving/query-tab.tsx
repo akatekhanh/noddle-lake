@@ -1,13 +1,13 @@
 "use client";
 
 import { useMutation } from "@tanstack/react-query";
-import { Send } from "lucide-react";
+import { GitBranch, Send } from "lucide-react";
 import { useState } from "react";
-import { Button, Card, EmptyState, ErrorBanner, Field, Select, Textarea } from "@/components/kit";
+import { Button, Card, Chip, EmptyState, ErrorBanner, Field, Select, Textarea } from "@/components/kit";
 import { useWorkspaceRoute } from "@/consoles/workspace/workspace-context";
 import type { ModelTask, ServingEndpoint } from "@/lib/api/endpoints/ai";
-import { queryServingEndpoint } from "@/lib/gateway/ai-gateway";
 import { useAiGatewayUrl } from "../queries";
+import { invokeEndpoint, type Invocation } from "./gateway-client";
 import { endpointTasks, TASK_LABEL } from "./model";
 
 type Mode = ModelTask | "json";
@@ -32,19 +32,42 @@ function answerText(answer: Record<string, unknown>): string | null {
   return choice?.message?.content ?? choice?.text ?? null;
 }
 
+/** Which served entity answered, after which fallbacks, and the trace id - from the gateway's response headers. */
+function Routing({ invocation, onOpenTrace }: { invocation: Invocation; onOpenTrace?: (traceId: string) => void }) {
+  const { servedEntity, fallbackFrom, traceId } = invocation;
+  if (!servedEntity && fallbackFrom.length === 0 && !traceId) return null;
+  return (
+    <div aria-label="Routing" className="mb-3 flex flex-wrap items-center gap-1.5 text-xs text-muted">
+      {servedEntity ? (
+        <span>
+          Answered by <Chip size="sm">{servedEntity}</Chip>
+        </span>
+      ) : null}
+      {fallbackFrom.length > 0 ? <span>after fallback from {fallbackFrom.join(", ")}</span> : null}
+      {traceId && onOpenTrace ? (
+        <Button size="xs" variant="ghost" icon={GitBranch} onClick={() => onOpenTrace(traceId)}>
+          Open trace
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
 /**
  * A test box for one endpoint (queryServingEndpoint, CAN_QUERY). The call
  * goes from this browser to the AI gateway in the data plane with a data
- * token; the answer is shown here and kept nowhere.
+ * token; the answer is shown here and kept nowhere. When the gateway
+ * exposes its routing headers, the answer names the served entity that
+ * answered and any fallback.
  */
-export function QueryTab({ endpoint, canQuery }: { endpoint: ServingEndpoint; canQuery: boolean }) {
+export function QueryTab({ endpoint, canQuery, onOpenTrace }: { endpoint: ServingEndpoint; canQuery: boolean; onOpenTrace?: (traceId: string) => void }) {
   const { workspace } = useWorkspaceRoute();
   const gatewayUrl = useAiGatewayUrl();
   const tasks = endpointTasks(endpoint);
   const [mode, setMode] = useState<Mode>(tasks[0] ?? "chat");
   const [input, setInput] = useState("");
   const [parseError, setParseError] = useState<string | null>(null);
-  const run = useMutation({ mutationFn: (body: Record<string, unknown>) => queryServingEndpoint(workspace.name, endpoint.name, body) });
+  const run = useMutation({ mutationFn: (body: Record<string, unknown>) => invokeEndpoint(workspace.name, endpoint.name, body) });
 
   if (!canQuery) {
     return <EmptyState kind="no-permission" compact description="Calling this endpoint needs CAN_QUERY on it. Ask someone with CAN_MANAGE to grant it." />;
@@ -61,7 +84,7 @@ export function QueryTab({ endpoint, canQuery }: { endpoint: ServingEndpoint; ca
     }
     run.mutate(body);
   };
-  const text = run.data ? answerText(run.data) : null;
+  const text = run.data ? answerText(run.data.body) : null;
 
   return (
     <div className="flex flex-col gap-4">
@@ -103,9 +126,10 @@ export function QueryTab({ endpoint, canQuery }: { endpoint: ServingEndpoint; ca
       {run.error ? <ErrorBanner error={run.error} /> : null}
       {run.data ? (
         <Card title="Answer">
+          <Routing invocation={run.data} onOpenTrace={endpoint.config.inference_table?.enabled ? onOpenTrace : undefined} />
           {text !== null ? <p className="mb-3 text-[13px] whitespace-pre-wrap text-foreground">{text}</p> : null}
           <pre aria-label="Response body" className="max-h-80 overflow-auto rounded-md bg-subtle p-3 font-mono text-xs text-foreground">
-            {JSON.stringify(run.data, null, 2)}
+            {JSON.stringify(run.data.body, null, 2)}
           </pre>
         </Card>
       ) : null}

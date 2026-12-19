@@ -1,5 +1,6 @@
 import { expect, type APIRequestContext, type Page, type TestInfo } from "@playwright/test";
 import { METASTORE } from "./helpers";
+import { followConsoleHost, onConsolePage, hostOrigin } from "./console-hosts";
 import { qaToken, signInQa } from "./tenant";
 
 // Setup and screenshots for the account, databases, settings and access
@@ -48,18 +49,20 @@ export async function accountApi(request: APIRequestContext, account: string, pr
 }
 
 export async function signInPlatform(page: Page, admin: string) {
-  await page.goto("/platform/sign-in");
+  await page.goto(`${await hostOrigin(page, "platform")}/platform/sign-in`);
   await page.getByLabel("Platform admin").fill(admin);
   await page.getByRole("button", { name: "Sign in" }).click();
   await page.waitForURL((url) => url.pathname.startsWith("/platform/") && !url.pathname.startsWith("/platform/sign-in"));
+  followConsoleHost(page);
 }
 
 export async function signInToAccount(page: Page, account: string, principal: string) {
-  await page.goto("/sign-in");
+  await page.goto(`${new URL(process.env.E2E_BASE_URL ?? "http://localhost:3470").origin}/sign-in`);
   await page.getByLabel("Account", { exact: true }).fill(account);
   await page.getByLabel("Principal name").fill(principal);
   await page.getByRole("button", { name: "Sign in" }).click();
-  await page.waitForURL((url) => !url.pathname.startsWith("/sign-in"));
+  await page.waitForURL(onConsolePage);
+  followConsoleHost(page);
 }
 
 export type Area = "account" | "oltp" | "settings" | "access" | "audit" | "system" | "platform" | "quotas" | "products";

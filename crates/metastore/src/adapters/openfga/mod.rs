@@ -262,6 +262,24 @@ impl Authorizer for OpenFga {
         Ok(call.check_many(tuples).await?)
     }
 
+    /// One HIGHER_CONSISTENCY check per tuple: OpenFGA skips its caches to
+    /// answer and stores the answer in its check cache, under the same key
+    /// the sub-problem has inside later checks with these contextual tuples.
+    /// Single checks: never behind the list budget.
+    async fn refresh(
+        &self,
+        account: Uuid,
+        tuples: &[RelationTuple],
+        context: &[RelationTuple],
+    ) -> AppResult<bool> {
+        let store = self.store(account).await?;
+        let call = self.call(&store, context, Consistency::HigherConsistency);
+        for t in tuples {
+            call.check(t).await?;
+        }
+        Ok(true)
+    }
+
     fn has_relation(&self, object_type: &str, relation: &str) -> bool {
         self.relations
             .contains(&(object_type.to_string(), relation.to_string()))

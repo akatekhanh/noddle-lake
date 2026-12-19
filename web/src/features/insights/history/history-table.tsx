@@ -2,7 +2,8 @@
 
 import { Button, Card, DataTable, EmptyState, StatusPill, type Column } from "@/components/kit";
 import type { QueryHistoryEntry } from "@/lib/api/endpoints/insights";
-import { formatDuration, formatTimestamp } from "@/lib/format";
+import { PrincipalChip, RelativeTime } from "@/components/patterns";
+import { formatDuration } from "@/lib/format";
 import { SOURCE_LABEL, type View } from "../model";
 import type { useQueryHistory } from "../queries";
 
@@ -20,7 +21,7 @@ const columns: Column<QueryHistoryEntry>[] = [
     flags: (row) => [...(row.source ? [SOURCE_LABEL[row.source]] : []), ...(row.error_class ? [row.error_class] : [])],
     sortValue: (row) => row.statement_kind ?? "",
   },
-  { id: "principal", header: "Principal", cell: (row) => row.principal, sortValue: (row) => row.principal, hideBelow: "sm" },
+  { id: "principal", header: "Principal", cell: (row) => <PrincipalChip name={row.principal} />, sortValue: (row) => row.principal, hideBelow: "sm" },
   { id: "compute", header: "Compute", cell: (row) => row.compute_name ?? row.compute_id, sortValue: (row) => row.compute_name ?? "", hideBelow: "md" },
   {
     id: "status",
@@ -34,7 +35,7 @@ const columns: Column<QueryHistoryEntry>[] = [
     ),
     sortValue: (row) => row.status,
   },
-  { id: "started", header: "Started", numeric: true, cell: (row) => formatTimestamp(row.started_at), sortValue: (row) => row.started_at, hideBelow: "sm" },
+  { id: "started", header: "Started", align: "right", cell: (row) => <RelativeTime ms={row.started_at} />, sortValue: (row) => row.started_at, hideBelow: "sm" },
   { id: "duration", header: "Duration", numeric: true, cell: (row) => formatDuration(row.duration_ms), sortValue: (row) => row.duration_ms ?? -1, hideBelow: "sm" },
 ];
 
@@ -49,10 +50,12 @@ type Props = {
   history: ReturnType<typeof useQueryHistory>;
   filtered: boolean;
   onOpen: (entry: QueryHistoryEntry) => void;
+  /** Statement open in the slide-over (highlighted). */
+  activeId?: string | null;
 };
 
 /** Query history (M1 only: never the text), newest first, with older pages on demand. */
-export function HistoryTable({ view, history, filtered, onOpen }: Props) {
+export function HistoryTable({ view, history, filtered, onOpen, activeId = null }: Props) {
   const rows = history.data?.pages.flatMap((page) => page.entries);
   const empty = EMPTY[view];
   return (
@@ -66,6 +69,8 @@ export function HistoryTable({ view, history, filtered, onOpen }: Props) {
         error={history.error}
         onRetry={() => void history.refetch()}
         onRowClick={onOpen}
+        activeKey={activeId}
+        density="compact"
         defaultSort={view === "slow" ? { id: "duration", desc: true } : { id: "started", desc: true }}
         empty={<EmptyState kind={filtered ? "no-matches" : "no-data"} title={empty.title} description={empty.description} />}
       />

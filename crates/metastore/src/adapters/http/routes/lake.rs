@@ -56,6 +56,18 @@ pub const ROUTES: &[Route] = &[
         "/1.0/lake/workspaces/{id}/members",
         |f| on(f, lake::workspaces::update_members),
     ),
+    route(
+        "getAiFunctionSettings",
+        "get",
+        "/1.0/lake/workspaces/{id}/ai-functions",
+        |f| on(f, lake::ai_functions::get_ai_function_settings),
+    ),
+    route(
+        "updateAiFunctionSettings",
+        "put",
+        "/1.0/lake/workspaces/{id}/ai-functions",
+        |f| on(f, lake::ai_functions::update_ai_function_settings),
+    ),
     route("listGroups", "get", "/2.0/preview/scim/v2/Groups", |f| {
         on(f, scim::list_groups)
     }),

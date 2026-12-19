@@ -1,49 +1,49 @@
 "use client";
 
-import { Button, Card, DataTable, EmptyState } from "@/components/kit";
-import type { Job, JobStatus } from "@/lib/api/types";
-import { useSession } from "@/lib/session/session-context";
-import { runColumns } from "./run-columns";
+import { Button, Card, DataTable } from "@/components/kit";
+import { ListEmpty } from "@/components/patterns";
+import type { Job } from "@/lib/api/types";
+import { runActions, runColumns } from "./run-columns";
 
 type Props = {
   rows: Job[] | undefined;
   /** When the rows were read; durations of active runs count up to it. */
   now: number;
-  state: JobStatus | null;
+  /** A state, kind, owner or text filter is active. */
+  filtered: boolean;
   error: unknown;
   onRetry: () => void;
   onOpen: (job: Job) => void;
   onSubmit: () => void;
+  onClear: () => void;
 };
 
-export function RunsTable({ rows, now, state, error, onRetry, onOpen, onSubmit }: Props) {
-  const { principal } = useSession();
+export function RunsTable({ rows, now, filtered, error, onRetry, onOpen, onSubmit, onClear }: Props) {
   return (
     <Card flush>
       <DataTable
         aria-label="Job runs"
-        columns={runColumns(principal, now)}
+        columns={runColumns(now)}
         rows={rows}
         rowKey={(job) => job.id}
         error={error}
         onRetry={onRetry}
         onRowClick={onOpen}
+        rowActions={runActions}
+        density="compact"
         defaultSort={{ id: "created", desc: true }}
         empty={
-          state ? (
-            <EmptyState kind="no-matches" description={`No ${state} runs. Pick another state or All.`} />
-          ) : (
-            <EmptyState
-              kind="no-data"
-              title="No runs yet"
-              description="Runs of this workspace you can view show up here: SQL jobs, mart copies and syncs."
-              action={
-                <Button size="sm" variant="primary" onClick={onSubmit}>
-                  Submit SQL job
-                </Button>
-              }
-            />
-          )
+          <ListEmpty
+            filtered={filtered}
+            noun="runs"
+            onClear={onClear}
+            description="Runs of this workspace you can view show up here: SQL jobs, mart copies and syncs."
+            action={
+              <Button size="sm" variant="primary" onClick={onSubmit}>
+                Submit SQL job
+              </Button>
+            }
+          />
         }
       />
     </Card>

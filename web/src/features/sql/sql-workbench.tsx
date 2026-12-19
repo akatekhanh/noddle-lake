@@ -1,17 +1,21 @@
 "use client";
 
+import { useQueryClient } from "@tanstack/react-query";
 import { Database } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useRef } from "react";
 import { PageHeader } from "@/components/kit";
 import { useWorkspaceRoute } from "@/consoles/workspace/workspace-context";
+import { useSqlAssistant } from "./assistant/use-sql-assistant";
 import { SqlEditor, type SqlEditorHandle } from "./editor/sql-editor";
 import { useInvalidateWarehouses, useMarts, useWarehouses } from "./queries";
+import { statementErrorView } from "./results/query-error";
 import { ResultsPanel } from "./results/results-panel";
 import { useStatementRuns } from "./run/use-statement-runs";
 import { SchemaBrowser } from "./schema/schema-browser";
 import { QueryTabStrip } from "./tabs/query-tab-strip";
 import { MARTS_TARGET, useQueryTabs } from "./tabs/query-tabs-store";
+import { sampleStatement } from "./table-sample";
 import { resolveTarget, TargetBar } from "./warehouse/target-bar";
 
 /**
@@ -23,6 +27,8 @@ import { resolveTarget, TargetBar } from "./warehouse/target-bar";
  * data plane with a data token - on a SQL warehouse (executeStatement), or
  * over marts in the serving engine (runServingQuery). Results never pass
  * through the control plane (data_paths.dashboard_query).
+ * The SQL assistant (Cmd+I, assistant/) is a side panel on the right: it
+ * talks to the AI gateway and proposes SQL that runs only on a click.
  */
 export function SqlWorkbench() {
   const { workspace, root } = useWorkspaceRoute();
@@ -33,6 +39,7 @@ export function SqlWorkbench() {
   const tabs = useQueryTabs(workspace.id);
   const runner = useStatementRuns(workspace.name, invalidateWarehouses);
   const editor = useRef<SqlEditorHandle>(null);
+  const client = useQueryClient();
 
   const tab = tabs.active;
   const target = resolveTarget(tab, warehouses.data);
@@ -72,15 +79,54 @@ export function SqlWorkbench() {
     router.replace(`${root}/sql`);
   }, [martParam, add, runMarts, router, root]);
 
+  // ?table=<catalog.schema.table> (from the Catalog explorer): a new tab with a
+  // sample query on the current target, not run - the caller picks the warehouse.
+  // A metric view opens on its first dimension and measure (table-sample).
+  const tableParam = params.get("table");
+  const openedTable = useRef<string | null>(null);
+  useEffect(() => {
+    if (!tableParam || openedTable.current === tableParam) return;
+    openedTable.current = tableParam;
+    const [catalog, schema, name] = tableParam.split(".");
+    router.replace(`${root}/sql`);
+    void sampleStatement(client, tableParam).then((sql) => add({ title: name ?? tableParam, sql, ...(catalog && schema ? { catalog, schema } : {}) }));
+  }, [tableParam, add, router, root, client]);
+
   /** Inserts at the editor's cursor; while the editor is still loading, at the end. */
   const insert = (text: string) => {
     if (!editor.current?.insert(text)) tabs.update(tab.id, { sql: `${tab.sql}${text}` });
+  };
+
+  /** A new tab reading `fullName` on the current target, not run (the schema browser's Query). */
+  const query = (fullName: string) => {
+    const [catalog, schema, name] = fullName.split(".");
+    const target = tab.target === MARTS_TARGET ? null : tab.target;
+    void sampleStatement(client, fullName).then((sql) => add({ title: name ?? fullName, sql, target, ...(catalog && schema ? { catalog, schema } : {}) }));
   };
 
   const close = (id: string) => {
     runner.forget(id);
     tabs.close(id);
   };
+
+  /** Runs an assistant proposal in a new tab on the current target (the user's click). */
+  const runNew = (sql: string) => {
+    const id = add({ title: "Assistant", sql, target: tab.target, catalog: tab.catalog, schema: tab.schema });
+    if (!targetKnown) return;
+    if (target === MARTS_TARGET) void runner.runMarts(id, sql);
+    else void runner.runWarehouse(id, { warehouse_id: target, statement: sql, ...(tab.catalog ? { catalog: tab.catalog } : {}), ...(tab.schema ? { schema: tab.schema } : {}) });
+  };
+  const failed = run?.phase === "failed" ? statementErrorView(run.error) : null;
+  const assistant = useSqlAssistant({
+    editor,
+    tabId: tab.id,
+    sql: tab.sql,
+    catalog: tab.catalog,
+    schema: tab.schema,
+    lastError: failed ? `${failed.title}: ${failed.detail}` : null,
+    onReplaceAll: (sql) => tabs.update(tab.id, { sql }),
+    onRun: runNew,
+  });
 
   const marts = target === MARTS_TARGET;
   // Mart names complete on the serving target (marts are not in the catalog tree).
@@ -89,7 +135,7 @@ export function SqlWorkbench() {
     <div className="flex min-h-full flex-col md:flex-row">
       <aside aria-label="Side panel" className="shrink-0 bg-subtle md:w-72 md:border-r md:border-border">
         <div className="md:sticky md:top-0 md:h-dvh md:overflow-y-auto">
-          <SchemaBrowser onInsert={insert} />
+          <SchemaBrowser onInsert={insert} onQuery={query} />
         </div>
       </aside>
       <div className="flex min-w-0 flex-1 flex-col gap-3 px-4 py-5 sm:px-6">
@@ -113,6 +159,9 @@ export function SqlWorkbench() {
           value={tab.sql}
           onChange={(sql) => tabs.update(tab.id, { sql })}
           onRun={(text) => execute(text)}
+          onSelect={assistant.onSelect}
+          onExplain={assistant.explain}
+          actions={assistant.toggle}
           onCancel={run?.kind === "warehouse" ? () => void runner.cancel(tab.id) : undefined}
           running={running}
           ready={targetKnown}
@@ -125,8 +174,9 @@ export function SqlWorkbench() {
               : "One read-only statement; tables need USE CATALOG, USE SCHEMA and SELECT, and policy-protected tables are read through their marts."
           }
         />
-        <ResultsPanel run={run} warehouse={warehouse} />
+        <ResultsPanel run={run} warehouse={warehouse} onFix={assistant.fix} />
       </div>
+      {assistant.panel}
     </div>
   );
 }

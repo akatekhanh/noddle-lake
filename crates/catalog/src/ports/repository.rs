@@ -36,6 +36,8 @@ pub trait CatalogUnitOfWork: UnitOfWork {
     fn objects(&mut self) -> &mut dyn super::ObjectRepository;
     /// Foreign catalogs' listing state (ADR-032).
     fn foreign(&mut self) -> &mut dyn super::ForeignRepository;
+    /// Metric view definitions (phase 15).
+    fn metric_views(&mut self) -> &mut dyn super::MetricViewRepository;
 }
 
 /// Metastores, catalogs and schemas (the containers).
@@ -121,6 +123,9 @@ pub struct PointerSwap<'a> {
     pub metadata_location: &'a str,
     pub metadata: &'a Value,
     pub updated_by: &'a str,
+    /// The table comment when the commit changed the Iceberg `comment`
+    /// property (Some(None) clears it); None leaves it as it is.
+    pub comment: Option<Option<&'a str>>,
 }
 
 /// A grant row to record, with the subject its tuple is written with.

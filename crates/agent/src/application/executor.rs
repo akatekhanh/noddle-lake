@@ -195,7 +195,7 @@ impl JobExecutor {
             .join(format!("job-{}-{}", job.job_id, job.attempt));
         progress.report(&job.job_id, "running", -1.0);
         let result = match job.spec.kind {
-            JobKind::Sql => self.run_sql(job, &work_dir, cancel).await,
+            JobKind::Sql => self.run_sql(job, &work_dir, cancel, progress).await,
             JobKind::ServeCopy => self.serve_copy(job, &work_dir, cancel, progress).await,
             JobKind::SystemExport => self.system_export(job, &work_dir, cancel).await,
             JobKind::SyncTable | JobKind::ChangeFeed | JobKind::OltpProvision => {
@@ -204,6 +204,9 @@ impl JobExecutor {
             JobKind::OltpState | JobKind::OltpBackup => self.run_daily(job, &work_dir).await,
             JobKind::VectorSync => self.vector_sync(job, &work_dir, cancel, progress).await,
             JobKind::StreamIngest => self.stream_ingest(job, &work_dir, cancel, progress).await,
+            JobKind::Evaluation => {
+                super::evaluation::run(self.worker.as_ref(), job, &work_dir, cancel).await
+            }
             JobKind::WorkspacePurge => match &self.purge {
                 Some(purge) => purge.run(job).await,
                 None => Err(transient("this agent cannot run workspace_purge jobs")),
@@ -218,12 +221,14 @@ impl JobExecutor {
 
     /// The job's SQL in one worker run. The attempt is logged in the
     /// statement log (text included, data plane only); the summary stays
-    /// M1: counts and times, which the control plane's history entry uses.
+    /// M1: counts and times, which the control plane's history entry uses,
+    /// plus the AI counts (`ai`) of a job calling AI functions.
     async fn run_sql(
         &self,
         job: &ClaimedJob,
         work_dir: &std::path::Path,
         cancel: CancelSignal,
+        progress: &dyn ProgressSink,
     ) -> Result<serde_json::Value, StepFailure> {
         let run = SqlRun {
             catalog: job.spec.catalog.clone(),
@@ -234,18 +239,28 @@ impl JobExecutor {
             limits: job.spec.limits(),
         };
         let started_at = now_ms();
-        let result = self.worker.run_sql(&run, cancel).await;
+        let (result, ai) = match &job.spec.ai {
+            Some(access) => {
+                let target = (job.job_id.as_str(), &run, access);
+                super::ai_sql::run(self.worker.as_ref(), target, cancel, progress).await
+            }
+            None => (self.worker.run_sql(&run, cancel).await, None),
+        };
         let finished_at = now_ms();
         self.log_statement(job, attempt_of(&result, started_at, finished_at))
             .await;
         let report = result?;
-        Ok(json!({
+        let mut summary = json!({
             "kind": "sql",
             "attempts": report.attempts,
             "row_counts": report.row_counts,
             "started_at": started_at,
             "duration_ms": (finished_at - started_at).max(0),
-        }))
+        });
+        if let Some(usage) = ai {
+            summary["ai"] = usage.to_json();
+        }
+        Ok(summary)
     }
 
     /// Append the attempt's line; a log that cannot be written costs the

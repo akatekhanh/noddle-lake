@@ -133,6 +133,7 @@ fn visible_fields(kind: JobKind) -> Option<&'static [&'static str]> {
             "max_records",
         ]),
         JobKind::WorkspacePurge => Some(&["workspace_id", "serving"]),
+        JobKind::Evaluation => Some(&["evaluation_run_id", "catalog", "source_table"]),
         _ => None,
     }
 }

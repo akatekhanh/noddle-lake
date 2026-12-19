@@ -1,65 +1,40 @@
-import { screen, within } from "@testing-library/react";
-import { http, HttpResponse } from "msw";
-import { DEV_PERSONAS } from "@/lib/session/dev-personas";
-import { server } from "@/test/msw/server";
+import { screen } from "@testing-library/react";
 import { renderWithProviders } from "@/test/render";
-import { SignInForm } from "./sign-in-form";
-import { hostHints, hostPersonas, type SignInHost } from "./sign-in-host";
+import { hostLine } from "./sign-in-host";
+import { SsoSignIn } from "./sso-sign-in";
 
-const base = { bootstrapAccount: "dev", platformUrl: "http://platform.localhost:3470/platform/sign-in" };
-const acmeHost: SignInHost = { ...base, kind: "account", account: "acme" };
-const devHost: SignInHost = { ...base, kind: "account", account: "dev" };
-const bare: SignInHost = { ...base, kind: "bare" };
-
-function captureBodies(): unknown[] {
-  const bodies: unknown[] = [];
-  server.use(
-    http.post("*/auth/session", async ({ request }) => {
-      bodies.push(await request.json());
-      return HttpResponse.json({ message: "nope" }, { status: 400 });
-    }),
-  );
-  return bodies;
-}
-
-describe("sign-in on a console host", () => {
-  it("offers an account host only its own account's dev users", () => {
-    expect(hostPersonas(DEV_PERSONAS, acmeHost).map((p) => p.principal)).toEqual(["acme-admin"]);
-    const dev = hostPersonas(DEV_PERSONAS, devHost).map((p) => p.principal);
-    expect(dev).toContain("analyst");
-    expect(dev).not.toContain("acme-admin");
-    expect(hostPersonas(DEV_PERSONAS, bare)).toHaveLength(DEV_PERSONAS.length);
+describe("the SSO sign-in card", () => {
+  it("offers one SSO action and no persona or role picker", () => {
+    renderWithProviders(<SsoSignIn console="account" next="/w/sales" line={hostLine(undefined)} ready />, { workspace: null });
+    const action = screen.getByRole("button", { name: "Continue with SSO" });
+    expect(action).toBeEnabled();
+    const form = action.closest("form")!;
+    expect(form).toHaveAttribute("action", "/auth/login");
+    expect(form).toHaveAttribute("method", "get");
+    expect(new FormData(form).get("next")).toBe("/w/sales");
+    expect(new FormData(form).get("console")).toBeNull();
+    expect(screen.getAllByRole("button")).toHaveLength(1);
+    expect(screen.queryByRole("region", { name: "Dev users" })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Principal name")).not.toBeInTheDocument();
   });
 
-  it("sends each dev user to its own console", () => {
-    const analyst = DEV_PERSONAS.find((p) => p.principal === "analyst")!;
-    const admin = DEV_PERSONAS.find((p) => p.principal === "admin")!;
-    expect(hostHints(analyst, "/")).toEqual({ workspace: "analytics", next: "/" });
-    expect(hostHints(admin, "/account")).toEqual({ console: "account", next: "/account" });
-    expect(hostHints(null, "/w/x")).toEqual({ next: "/w/x" });
+  it("signs the platform console in through the staff realm", () => {
+    renderWithProviders(<SsoSignIn console="platform" consoleName="Platform console" next="/platform" line="Staff only." ready />, { workspace: null });
+    const form = screen.getByRole("button", { name: "Continue with SSO" }).closest("form")!;
+    expect(new FormData(form).get("console")).toBe("platform");
   });
 
-  it("locks the account of an account host and names the dev user's console", async () => {
-    const bodies = captureBodies();
-    const { user } = renderWithProviders(<SignInForm next="/" expired={false} host={acmeHost} />);
-    const account = screen.getByLabelText("Account");
-    expect(account).toHaveValue("acme");
-    expect(account).toHaveAttribute("readonly");
-    const list = screen.getByRole("region", { name: "Dev users" });
-    expect(within(list).queryByRole("button", { name: /analyst/ })).not.toBeInTheDocument();
-    await user.click(within(list).getByRole("button", { name: /acme-admin/ }));
-    await user.click(screen.getByRole("button", { name: "Sign in" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("nope");
-    expect(bodies).toEqual([{ principal: "acme-admin", account: "acme", console: "account", next: "/" }]);
+  it("says why the user is back, and when SSO is not configured", () => {
+    renderWithProviders(<SsoSignIn console="account" next="/" line="x" notice="Your session ended." ready={false} />, { workspace: null });
+    expect(screen.getByRole("status")).toHaveTextContent("Your session ended.");
+    expect(screen.getByRole("button", { name: "Continue with SSO" })).toBeDisabled();
+    expect(screen.getByText(/not configured/)).toBeInTheDocument();
   });
 
-  it("sends a workspace dev user's workspace from the bare domain, and links the platform host", async () => {
-    const bodies = captureBodies();
-    const { user } = renderWithProviders(<SignInForm next="/" expired={false} host={bare} />);
-    expect(screen.getByRole("link", { name: "platform console" })).toHaveAttribute("href", base.platformUrl);
-    await user.click(screen.getByRole("button", { name: /analyst/ }));
-    await user.click(screen.getByRole("button", { name: "Sign in" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("nope");
-    expect(bodies).toEqual([{ principal: "analyst", workspace: "analytics", next: "/" }]);
+  it("names what each host signs in to", () => {
+    const base = { bootstrapAccount: "dev", platformUrl: "http://platform.localhost:3470/platform/sign-in" };
+    expect(hostLine({ ...base, kind: "account", account: "acme" })).toContain("Account console of acme");
+    expect(hostLine({ ...base, kind: "workspace", deployment: "sales-x7k2qp" })).toContain("sales-x7k2qp");
+    expect(hostLine({ ...base, kind: "bare" })).toContain("choose your account");
   });
 });

@@ -55,12 +55,31 @@ describe("WorkflowsPage", () => {
     expect(within(runnerRow).getByRole("button", { name: "Run runner now" })).toBeInTheDocument();
     expect(within(runnerRow).queryByRole("button", { name: "Pause runner" })).not.toBeInTheDocument();
     const viewerRow = screen.getByRole("row", { name: /viewer/ });
-    expect(within(viewerRow).queryByRole("button")).not.toBeInTheDocument();
+    expect(within(viewerRow).queryByRole("button", { name: /Run|Pause/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("row", { name: /hidden/ })).not.toBeInTheDocument();
   });
 
   it("says so when there are no workflows", async () => {
     renderWithProviders(<WorkflowsPage />, { url: URL });
-    expect(await screen.findByText("No workflows")).toBeInTheDocument();
+    expect(await screen.findByText("No workflows yet")).toBeInTheDocument();
+  });
+
+  it("counts workflows by health, filters by tile and trigger, and strips recent runs", async () => {
+    const nightly = seedWorkflow({ name: "nightly", trigger: makeTrigger("cron", { cron: "0 6 * * *" }) });
+    seedWorkflowRun(nightly, { state: "succeeded" });
+    seedWorkflowRun(nightly, { state: "failed" });
+    seedWorkflow({ name: "adhoc" });
+    const { user } = renderWithProviders(<WorkflowsPage />, { url: URL });
+    const tiles = await screen.findByRole("group", { name: "Workflows by health" });
+    expect(await within(tiles).findByRole("button", { name: /Never run\s*1/ })).toBeInTheDocument();
+    const row = screen.getByRole("row", { name: /nightly/ });
+    expect(await within(row).findByRole("img", { name: /Last 2 runs: .*1 failed/ })).toBeInTheDocument();
+    await user.click(within(tiles).getByRole("button", { name: /Never run/ }));
+    expect(screen.queryByRole("row", { name: /nightly/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("row", { name: /adhoc/ })).toBeInTheDocument();
+    await user.click(within(tiles).getByRole("button", { name: /Never run/ }));
+    await user.click(within(screen.getByRole("group", { name: "Trigger" })).getByRole("button", { name: /^Schedule/ }));
+    expect(screen.getByRole("row", { name: /nightly/ })).toBeInTheDocument();
+    expect(screen.queryByRole("row", { name: /adhoc/ })).not.toBeInTheDocument();
   });
 });

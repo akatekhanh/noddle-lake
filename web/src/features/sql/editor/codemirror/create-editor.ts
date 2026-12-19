@@ -1,6 +1,7 @@
 import { closeCompletion, completionKeymap } from "@codemirror/autocomplete";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { bracketMatching, foldGutter, foldKeymap, indentOnInput } from "@codemirror/language";
+import { forceLinting } from "@codemirror/lint";
 import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
 import { Annotation, Compartment, EditorSelection, EditorState, Prec } from "@codemirror/state";
 import {
@@ -15,7 +16,9 @@ import {
   placeholder as placeholderText,
   rectangularSelection,
 } from "@codemirror/view";
+import { accessLint, type AccessLintDeps } from "./access-lint";
 import { sqlCompletion, type CompletionDeps } from "./completion-source";
+import { signatureHelp } from "./signature-help";
 import { runnableIn, sqlLanguage } from "./sql-language";
 import { sqlEditorTheme } from "./theme";
 
@@ -43,6 +46,8 @@ export type SqlEditorCallbacks = {
   /** Mod+Enter: run this text (selection or statement at the cursor). */
   onRun: (text: string) => void;
   completion: CompletionDeps;
+  /** Access cues: tables the caller cannot resolve or use, marked as they type. */
+  access?: AccessLintDeps;
 };
 
 export type SqlEditorInstance = {
@@ -53,6 +58,8 @@ export type SqlEditorInstance = {
   /** Inserts `text` over the selection, as one undoable edit, and focuses. */
   insert: (text: string) => void;
   focus: () => void;
+  /** Lints again now (the tab's catalog or schema changed). */
+  relint: () => void;
   destroy: () => void;
 };
 
@@ -95,6 +102,8 @@ export function createSqlEditor(parent: HTMLElement, options: SqlEditorOptions, 
       search({ top: true }),
       sqlLanguage(),
       sqlCompletion(callbacks.completion),
+      signatureHelp(),
+      callbacks.access ? accessLint(callbacks.access) : [],
       keymap.of([...completionKeymap, ...searchKeymap, ...historyKeymap, ...foldKeymap, ...defaultKeymap]),
       placeholderSlot.of(placeholderText(options.placeholder)),
       sqlEditorTheme,
@@ -133,6 +142,7 @@ export function createSqlEditor(parent: HTMLElement, options: SqlEditorOptions, 
       view.focus();
     },
     focus: () => view.focus(),
+    relint: () => forceLinting(view),
     destroy: () => view.destroy(),
   };
 }

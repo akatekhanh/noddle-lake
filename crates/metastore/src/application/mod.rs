@@ -7,10 +7,12 @@
 pub mod account;
 pub mod accounts;
 pub mod ai;
+pub mod ai_functions;
 pub mod audit;
 pub mod authz;
 pub mod bootstrap;
 pub mod compute;
+pub mod dashboards;
 pub mod gateway;
 pub mod gateway_foreign;
 pub mod groups;
@@ -20,8 +22,12 @@ pub mod jobs;
 pub mod metastores;
 pub mod oltp;
 pub mod platform;
+pub mod qa_spaces;
+pub mod quality;
 pub mod scheduler;
+pub mod search;
 pub mod serving;
+pub mod signin;
 pub mod stream;
 pub mod system;
 pub mod tenancy;
@@ -155,8 +161,14 @@ pub struct Deps {
     /// Every tenant's pending foreign catalog listings (ADR-032; the query
     /// gateways list the remote databases).
     pub foreign_sync: Arc<dyn crate::ports::ForeignSyncQueue>,
+    /// Due quality monitors and active refreshes, as the scheduler sees
+    /// them (phase 17).
+    pub quality_schedule: Arc<dyn crate::ports::QualitySchedule>,
     /// The timezone database cron triggers are evaluated in.
     pub zones: Arc<dyn TimeZones>,
+    /// Sign-in (ADR-016): the token exchange, the identity provider's
+    /// admin API and the account picker's email index.
+    pub auth: signin::AuthPorts,
     pub settings: Settings,
 }
 
@@ -214,6 +226,16 @@ impl Core {
     fn new_id(&self) -> uuid::Uuid {
         self.deps.ids.new_id()
     }
+}
+
+/// The guards, relay and freshness every service shares.
+fn governance(deps: &Deps) -> Arc<Governance> {
+    Arc::new(Governance::new(
+        deps.authorizer.clone(),
+        deps.relay.clone(),
+        deps.clock.clone(),
+        deps.settings.fresh_window_secs,
+    ))
 }
 
 /// The metastore's units of work, handed to the catalog as its own.
@@ -275,6 +297,8 @@ pub struct Services {
     pub gateway: gateway::GatewayService,
     /// Serving endpoints, vector search, feature tables (phase 10).
     pub ai: ai::AiService,
+    /// The workspace's AI function defaults (phase 14).
+    pub ai_functions: ai_functions::AiFunctionService,
     /// Volumes, functions, models, credentials, locations, connections (phase 9).
     pub objects: objects::ObjectService,
     /// Users, service principals, rule sets, assignments, tokens (phase 9).
@@ -283,16 +307,23 @@ pub struct Services {
     pub workspace_objects: wsobjects::WorkspaceObjectService,
     /// Metering, staff, support access, lifecycle, notices, fleet (phase 11).
     pub ops: platform::PlatformOps,
+    /// exchangeToken, listSignInAccounts, platform tokens (ADR-016).
+    pub sign_in: signin::SignInService,
+    /// searchObjects: catalog and AI object search (phase 14).
+    pub search: search::SearchService,
+    /// Dashboards (phase 15).
+    pub dashboards: dashboards::DashboardService,
+    /// Metric views (phase 15, P15a).
+    pub metric_views: lake_catalog::application::metric_views::MetricViewService,
+    /// Q&A spaces (phase 16).
+    pub qa_spaces: qa_spaces::QaSpaceService,
+    /// Quality monitors (phase 17, P17b).
+    pub quality: quality::QualityService,
 }
 
 impl Services {
     pub fn new(deps: Deps) -> Self {
-        let governance = Arc::new(Governance::new(
-            deps.authorizer.clone(),
-            deps.relay.clone(),
-            deps.clock.clone(),
-            deps.settings.fresh_window_secs,
-        ));
+        let governance = governance(&deps);
         let catalog = CatalogServices::new(catalog_deps(&deps), governance.clone());
         let core = Arc::new(Core::new(deps, governance));
         let serving = serving::ServingService::new(core.clone());
@@ -311,6 +342,8 @@ impl Services {
                 oltp: oltp.clone(),
             },
         );
+        let ops = platform::PlatformOps::new(core.clone());
+        let sign_in = signin::SignInService::new(core.clone(), ops.billing.account.clone());
         Services {
             account: account::AccountService::new(core.clone()),
             platform: accounts::PlatformService::new(core.clone()),
@@ -324,6 +357,7 @@ impl Services {
             bindings: catalog.bindings,
             permissions: catalog.permissions,
             credentials: catalog.credentials,
+            quality: quality::QualityService::new(core.clone(), catalog.iceberg.clone()),
             iceberg: catalog.iceberg,
             jobs,
             workspaces: workspaces::WorkspaceService::new(core.clone()),
@@ -337,10 +371,16 @@ impl Services {
             insights: insights::InsightsService::new(core.clone()),
             gateway: gateway::GatewayService::new(core.clone()),
             ai,
+            ai_functions: ai_functions::AiFunctionService::new(core.clone()),
             objects: catalog.objects,
+            metric_views: catalog.metric_views,
             identity: identity::IdentityService::new(core.clone()),
             workspace_objects,
-            ops: platform::PlatformOps::new(core.clone()),
+            ops,
+            sign_in,
+            search: search::SearchService::new(core.clone()),
+            dashboards: dashboards::DashboardService::new(core.clone()),
+            qa_spaces: qa_spaces::QaSpaceService::new(core.clone()),
             bootstrap: bootstrap::BootstrapService::new(core),
         }
     }

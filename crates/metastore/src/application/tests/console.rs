@@ -10,7 +10,7 @@ use crate::domain::ConnectedAgent;
 use lake_catalog::application::permissions::{RawChange, SecurableRef};
 use lake_catalog::domain::Privilege;
 use lake_catalog::domain::effective::SourceKind;
-use lake_kernel::application::AppError;
+use lake_kernel::application::{AppError, Missing};
 use lake_kernel::domain::tuple::user;
 use lake_kernel::domain::{AdminLevel, Tenant};
 
@@ -187,9 +187,11 @@ async fn get_schema_is_checked_on_read_metadata() {
         .get_schema(&ext("bob"), "c.s")
         .await
         .unwrap();
+    // business-spec errors: a schema the caller may not even browse is
+    // NOT_FOUND, like getCatalog, so the answer reveals nothing.
     deny(&h, &["can_read_metadata"]);
-    let denied = h.services.catalogs.get_schema(&ext("bob"), "c.s").await;
-    assert!(matches!(denied, Err(AppError::PermissionDenied(_))));
+    let hidden = h.services.catalogs.get_schema(&ext("bob"), "c.s").await;
+    assert!(matches!(hidden, Err(AppError::NotFound(..))), "{hidden:?}");
 }
 
 #[tokio::test]
@@ -239,4 +241,73 @@ async fn account_admins_list_the_members_of_any_workspace() {
     deny(&h, &["can_account_admin"]);
     let e = account.members(&ext("bob"), &seeded.workspace).await;
     assert!(matches!(e, Err(AppError::PermissionDenied(_))), "{e:?}");
+}
+
+// G1: the schema objects answer like tables - a volume, a function and a
+// registered model, each privilege with its sources; one the caller may not
+// see is the object's own NOT_FOUND; metastore-level objects are not served.
+// covers("AC-PERM-11")
+#[tokio::test]
+async fn schema_objects_have_effective_permissions() {
+    let h = harness();
+    seed(&h).await;
+    let volume = SecurableRef {
+        securable_type: "volume",
+        full_name: "c.s.v1",
+    };
+    let schema = SecurableRef {
+        securable_type: "schema",
+        full_name: "c.s",
+    };
+    grant(&h, volume, "bob", "READ VOLUME").await;
+    grant(&h, schema, "eng", "EXECUTE").await;
+    deny(
+        &h,
+        &[
+            "can_manage",
+            "can_write_volume",
+            "can_apply_tag",
+            "can_create_model_version",
+        ],
+    );
+    let p = &h.services.permissions;
+    let bob = ext("bob");
+    let e = p.effective(&bob, volume, None).await.unwrap();
+    let held: Vec<_> = e.privileges.iter().map(|p| p.privilege).collect();
+    assert_eq!(held, [Privilege::ReadVolume]);
+    assert_eq!(e.privileges[0].sources[0].kind, SourceKind::Direct);
+    for (kind, name) in [("function", "c.s.f1"), ("registered_model", "c.s.m1")] {
+        let on = SecurableRef {
+            securable_type: kind,
+            full_name: name,
+        };
+        let e = p.effective(&bob, on, None).await.unwrap();
+        let held: Vec<_> = e.privileges.iter().map(|p| p.privilege).collect();
+        assert_eq!(held, [Privilege::Execute], "{kind}");
+        let source = &e.privileges[0].sources[0];
+        assert_eq!(source.kind, SourceKind::Inherited);
+        assert_eq!(
+            (source.group.as_deref(), source.full_name.as_str()),
+            (Some("eng"), "c.s")
+        );
+    }
+    // Someone else's answer needs MANAGE on the object.
+    let other = p.effective(&bob, volume, Some("eve")).await.unwrap_err();
+    assert!(matches!(other, AppError::PermissionDenied(_)), "{other:?}");
+    // eve holds no grant and may not browse it: the volume's NOT_FOUND.
+    deny(&h, &["can_read_metadata"]);
+    let hidden = p.effective(&ext("eve"), volume, None).await.unwrap_err();
+    assert!(
+        matches!(hidden, AppError::NotFound(Missing::Object("volume"), _)),
+        "{hidden:?}"
+    );
+    let credential = SecurableRef {
+        securable_type: "storage_credential",
+        full_name: "sc1",
+    };
+    let unserved = p.effective(&int("admin"), credential, None).await;
+    assert!(
+        matches!(unserved, Err(AppError::InvalidParameter(_))),
+        "{unserved:?}"
+    );
 }

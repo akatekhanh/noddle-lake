@@ -2,7 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect } from "react";
-import { EmptyState, ErrorBanner, Skeleton } from "@/components/kit";
+import { Button, EmptyState, ErrorBanner, LakeMark, Skeleton } from "@/components/kit";
 import { useCurrentPrincipal } from "@/lib/api/queries";
 import { endSession } from "@/lib/session/session-actions";
 import { workspaceRoot } from "./workspace/areas";
@@ -24,23 +24,31 @@ export function Landing() {
   }, [router, target]);
 
   return (
-    <div className="flex min-h-dvh items-center justify-center px-4">
-      {me.error ? (
-        <ErrorBanner error={me.error} onRetry={() => void me.refetch()} />
-      ) : target === null ? (
-        <EmptyState
-          kind="no-permission"
-          title="You are not in any workspace"
-          description="Ask an account admin to add you to a workspace, then sign in again."
-          action={
-            <button type="button" onClick={() => void endSession()} className="text-[13px] font-medium text-accent underline decoration-accent/40 underline-offset-4 hover:decoration-accent">
-              Sign out
-            </button>
-          }
-        />
-      ) : (
-        <Skeleton className="h-6 w-48" />
-      )}
+    <div className="flex min-h-dvh flex-col items-center justify-center gap-6 bg-background px-4">
+      <LakeMark className="size-9" />
+      <div className="w-full max-w-md">
+        {me.error ? (
+          <ErrorBanner error={me.error} onRetry={() => void me.refetch()} />
+        ) : target === null ? (
+          <div className="rounded-xl border border-border bg-surface shadow-card">
+            <EmptyState
+              kind="no-permission"
+              title="You are not in any workspace"
+              description="Ask an account admin to add you to a workspace, then sign in again."
+              action={
+                <Button size="sm" onClick={() => void endSession()}>
+                  Sign out
+                </Button>
+              }
+            />
+          </div>
+        ) : (
+          <div role="status" aria-label="Opening your console" className="flex flex-col items-center gap-2">
+            <Skeleton className="h-3 w-48" />
+            <Skeleton className="h-3 w-32" />
+          </div>
+        )}
+      </div>
     </div>
   );
 }

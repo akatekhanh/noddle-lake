@@ -17,6 +17,9 @@
 //! - `POST deleted-secrets {after, account_id}` (service token only): the
 //!   tombstones of deleted scopes and connections after `after`, so the
 //!   data plane removes their values.
+//! - `POST ai-functions {}`: the AI function defaults of the data token's
+//!   workspace (`{chat_endpoint, embedding_endpoint, task_endpoints}`,
+//!   endpoint names only; business-spec ai.ai_functions).
 
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
@@ -51,6 +54,7 @@ pub fn routes() -> Router<AppState> {
             post(connection_secret_options),
         )
         .route(&format!("{BASE}/deleted-secrets"), post(deleted_secrets))
+        .route(&format!("{BASE}/ai-functions"), post(ai_functions))
 }
 
 pub(super) fn text<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
@@ -321,4 +325,30 @@ async fn deleted_secrets(
         })
         .collect();
     Ok(Json(DeletedSecretsDto { deletions }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AiFunctionsRequest {}
+
+/// The defaults the SQL task functions call; unset fields are null.
+#[derive(Serialize)]
+pub struct AiFunctionsDto {
+    pub chat_endpoint: Option<String>,
+    pub embedding_endpoint: Option<String>,
+    pub task_endpoints: std::collections::BTreeMap<String, String>,
+}
+
+async fn ai_functions(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Json(_): Json<AiFunctionsRequest>,
+) -> Result<Json<AiFunctionsDto>, UcError> {
+    let c = caller(&s, &headers).await?;
+    let d = s.services.ai_functions.for_gateway(c).await?;
+    Ok(Json(AiFunctionsDto {
+        chat_endpoint: d.chat_endpoint,
+        embedding_endpoint: d.embedding_endpoint,
+        task_endpoints: d.task_endpoints,
+    }))
 }

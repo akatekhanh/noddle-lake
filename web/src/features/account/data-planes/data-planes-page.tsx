@@ -1,7 +1,7 @@
 "use client";
 
 import { Server } from "lucide-react";
-import { Card, PageBody, PageHeader, StatTile } from "@/components/kit";
+import { Card, PageBody, PageHeader, ProgressBar, StatTile } from "@/components/kit";
 import { formatCount } from "@/lib/format";
 import { DATA_PLANES_POLL_MS, useAccountSummary, useDataPlanes } from "../queries";
 import { AgentsTable } from "./agents-table";
@@ -19,7 +19,10 @@ const MODE_HINT = {
 export function DataPlanesPage() {
   const planes = useDataPlanes();
   const agents = planes.data?.agents;
-  const sum = (pick: (a: NonNullable<typeof agents>[number]) => number) => formatCount((agents ?? []).reduce((total, a) => total + pick(a), 0));
+  const total = (pick: (a: NonNullable<typeof agents>[number]) => number) => (agents ?? []).reduce((n, a) => n + pick(a), 0);
+  const sum = (pick: (a: NonNullable<typeof agents>[number]) => number) => formatCount(total(pick));
+  const running = total((a) => a.running_jobs);
+  const slots = running + total((a) => a.free_slots);
   const loading = planes.isPending;
   const summary = useAccountSummary();
 
@@ -39,7 +42,13 @@ export function DataPlanesPage() {
         />
         <StatTile label="Connected agents" loading={loading} value={formatCount(agents?.length ?? 0)} />
         <StatTile label="Free slots" loading={loading} value={sum((a) => a.free_slots)} />
-        <StatTile label="Running jobs" loading={loading} value={sum((a) => a.running_jobs)} />
+        <StatTile
+          label="Running jobs"
+          loading={loading}
+          value={sum((a) => a.running_jobs)}
+          hint={slots > 0 ? `${Math.round((running / slots) * 100)} % of ${formatCount(slots)} slots busy` : undefined}
+          trend={slots > 0 ? <ProgressBar aria-label="Busy job slots" value={running} max={slots} /> : null}
+        />
       </div>
       <Card title="Agents" description="One row per open agent stream; the id is the CN of its client certificate." flush>
         <AgentsTable agents={agents} error={planes.error} onRetry={() => void planes.refetch()} now={planes.dataUpdatedAt} />

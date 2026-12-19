@@ -1,7 +1,8 @@
 import { ChevronsDown, Loader2, RotateCw } from "lucide-react";
 import { Skeleton } from "@/components/kit";
+import { noteIndent } from "./tree-row";
 
-const indent = (level: number) => ({ paddingLeft: `${(level - 1) * 14 + 26}px` });
+const indent = (level: number) => ({ paddingLeft: `${noteIndent(level)}px` });
 
 /** A non-interactive line inside the tree: loading skeletons, empty or no access. */
 export function TreeNote({ level, text, loading = false }: { level: number; text?: string; loading?: boolean }) {

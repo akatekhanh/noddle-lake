@@ -1,14 +1,26 @@
-//! Use cases: calls to serving endpoints (`invoke`, with the bookkeeping
-//! every call ends with in `finish`) and vector index queries (`vector`).
+//! Use cases: calls to serving endpoints (`invoke`, trying entities in
+//! `attempt`, with the bookkeeping every call ends with in `finish`),
+//! vector index queries (`vector`), (phase 13) traces (`traces`) and
+//! (phase 15) the SQL assistant (`assistant`) and (phase 16) Q&A spaces
+//! (`qa`) and the managed MCP servers (`mcp`).
 
+pub mod agents;
+pub mod assistant;
+mod attempt;
+pub mod eval;
+pub mod features;
 mod finish;
 pub mod invoke;
 pub mod limiter;
+pub mod mcp;
+pub mod qa;
+pub mod review;
+pub mod traces;
 pub mod vector;
 
 use std::sync::Arc;
 
-use crate::ports::{Authorizer, ControlPlane, PayloadLog, Provider, ProviderKeys};
+use crate::ports::{Authorizer, ControlPlane, LakeRows, PayloadLog, Provider, ProviderKeys};
 use lake_query_gateway::application::gate::TokenGate;
 
 /// Epoch milliseconds.
@@ -40,6 +52,8 @@ pub struct Deps {
     pub keys: Arc<dyn ProviderKeys>,
     pub provider: Arc<dyn Provider>,
     pub payloads: Arc<dyn PayloadLog>,
+    /// Writes inference and trace rows to lake tables (phase 13).
+    pub rows: Arc<dyn LakeRows>,
     pub clock: Clock,
     pub roll: Roll,
 }

@@ -8,29 +8,37 @@ import { Button, ConfirmDialog, EmptyState, PageBody, PageHeader, Skeleton, TabP
 import { useWorkspaceRoute } from "@/consoles/workspace/workspace-context";
 import { QueryFailure } from "@/features/catalog/shared/query-state";
 import { useDetailTab } from "@/features/catalog/shared/use-detail-tab";
+import { useUrlState } from "@/lib/url-state";
 import { ObjectPermissionsPanel } from "@/features/permissions/object";
 import { useDeleteServingEndpoint, useServingEndpoint } from "../queries";
 import { LevelChip, ServingStatePill } from "../shared/state";
 import { EndpointEditor } from "./endpoint-editor";
 import { GatewayTab } from "./gateway-tab";
+import { InferenceTab } from "./inference-tab";
 import { reaches } from "./model";
 import { OverviewTab } from "./overview-tab";
 import { QueryTab } from "./query-tab";
+import { traceDrawer, TracesTab } from "./traces-tab";
+import { TrafficTab } from "./traffic-tab";
 import { UsageTab } from "./usage-tab";
 
-const TABS = ["overview", "usage", "gateway", "query", "permissions"] as const;
+// Tab ids are URL values (?tab=); "gateway" stays the id of the rate limits
+// and guardrails tab so existing links (the AI gateway page) keep working.
+const TABS = ["overview", "usage", "traffic", "gateway", "inference", "traces", "query", "permissions"] as const;
 
 /**
  * /w/<workspace>/serving/<name>: one serving endpoint - Overview (served
- * entities, traffic), Usage, Gateway (rate limits, logging, guardrails),
- * Query (a test box through the AI gateway) and Permissions (CAN_VIEW <
- * CAN_QUERY < CAN_MANAGE), with edit and delete for CAN_MANAGE.
+ * entities), Usage, Traffic & fallback, Rate limits & guardrails,
+ * Inference table, Traces (span waterfalls from the traces table), Query (a
+ * test box through the AI gateway) and Permissions (CAN_VIEW < CAN_QUERY <
+ * CAN_MANAGE), with edit and delete for CAN_MANAGE.
  */
 export function ServingDetail({ name }: { name: string }) {
   const endpoint = useServingEndpoint(name);
   const { root } = useWorkspaceRoute();
   const router = useRouter();
   const [tab, setTab] = useDetailTab(TABS, "overview");
+  const { patch } = useUrlState();
   const [editing, setEditing] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const remove = useDeleteServingEndpoint();
@@ -48,7 +56,7 @@ export function ServingDetail({ name }: { name: string }) {
       <PageBody>
         <PageHeader title={name} icon={Server} eyebrow={back} />
         {endpoint.error ? (
-          <QueryFailure error={endpoint.error} onRetry={() => void endpoint.refetch()} what="serving endpoint" privilege="CAN_VIEW on the endpoint" />
+          <QueryFailure error={endpoint.error} onRetry={() => void endpoint.refetch()} what="serving endpoint" privilege="CAN_VIEW" securable="this endpoint" />
         ) : (
           <Skeleton className="h-24 w-full" />
         )}
@@ -58,6 +66,8 @@ export function ServingDetail({ name }: { name: string }) {
 
   const canManage = reaches(data.caller_level, "CAN_MANAGE");
   const canQuery = reaches(data.caller_level, "CAN_QUERY");
+  const config = data.config;
+  const openTrace = (traceId: string) => patch({ tab: "traces", drawer: traceDrawer(traceId) }, "push");
 
   return (
     <PageBody>
@@ -69,7 +79,7 @@ export function ServingDetail({ name }: { name: string }) {
           <>
             <ServingStatePill state={data.state} size="md" />
             <span>
-              {data.config.served_entities.length} served entit{data.config.served_entities.length === 1 ? "y" : "ies"}
+              {config.served_entities.length} served entit{config.served_entities.length === 1 ? "y" : "ies"}
             </span>
             <span>Creator {data.creator}</span>
             <LevelChip level={data.caller_level} />
@@ -90,7 +100,10 @@ export function ServingDetail({ name }: { name: string }) {
         items={[
           { value: "overview", label: "Overview" },
           { value: "usage", label: "Usage" },
-          { value: "gateway", label: "Gateway" },
+          { value: "traffic", label: "Traffic & fallback", count: config.served_entities.length },
+          { value: "gateway", label: "Rate limits & guardrails", count: config.rate_limits?.length ?? 0 },
+          { value: "inference", label: "Inference table" },
+          { value: "traces", label: "Traces" },
           { value: "query", label: "Query" },
           { value: "permissions", label: "Permissions" },
         ]}
@@ -101,11 +114,20 @@ export function ServingDetail({ name }: { name: string }) {
         <TabPanel value="usage">
           <UsageTab endpoint={data} />
         </TabPanel>
+        <TabPanel value="traffic">
+          <TrafficTab endpoint={data} canManage={canManage} />
+        </TabPanel>
         <TabPanel value="gateway">
           <GatewayTab endpoint={data} canManage={canManage} />
         </TabPanel>
+        <TabPanel value="inference">
+          <InferenceTab endpoint={data} canManage={canManage} />
+        </TabPanel>
+        <TabPanel value="traces">
+          <TracesTab endpoint={data} canManage={canManage} onOpenInference={() => setTab("inference")} />
+        </TabPanel>
         <TabPanel value="query">
-          <QueryTab endpoint={data} canQuery={canQuery} />
+          <QueryTab endpoint={data} canQuery={canQuery} onOpenTrace={openTrace} />
         </TabPanel>
         <TabPanel value="permissions">
           {/* The permissions API addresses serving endpoints by id (business-spec ai.object_ids). */}

@@ -134,7 +134,7 @@ function EditExisting({ id }: { id: string }) {
   if (workflow.error) {
     return (
       <PageBody>
-        <QueryFailure error={workflow.error} onRetry={() => void workflow.refetch()} what="workflow" privilege="CAN_VIEW on the workflow" />
+        <QueryFailure error={workflow.error} onRetry={() => void workflow.refetch()} what="workflow" privilege="CAN_VIEW" securable="this workflow" />
       </PageBody>
     );
   }

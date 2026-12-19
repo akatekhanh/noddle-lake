@@ -1,5 +1,5 @@
 {
-  "_comment": "Development sign-in personas, one list for every console zone. Read by the sign-in pickers (dev-personas.ts) and by dev/seed-personas.sh, which creates what each persona needs through the public API. account null = the dev bootstrap account. setup.kind: config = comes from .env (never created), user / service_principal = created in the dev account, tenant = a new platform account with this persona as first admin. signIn false = not a console sign-in (OAuth client credentials). checks = representative calls that dev/seed-personas.sh --check runs: expect is an HTTP status, or PERMISSION_DENIED (HTTP 403, or a statement that failed with that code); {workspace_id} and {warehouse_id} are filled in.",
+  "_comment": "Development personas: the data of dev/seed-personas.sh only (no page imports this file; every console signs in through Keycloak, ADR-016). Each person persona is an ordinary Keycloak user - email <principal>@<account>.lake.example (staff: @staff.lake.example), password LAKE_DEV_PERSONA_PASSWORD from .env - and a user of its account's directory with that email, member of the account's Organization; staff personas live in the staff realm. dev/seed-personas.sh creates both sides and the access each persona needs through the public API, and prints the emails. account null = the dev bootstrap account. setup.kind: config = its name comes from .env (the seed still creates its directory user and Keycloak user), user / service_principal = created in the dev account, tenant = a new platform account with this persona as first admin. signIn false = no console sign-in (OAuth client credentials), no email. checks = representative calls that dev/seed-personas.sh --check runs with dev tokens: expect is an HTTP status, or PERMISSION_DENIED (HTTP 403, or a statement that failed with that code); {workspace_id} and {warehouse_id} are filled in.",
   "fixtures": {
     "workspace": "analytics",
     "catalog": "demo",
@@ -37,6 +37,7 @@
     {
       "zone": "platform",
       "principal": "platform",
+      "email": "platform@staff.lake.example",
       "account": null,
       "role": "Platform admin",
       "can": "Creates, suspends and reactivates accounts; sees no account data.",
@@ -47,6 +48,7 @@
     {
       "zone": "account",
       "principal": "admin",
+      "email": "admin@dev.lake.example",
       "account": null,
       "role": "Account and metastore admin",
       "can": "Manages workspaces, identities and every grant; no data access by default.",
@@ -57,6 +59,7 @@
     {
       "zone": "account",
       "principal": "ops-admin",
+      "email": "ops-admin@dev.lake.example",
       "account": null,
       "role": "Account admin",
       "can": "Manages workspaces, groups and assignments; not a metastore admin.",
@@ -67,6 +70,7 @@
     {
       "zone": "account",
       "principal": "outsider",
+      "email": "outsider@dev.lake.example",
       "account": null,
       "role": "Account user, no assignment",
       "can": "Only the default workspace; refused in analytics.",
@@ -79,6 +83,7 @@
     {
       "zone": "account",
       "principal": "acme-admin",
+      "email": "acme-admin@acme.lake.example",
       "account": "acme",
       "role": "Account admin, tenant acme",
       "can": "First admin of a second saas tenant; sees nothing of the dev account.",
@@ -91,6 +96,7 @@
     {
       "zone": "workspace",
       "principal": "ws-admin",
+      "email": "ws-admin@dev.lake.example",
       "account": null,
       "workspace": "analytics",
       "role": "Workspace admin",
@@ -104,6 +110,7 @@
     {
       "zone": "workspace",
       "principal": "data-engineer",
+      "email": "data-engineer@dev.lake.example",
       "account": null,
       "workspace": "analytics",
       "role": "Data engineer (data-engineers)",
@@ -117,6 +124,7 @@
     {
       "zone": "workspace",
       "principal": "analyst",
+      "email": "analyst@dev.lake.example",
       "account": null,
       "workspace": "analytics",
       "role": "Analyst (analysts)",
@@ -130,6 +138,7 @@
     {
       "zone": "workspace",
       "principal": "viewer",
+      "email": "viewer@dev.lake.example",
       "account": null,
       "workspace": "analytics",
       "role": "Viewer",
@@ -149,6 +158,7 @@
     {
       "zone": "workspace",
       "principal": "ai-dev",
+      "email": "ai-dev@dev.lake.example",
       "account": null,
       "workspace": "analytics",
       "role": "AI developer",

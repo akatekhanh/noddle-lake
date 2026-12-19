@@ -6,7 +6,8 @@ import { useIsAccountAdmin } from "@/lib/api/queries";
 /**
  * The metastore behind this workspace: its id and name for any caller
  * (getMetastoreSummary), its record for account admins (getMetastore), and
- * the caller's standing on it (effective permissions).
+ * the caller's standing on it (effective permissions). `checking` covers
+ * the summary and the standing: true until both have answered (or failed).
  */
 export function useWorkspaceMetastore() {
   const summary = useQuery({ queryKey: ["metastore-summary"], queryFn: getMetastoreSummary, staleTime: 5 * 60_000 });
@@ -20,5 +21,5 @@ export function useWorkspaceMetastore() {
   });
   const owner = detail.data?.owner ?? null;
   const standing = useMetastoreStanding(id, owner);
-  return { summary, detail, id, owner, isAccountAdmin: admin.data === true, ...standing };
+  return { summary, detail, id, owner, isAccountAdmin: admin.data === true, ...standing, checking: summary.isPending || standing.checking };
 }

@@ -6,6 +6,7 @@ pub mod purge;
 
 pub use broker::{Broker, BrokerError, BrokerSession, ConnectionSecrets};
 
+use crate::domain::ai::{AiAccess, AiUsage};
 use crate::domain::job::{CatalogToken, WorkerLimits};
 use crate::domain::serving::{ServingColumn, SourceColumn, WorkspaceDatabase};
 use std::path::PathBuf;
@@ -25,6 +26,14 @@ pub struct SqlRun {
     pub work_dir: PathBuf,
     /// The job's compute size and tag.
     pub limits: WorkerLimits,
+}
+
+/// What a sql run that may call AI functions adds (phase 14): the job's
+/// AI access, and where the worker's AI counts go as they arrive.
+#[derive(Clone, Debug)]
+pub struct AiRun {
+    pub access: AiAccess,
+    pub events: tokio::sync::mpsc::UnboundedSender<AiUsage>,
 }
 
 /// A snapshot-pinned export of one lake table to a local file: Parquet, or
@@ -105,6 +114,31 @@ pub enum WorkerErrorKind {
 pub trait Worker: Send + Sync {
     /// Runs `run.sql` and reports how many rows each statement returned.
     async fn run_sql(&self, run: &SqlRun, cancel: CancelSignal) -> Result<SqlReport, WorkerError>;
+    /// `run_sql` with AI functions reaching the data plane's AI gateway as
+    /// the job's principal; the worker's AI counts go to `ai.events`. A
+    /// worker without AI support runs it as plain SQL.
+    async fn run_sql_ai(
+        &self,
+        run: &SqlRun,
+        _ai: &AiRun,
+        cancel: CancelSignal,
+    ) -> Result<SqlReport, WorkerError> {
+        self.run_sql(run, cancel).await
+    }
+    /// An evaluation run (phase 17): `run.statements` holds the spec; the
+    /// worker reaches the AI gateway as the job's principal and answers
+    /// the job summary (counts only). A worker without it refuses.
+    async fn run_evaluation(
+        &self,
+        _run: &SqlRun,
+        _ai: &AiRun,
+        _cancel: CancelSignal,
+    ) -> Result<serde_json::Value, WorkerError> {
+        Err(WorkerError {
+            kind: WorkerErrorKind::Failed,
+            category: "this worker cannot run evaluation jobs".into(),
+        })
+    }
     /// Writes the table at `run.snapshot_id` to `run.path`.
     async fn export(
         &self,
@@ -185,6 +219,8 @@ impl FaultHook for NoFaults {
 pub trait ProgressSink: Send + Sync {
     /// `fraction` is 0..1, or negative when unknown.
     fn report(&self, job_id: &str, message: &str, fraction: f64);
+    /// A sql job's AI function counts so far (JobProgress.ai, phase 14).
+    fn ai_usage(&self, _job_id: &str, _usage: AiUsage) {}
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]

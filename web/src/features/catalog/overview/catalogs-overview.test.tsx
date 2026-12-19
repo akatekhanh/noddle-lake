@@ -1,4 +1,6 @@
 import { screen, waitFor, within } from "@testing-library/react";
+import { http } from "msw";
+import { server } from "@/test/msw/server";
 import { db, seedCatalog, testMetastore } from "@/test/msw/fake-db";
 import { caller } from "@/test/msw/fake-metastore";
 import { currentUrl } from "@/test/navigation-mock";
@@ -26,6 +28,7 @@ describe("CatalogsOverview", () => {
     grantCreateCatalog();
     const { user } = renderWithProviders(<CatalogsOverview />, { url: "/w/default/catalog" });
     expect(await screen.findByText("No catalogs yet")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getAllByRole("button", { name: "Create catalog" })[0]).toBeEnabled());
     await user.click(screen.getAllByRole("button", { name: "Create catalog" })[0]!);
     await user.click(screen.getByRole("button", { name: "Create" }));
     expect(screen.getByText("Enter a catalog name.")).toBeInTheDocument();
@@ -44,6 +47,44 @@ describe("CatalogsOverview", () => {
     await user.type(screen.getByLabelText("Name"), "sales");
     await user.click(screen.getByRole("button", { name: "Create" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Already exists");
+  });
+
+  it("keeps Create catalog disabled while the permission check runs, then settles", async () => {
+    grantCreateCatalog();
+    // Hold the caller's effective permissions on the metastore until released; then the fake answers.
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    server.use(http.get("*/api/2.1/unity-catalog/effective-permissions/metastore/:id", () => held.then(() => undefined)));
+    seedCatalog("sales");
+    const { user } = renderWithProviders(<CatalogsOverview />, { url: "/w/default/catalog" });
+    expect(await screen.findByText("sales")).toBeInTheDocument();
+    for (const name of ["Create catalog", "Create foreign catalog"]) {
+      const button = screen.getByRole("button", { name });
+      expect(button).toBeDisabled();
+      expect(button).toHaveAccessibleDescription("Checking your access...");
+    }
+    // Checking claims no denial, and the "n" shortcut does not open the dialog yet.
+    expect(screen.queryByText(/grant CREATE CATALOG/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Needs CREATE CATALOG/)).not.toBeInTheDocument();
+    await user.keyboard("n");
+    expect(screen.queryByRole("dialog", { name: "Create catalog" })).not.toBeInTheDocument();
+
+    release();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Create catalog" })).toBeEnabled());
+    expect(screen.getByRole("button", { name: "Create foreign catalog" })).toBeEnabled();
+    expect(screen.queryByText("Checking your access...")).not.toBeInTheDocument();
+  });
+
+  it("settles on disabled with the reason when the check says no", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    server.use(http.get("*/api/2.1/unity-catalog/effective-permissions/metastore/:id", () => held.then(() => undefined)));
+    renderWithProviders(<CatalogsOverview />, { url: "/w/default/catalog" });
+    expect(await screen.findByText("No catalogs yet")).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Create catalog" })[0]).toHaveAccessibleDescription("Checking your access...");
+    release();
+    expect(await screen.findByText("Ask a metastore admin to grant CREATE CATALOG.")).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Create catalog" })[0]).toHaveAccessibleDescription(/^Needs CREATE CATALOG on the metastore\./);
   });
 
   it("disables Create catalog for a caller without CREATE CATALOG and says whom to ask", async () => {

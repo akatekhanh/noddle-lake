@@ -2,7 +2,7 @@
 //! executeStatement, getStatement, cancelStatement, getStatementProfile,
 //! generateDatabaseCredential). Errors use the serving route's mapping.
 
-use super::http::{bearer, error};
+use super::http::{bearer, detailed_error, error};
 use crate::application::credentials::CredentialService;
 use crate::application::query::QueryError;
 use crate::application::statements::{ExecuteRequest, StatementService};
@@ -178,7 +178,10 @@ async fn execute(
         row_limit: body.row_limit,
         wait_seconds: body.wait_seconds,
     };
-    reply(service.execute(request).await)
+    match service.execute_detailed(request).await {
+        Ok(record) => Json(StatementDto::from(record)).into_response(),
+        Err(e) => detailed_error(e),
+    }
 }
 
 async fn get_statement(

@@ -1,12 +1,13 @@
 "use client";
 
 import { Plus, Server } from "lucide-react";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { Button, Card, DataTable, EmptyState, PageBody, PageHeader, Select, Toolbar, type Column } from "@/components/kit";
+import { Button, Card, DataTable, PageBody, PageHeader, Toolbar, type Column } from "@/components/kit";
+import { CopyButton, FilterTiles, ListEmpty, NameCell, PrincipalChip, RelativeTime, useListShortcuts } from "@/components/patterns";
 import { useWorkspaceRoute } from "@/consoles/workspace/workspace-context";
 import type { ServingEndpoint, ServingState } from "@/lib/api/endpoints/ai";
+import { countBy } from "@/lib/format";
 import { includesText } from "@/lib/format";
 import { useSession } from "@/lib/session/session-context";
 import { useUrlState } from "@/lib/url-state";
@@ -14,8 +15,6 @@ import { useServingEndpoints } from "../queries";
 import { LevelChip, ServingStatePill } from "../shared/state";
 import { EndpointEditor } from "./endpoint-editor";
 import { describeEntity, SERVING_STATES, STATE_STYLE, trafficOf } from "./model";
-
-const ALL = "all";
 
 export function servingHref(root: string, name: string, tab?: string): string {
   return `${root}/serving/${encodeURIComponent(name)}${tab ? `?tab=${tab}` : ""}`;
@@ -27,9 +26,16 @@ function columns(root: string, me: string): Column<ServingEndpoint>[] {
       id: "name",
       header: "Name",
       cell: (row) => (
-        <Link href={servingHref(root, row.name)} className="font-medium break-all text-ink hover:text-accent hover:underline">
-          {row.name}
-        </Link>
+        <NameCell
+          name={<span className="break-all">{row.name}</span>}
+          href={servingHref(root, row.name)}
+          secondary={
+            <>
+              <span>created</span>
+              <RelativeTime ms={row.created_at} />
+            </>
+          }
+        />
       ),
       sortValue: (row) => row.name,
       flags: (row) => [
@@ -55,7 +61,7 @@ function columns(root: string, me: string): Column<ServingEndpoint>[] {
       ),
     },
     { id: "level", header: "Your access", cell: (row) => <LevelChip level={row.caller_level} />, sortValue: (row) => row.caller_level ?? "", hideBelow: "sm" },
-    { id: "creator", header: "Creator", cell: (row) => row.creator, sortValue: (row) => row.creator, hideBelow: "md" },
+    { id: "creator", header: "Creator", cell: (row) => <PrincipalChip name={row.creator} />, sortValue: (row) => row.creator, hideBelow: "md" },
   ];
 }
 
@@ -71,6 +77,7 @@ export function ServingPage() {
   const router = useRouter();
   const { get, patch } = useUrlState();
   const [creating, setCreating] = useState(false);
+  useListShortcuts({ onNew: () => setCreating(true) });
   const state = SERVING_STATES.find((s) => s === get("state")) ?? null;
   const q = get("q") ?? "";
   const rows = endpoints.data?.filter(
@@ -78,6 +85,12 @@ export function ServingPage() {
       (!state || e.state === state) && (q === "" || includesText(e.name, q) || e.config.served_entities.some((s) => includesText(describeEntity(s), q))),
   );
   const filtered = state !== null || q !== "";
+  const counts = endpoints.data ? countBy(endpoints.data, (e) => e.state) : undefined;
+  const create = (
+    <Button variant="primary" icon={Plus} onClick={() => setCreating(true)} aria-keyshortcuts="n">
+      Create endpoint
+    </Button>
+  );
 
   return (
     <PageBody>
@@ -85,22 +98,18 @@ export function ServingPage() {
         title="Model serving"
         icon={Server}
         description="Endpoints that serve catalog models or external provider models through the AI gateway in this workspace's data plane."
-        actions={
-          <Button variant="primary" icon={Plus} onClick={() => setCreating(true)}>
-            Create endpoint
-          </Button>
-        }
+        actions={create}
       />
-      <Toolbar search={{ value: q, onChange: (value) => patch({ q: value || null }), placeholder: "Filter by name or model" }}>
-        <Select
-          size="sm"
-          aria-label="State"
-          className="w-36"
-          value={state ?? ALL}
-          onValueChange={(value) => patch({ state: value === ALL ? null : value })}
-          options={[{ value: ALL, label: "All states" }, ...SERVING_STATES.map((s: ServingState) => ({ value: s, label: STATE_STYLE[s].label }))]}
-        />
-      </Toolbar>
+      <FilterTiles<ServingState>
+        aria-label="Endpoints by state"
+        value={state}
+        onChange={(next) => patch({ state: next, page: null })}
+        tiles={[
+          { value: null, label: "Endpoints", count: endpoints.data?.length },
+          ...SERVING_STATES.map((s: ServingState) => ({ value: s, label: STATE_STYLE[s].label, count: counts ? (counts[s] ?? 0) : undefined, alert: s === "UPDATE_FAILED" })),
+        ]}
+      />
+      <Toolbar search={{ value: q, onChange: (value) => patch({ q: value || null, page: null }), placeholder: "Filter by name or model" }} />
       <Card flush>
         <DataTable
           aria-label="Serving endpoints"
@@ -110,21 +119,16 @@ export function ServingPage() {
           error={endpoints.error}
           onRetry={() => void endpoints.refetch()}
           defaultSort={{ id: "name", desc: false }}
+          onRowClick={(row) => router.push(servingHref(root, row.name))}
+          rowActions={(row) => <CopyButton value={row.name} label={`Copy endpoint name ${row.name}`} />}
           empty={
-            filtered ? (
-              <EmptyState kind="no-matches" description="No endpoint matches these filters." />
-            ) : (
-              <EmptyState
-                kind="no-data"
-                title="No serving endpoints"
-                description="Serve a registered model version or an external model. You see endpoints you hold CAN_VIEW on."
-                action={
-                  <Button variant="primary" icon={Plus} onClick={() => setCreating(true)}>
-                    Create endpoint
-                  </Button>
-                }
-              />
-            )
+            <ListEmpty
+              filtered={filtered}
+              noun="serving endpoints"
+              onClear={() => patch({ q: null, state: null, page: null })}
+              description="Serve a registered model version or an external model. You see endpoints you hold CAN_VIEW on."
+              action={create}
+            />
           }
         />
       </Card>

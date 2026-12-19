@@ -41,7 +41,7 @@ export function IndexDetail({ name }: { name: string }) {
       <PageBody>
         <PageHeader title={name} icon={Search} eyebrow={back} />
         {index.error ? (
-          <QueryFailure error={index.error} onRetry={() => void index.refetch()} what="vector index" privilege="SELECT on the index" />
+          <QueryFailure error={index.error} onRetry={() => void index.refetch()} what="vector index" privilege="SELECT" securable="this index" />
         ) : (
           <Skeleton className="h-24 w-full" />
         )}

@@ -55,7 +55,7 @@ const INSTANCE_COLS: &str = "id, workspace_id, name, owner, state, last_job_id, 
      capacity, backup_retention_days";
 
 #[derive(sqlx::FromRow)]
-struct SyncedRow {
+pub(super) struct SyncedRow {
     id: Uuid,
     workspace_id: Uuid,
     instance_id: Uuid,
@@ -72,7 +72,7 @@ struct SyncedRow {
 }
 
 impl SyncedRow {
-    fn into_domain(self) -> AppResult<SyncedTable> {
+    pub(super) fn into_domain(self) -> AppResult<SyncedTable> {
         Ok(SyncedTable {
             id: self.id,
             workspace_id: self.workspace_id,
@@ -91,7 +91,7 @@ impl SyncedRow {
     }
 }
 
-const SYNCED_COLS: &str = "id, workspace_id, instance_id, source_table_id, source_table, target_table, mode, \
+pub(super) const SYNCED_COLS: &str = "id, workspace_id, instance_id, source_table_id, source_table, target_table, mode, \
      snapshot_id, synced_snapshot_id, last_job_id, created_by, created_at, synced_at";
 
 #[derive(sqlx::FromRow)]
@@ -349,6 +349,25 @@ impl OltpRepository for PgUnitOfWork {
 
     async fn delete_synced(&mut self, id: Uuid) -> AppResult<bool> {
         self.delete_from("synced_tables", id).await
+    }
+
+    async fn insert_online(
+        &mut self,
+        synced_table: Uuid,
+        feature_table: Uuid,
+        created_by: &str,
+    ) -> AppResult<()> {
+        super::online_tables::insert(self, (synced_table, feature_table), created_by).await
+    }
+
+    async fn online_tables(&mut self) -> AppResult<Vec<SyncedTable>> {
+        super::online_tables::list(self, None).await
+    }
+
+    async fn online_table(&mut self, feature_table: Uuid) -> AppResult<Option<SyncedTable>> {
+        Ok(super::online_tables::list(self, Some(feature_table))
+            .await?
+            .pop())
     }
 
     async fn insert_feed(&mut self, f: &ChangeFeed) -> AppResult<()> {

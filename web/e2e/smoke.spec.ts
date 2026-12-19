@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
-import { qaAdmin, createTable, isMobile, openNav, shot } from "./helpers";
+import { qaAdmin, createTable, isMobile, shot } from "./helpers";
 import { qa, qaShot } from "./qa";
+import { followConsoleHost } from "./console-hosts";
 import { QA_ACCOUNT } from "./tenant";
 
 // Smoke over the real dev stack: account console -> workspace -> catalog,
@@ -21,19 +22,21 @@ test("account admin creates a workspace and governs a catalog in it", async ({ p
   await page.getByLabel("Principal name").fill(admin);
   await page.getByRole("button", { name: "Sign in" }).click();
   await page.waitForURL("**/account/workspaces");
+  // With one host per console, later paths resolve against the console host the browser is on.
+  followConsoleHost(page);
   await expect(page.getByRole("heading", { name: "Workspaces", level: 1 })).toBeVisible();
 
   // Create a workspace.
-  await page.getByRole("button", { name: "Create workspace" }).click();
-  await page.getByLabel("Name").fill(workspace);
-  await page.getByRole("button", { name: "Create", exact: true }).click();
+  await page.getByRole("button", { name: "Create workspace" }).first().click();
+  const create = page.getByRole("dialog", { name: "Create workspace" });
+  await create.getByRole("textbox", { name: "Name" }).fill(workspace);
+  await create.getByRole("button", { name: "Create", exact: true }).click();
   // The shared dev database holds many workspaces; the list pages by name.
-  await page.getByRole("searchbox", { name: "Filter workspaces" }).fill(workspace);
-  await expect(page.getByRole("cell", { name: workspace })).toBeVisible();
+  await page.getByRole("searchbox", { name: "Filter by name or host label" }).fill(workspace);
+  await expect(page.getByRole("cell", { name: new RegExp(`^${workspace}`) })).toBeVisible();
   await shot(page, testInfo, "02-account-workspaces");
 
-  // Switch into it.
-  await openNav(page, testInfo);
+  // Switch into it: the console switcher sits in the top bar on every screen size.
   await page.getByRole("button", { name: "Console: Account" }).last().click();
   await page.getByRole("menuitem", { name: workspace }).click();
   await page.waitForURL(`**/w/${workspace}/catalog`);
@@ -44,11 +47,11 @@ test("account admin creates a workspace and governs a catalog in it", async ({ p
   // TEMPORARILY_UNAVAILABLE, so let it settle.
   await page.waitForLoadState("networkidle");
   await page.getByRole("button", { name: "Create catalog" }).first().click();
-  await page.getByLabel("Name").fill(catalog);
+  await page.getByRole("textbox", { name: "Name", exact: true }).fill(catalog);
   await page.getByRole("button", { name: "Create", exact: true }).click();
   await page.waitForURL(`**/w/${workspace}/catalog/${catalog}`);
   await page.getByRole("button", { name: "Create schema" }).first().click();
-  await page.getByLabel("Name").fill("sales");
+  await page.getByRole("textbox", { name: "Name", exact: true }).fill("sales");
   await page.getByRole("button", { name: "Create", exact: true }).click();
   await page.waitForURL(`**/catalog/${catalog}/sales`);
 
@@ -74,7 +77,9 @@ test("account admin creates a workspace and governs a catalog in it", async ({ p
   // Row filter on a table created through the Iceberg REST catalog.
   await createTable(request, admin, catalog, "sales", "orders");
   await page.goto(`/w/${workspace}/catalog/${catalog}/sales/orders`);
-  await expect(page.getByRole("cell", { name: "region" })).toBeVisible();
+  // The table page opens on Overview; the columns have their own tab.
+  await page.getByRole("tab", { name: /^Columns/ }).click();
+  await expect(page.getByRole("cell", { name: "region", exact: true })).toBeVisible();
   await shot(page, testInfo, "05-table-columns");
   await page.getByRole("tab", { name: "Policies" }).click();
   await page.getByRole("button", { name: "Add row filter" }).click();

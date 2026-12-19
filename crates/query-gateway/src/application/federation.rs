@@ -19,7 +19,7 @@ use lake_worker::federation::ForeignAttach;
 use uuid::Uuid;
 
 use super::instance_reads::InstanceReads;
-use super::query::{NO_SELECT, QueryError};
+use super::query::{DetailedError, QueryError};
 use crate::domain::federation::{ForeignRule, engine_name, govern};
 use crate::domain::secrets::Namespace;
 use crate::domain::statement::{CheckedStatement, alias};
@@ -109,12 +109,15 @@ impl Federation {
         control: &dyn ControlPlane,
         token: &str,
         checked: CheckedStatement,
-    ) -> Result<Prepared, QueryError> {
+    ) -> Result<Prepared, DetailedError> {
         if checked.tables.is_empty() {
             return Ok(unchanged(checked));
         }
         let names: Vec<String> = checked.tables.iter().cloned().collect();
-        let reads = control.foreign_tables(token, &names).await?;
+        let reads = control
+            .foreign_tables(token, &names)
+            .await
+            .map_err(QueryError::from)?;
         if reads.tables.is_empty() {
             return Ok(unchanged(checked));
         }
@@ -148,14 +151,18 @@ impl Federation {
         &self,
         token: &str,
         reads: &ForeignReads,
-    ) -> Result<BTreeMap<[String; 3], ForeignRule>, QueryError> {
+    ) -> Result<BTreeMap<[String; 3], ForeignRule>, DetailedError> {
         let ids: Vec<Uuid> = reads.tables.iter().map(|t| t.table_id).collect();
-        let resolved = self.policies.resolve(token, &ids).await?;
+        let resolved = self
+            .policies
+            .resolve(token, &ids)
+            .await
+            .map_err(QueryError::from)?;
         let by_id: BTreeMap<Uuid, _> = resolved.iter().map(|t| (t.table_id, t)).collect();
         let mut rules = BTreeMap::new();
         for t in &reads.tables {
             let Some(policy) = by_id.get(&t.table_id).filter(|r| r.select) else {
-                return Err(QueryError::PermissionDenied(NO_SELECT.into()));
+                return Err(DetailedError::no_select(&t.full_name));
             };
             if policy.row_filter.is_none() && policy.column_masks.is_empty() {
                 continue;

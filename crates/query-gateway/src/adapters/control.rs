@@ -189,6 +189,29 @@ impl ControlPlane for ControlChannel {
     ) -> Result<crate::ports::foreign::ForeignReads, ControlError> {
         self.foreign_reads(data_token, tables).await
     }
+
+    /// `POST ai-functions {}`: the defaults of the token's workspace (M1,
+    /// endpoint names only); a metastore without the route has none.
+    async fn ai_function_settings(
+        &self,
+        data_token: &str,
+    ) -> Result<lake_worker::ai_sql::AiDefaults, ControlError> {
+        let body = serde_json::json!({});
+        match self.post("ai-functions", Some(data_token), &body).await {
+            Ok(dto) => Ok(dto.unwrap_or_default()),
+            Err(ControlError::NotFound(_)) => Ok(lake_worker::ai_sql::AiDefaults::default()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// `POST metric-views {tables}` (phase 15).
+    async fn metric_views(
+        &self,
+        data_token: &str,
+        tables: &[String],
+    ) -> Result<Vec<crate::ports::warehouse::StatementMetricView>, ControlError> {
+        self.statement_metric_views(data_token, tables).await
+    }
 }
 
 #[async_trait::async_trait]

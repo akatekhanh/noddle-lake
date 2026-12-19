@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { platformAdminPrincipal } from "./helpers";
 import { areaShot, platformApi, signInPlatform, signInToAccount } from "./admin-setup";
+import { hostOrigin } from "./console-hosts";
 import { qa, qaShot } from "./qa";
 
 // Phase-5 smoke of the platform console over the real dev stack (AC-TEN-02,
@@ -91,7 +92,7 @@ test("a byoc account's deployment token is shown once", async ({ page }, testInf
   await page.getByRole("searchbox", { name: "Filter accounts" }).fill(name);
   await page.getByRole("table", { name: "Accounts" }).getByRole("row", { name: new RegExp(name) }).click();
   const panel = page.getByRole("dialog", { name });
-  await expect(panel.getByText("BYOC deployment")).toBeVisible();
+  await expect(panel.getByRole("heading", { name: "BYOC deployment" })).toBeVisible();
   await expect(panel.getByText("Deployment token")).toHaveCount(0);
 });
 
@@ -102,13 +103,14 @@ test("platform and account sessions never open each other's console", async ({ p
   const first = `admin-${name}`;
   await platformApi(request, admin, "POST", "/1.0/platform/accounts", { name, first_admin: first });
 
+  // With one host per console the consoles are on other hosts (hostOrigin); on one host, the same origin.
   await signInPlatform(page, admin);
-  await page.goto("/account/workspaces");
+  await page.goto(`${await hostOrigin(page, `${name}.admin`)}/account/workspaces`);
   await expect(page).toHaveURL(/\/sign-in\?next=/);
 
   await page.context().clearCookies();
   await signInToAccount(page, name, first);
-  await page.goto("/platform/accounts");
+  await page.goto(`${await hostOrigin(page, "platform")}/platform/accounts`);
   await expect(page).toHaveURL(/\/platform\/sign-in\?next=/);
   await qaShot(page, testInfo, "platform-session-isolation", page.getByRole("main").or(page.locator("form")).first());
 });

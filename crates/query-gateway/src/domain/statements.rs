@@ -5,6 +5,7 @@
 //! control plane may keep (business-spec insights.query_history).
 
 use super::profile::Profile;
+use super::refusal::RefusedSecurable;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -51,6 +52,9 @@ impl Status {
 pub struct Failure {
     pub error_code: String,
     pub message: String,
+    /// The securables a refusal was about (G1), when known.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub details: Vec<RefusedSecurable>,
 }
 
 impl Failure {
@@ -58,7 +62,14 @@ impl Failure {
         Failure {
             error_code: error_code.to_string(),
             message: message.into(),
+            details: vec![],
         }
+    }
+
+    /// The same failure naming the securables it was about.
+    pub fn about(mut self, details: Vec<RefusedSecurable>) -> Self {
+        self.details = details;
+        self
     }
 }
 

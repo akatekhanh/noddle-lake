@@ -21,18 +21,20 @@ async fn select_needs_use_schema_and_use_catalog() {
     srv.table(&job(&owner), &c, "s", "t").await;
     let t = format!("{c}.s.t");
 
+    // Without the usage path carol may not even browse the table: getTable
+    // answers NOT_FOUND (business-spec errors), as for a missing table.
     srv.grant(&job(&owner), ("table", &t), &carol, &["SELECT"])
         .await;
     assert_eq!(
         srv.get(&job(&carol), &table_path(&c, "t")).await.0,
-        StatusCode::FORBIDDEN,
+        StatusCode::NOT_FOUND,
         "SELECT alone"
     );
     srv.grant(&job(&owner), ("catalog", &c), &carol, &["USE CATALOG"])
         .await;
     assert_eq!(
         srv.get(&job(&carol), &table_path(&c, "t")).await.0,
-        StatusCode::FORBIDDEN,
+        StatusCode::NOT_FOUND,
         "no USE SCHEMA"
     );
     srv.grant(
@@ -215,8 +217,8 @@ async fn revoke_takes_effect_on_the_next_request() {
         assert_eq!(s, StatusCode::OK);
         assert_eq!(
             srv.get(&job(&carol), &table_path(&c, "t")).await.0,
-            StatusCode::FORBIDDEN,
-            "round {round}: revoke"
+            StatusCode::NOT_FOUND,
+            "round {round}: revoke (no longer browsable)"
         );
     }
 }
@@ -413,7 +415,8 @@ async fn read_metadata_reads_table_metadata_but_no_data() {
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(
         listed(&srv, &job(&lister), &c).await,
-        Err(StatusCode::FORBIDDEN)
+        Err(StatusCode::NOT_FOUND),
+        "a schema it may not browse is NOT_FOUND"
     );
     assert_no_data(&srv, &lister, &c, &table_id).await;
 
@@ -456,7 +459,8 @@ async fn browse_on_a_catalog_shows_table_metadata_but_no_data() {
     // schema's READ METADATA) but not the table it cannot read.
     assert_eq!(
         schemas_listed(&srv, &job(&user), &c).await,
-        Err(StatusCode::FORBIDDEN)
+        Err(StatusCode::NOT_FOUND),
+        "a catalog it may not browse is NOT_FOUND"
     );
     srv.grant(
         &job(&owner),

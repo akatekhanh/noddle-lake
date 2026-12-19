@@ -1,6 +1,7 @@
 "use client";
 
 import { Card, DataTable, EmptyState, StatusPill, type Column } from "@/components/kit";
+import { RelativeTime } from "@/components/patterns";
 import type { AuditEvent } from "@/lib/api/types";
 import { outcomeOf } from "./filters";
 import { formatEventTime, principalFlags, principalLabel } from "./format";
@@ -11,6 +12,8 @@ type Props = {
   onRetry: () => void;
   onOpen: (event: AuditEvent) => void;
   filtered: boolean;
+  /** Event open in the slide-over (highlighted). */
+  activeId?: string | null;
   /** Account listing: names the calling workspace; absent hides the column. */
   workspaceName?: (id: string) => string;
 };
@@ -34,7 +37,12 @@ function columns(workspaceName?: (id: string) => string): Column<AuditEvent>[] {
     {
       id: "time",
       header: "Time",
-      cell: (event) => <span className="tabular-nums">{formatEventTime(event.event_time)}</span>,
+      cell: (event) => (
+        <div className="flex flex-col">
+          <span className="tabular-nums">{formatEventTime(event.event_time)}</span>
+          <RelativeTime ms={event.event_time} className="text-[11px] text-muted tabular-nums" />
+        </div>
+      ),
     },
     {
       id: "principal",
@@ -79,9 +87,20 @@ function columns(workspaceName?: (id: string) => string): Column<AuditEvent>[] {
 }
 
 /** One page of audit events, newest first as the API returns them (six columns at most). */
-export function AuditTable({ rows, error, onRetry, onOpen, filtered, workspaceName }: Props) {
+export function AuditTable({ rows, error, onRetry, onOpen, filtered, workspaceName, activeId = null }: Props) {
+  const failures = rows?.filter((event) => outcomeOf(event.status_code) !== "success").length ?? 0;
+  const principals = rows ? new Set(rows.map((event) => event.principal ?? "")).size : 0;
   return (
-    <Card flush>
+    <Card
+      flush
+      footer={
+        rows && rows.length > 0 ? (
+          <p className="text-xs text-muted tabular-nums">
+            This page: {rows.length} events, {failures} {failures === 1 ? "failure" : "failures"}, {principals} {principals === 1 ? "principal" : "principals"}
+          </p>
+        ) : undefined
+      }
+    >
       <DataTable
         aria-label="Audit events"
         urlPrefix="a_"
@@ -91,6 +110,8 @@ export function AuditTable({ rows, error, onRetry, onOpen, filtered, workspaceNa
         error={error}
         onRetry={onRetry}
         onRowClick={onOpen}
+        activeKey={activeId}
+        density="compact"
         empty={
           filtered ? (
             <EmptyState kind="no-matches" description="No event matches these filters. Widen the time window or clear a filter." />

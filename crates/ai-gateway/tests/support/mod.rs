@@ -5,6 +5,14 @@
 
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used)]
 
+pub mod catalog;
+mod provider;
+pub mod qa;
+mod wiring;
+
+pub use provider::provider;
+use wiring::{Wiring, provider_keys, wire};
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
@@ -20,21 +28,9 @@ use serde_json::{Value, json};
 use sha2::Sha256;
 use uuid::Uuid;
 
-use lake_ai_gateway::adapters::control::AiChannel;
-use lake_ai_gateway::adapters::http::{Services, router};
-use lake_ai_gateway::adapters::keys::{API_KEY, StoreKeys};
-use lake_ai_gateway::adapters::payload::PayloadFiles;
-use lake_ai_gateway::adapters::provider::HttpProvider;
-use lake_ai_gateway::application::invoke::InvokeService;
-use lake_ai_gateway::application::vector::{VectorDeps, VectorService};
-use lake_ai_gateway::application::{Deps, system_clock};
 use lake_ai_gateway::ports::{
-    Authorizer, AuthzError, Cancel, EngineRun, StoreRef, WarehouseEngine,
+    Authorizer, AuthzError, Cancel, EngineRun, LakeRow, LakeRows, StoreRef, WarehouseEngine,
 };
-use lake_query_gateway::adapters::cors::CorsPolicy;
-use lake_query_gateway::adapters::secret_files::{SecretFiles, SecretKey};
-use lake_query_gateway::application::gate::TokenGate;
-use lake_query_gateway::domain::secrets::{KeyOwner, Namespace, Stamp};
 use lake_query_gateway::domain::statements::Rows;
 use lake_query_gateway::ports::warehouse::{EngineFailure, EngineOutput};
 
@@ -53,71 +49,30 @@ async fn serve(app: Router) -> String {
     format!("http://{addr}")
 }
 
-/// A provider that echoes the key it got (a misbehaving one): the gateway
-/// must redact it everywhere.
-async fn provider_chat(
-    State(log): State<Log>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Response {
-    let auth = headers["authorization"].to_str().unwrap().to_string();
-    log.lock().unwrap().push(format!("{auth} {body}"));
-    let echo = format!(
-        "{COMPLETION} (debug {auth}) user said: {}",
-        body["messages"][0]["content"]
-    );
-    if body["stream"] == json!(true) {
-        let half = SECRET.len() / 2;
-        let sse = format!(
-            "data: {}\n\ndata: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
-            json!({"choices": [{"delta": {"content": format!("{COMPLETION} {}", &SECRET[..half])}}]}),
-            json!({"choices": [{"delta": {"content": &SECRET[half..]}}]}),
-            json!({"choices": [], "usage": {"prompt_tokens": 5, "completion_tokens": 9}})
-        );
-        return ([("content-type", "text/event-stream")], sse).into_response();
-    }
-    Json(json!({
-        "model": body["model"],
-        "choices": [{"message": {"role": "assistant", "content": echo}}],
-        "usage": {"prompt_tokens": 11, "completion_tokens": 7}
-    }))
-    .into_response()
-}
-
-async fn provider_embeddings(
-    State(log): State<Log>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Response {
-    let auth = headers["authorization"].to_str().unwrap().to_string();
-    log.lock().unwrap().push(format!("{auth} {body}"));
-    Json(
-        json!({"data": [{"embedding": [1.0, 0.0, 0.0]}], "model": body["model"],
-        "usage": {"prompt_tokens": 3, "completion_tokens": 0}}),
-    )
-    .into_response()
-}
-
-/// The fake provider's base URL (`…/v1`) and its request log.
-pub async fn provider() -> (String, Log) {
-    let log = Log::default();
-    let app = Router::new()
-        .route("/v1/chat/completions", post(provider_chat))
-        .route("/v1/embeddings", post(provider_embeddings))
-        .with_state(log.clone());
-    (format!("{}/v1", serve(app).await), log)
-}
-
 /// What the fake control plane answers.
 pub struct Plane {
     pub endpoints: BTreeMap<String, Value>,
     pub index: Option<Value>,
+    /// What trace-session answers (None: no traces table).
+    pub traces: Option<Value>,
+    /// The workspace's chat default (ai-functions), and whether the
+    /// control plane mints catalog tokens (catalog-session; phase 15).
+    pub chat_default: Option<String>,
+    pub catalog_session: bool,
+    /// The tables (TableInfo by full name) and metric views (MetricView by
+    /// full name) the catalog shows the caller; anything else is NOT_FOUND.
+    pub tables: BTreeMap<String, Value>,
+    pub metric_views: BTreeMap<String, Value>,
+    /// Q&A space definitions by id, and each principal's level on every
+    /// space (qa-space-session; phase 16).
+    pub spaces: BTreeMap<String, Value>,
+    pub levels: BTreeMap<String, String>,
     pub log: Log,
 }
 
-type Shared = Arc<Mutex<Plane>>;
+pub type Shared = Arc<Mutex<Plane>>;
 
-fn record(p: &Shared, path: &str, headers: &HeaderMap, body: &Value) {
+pub fn record(p: &Shared, path: &str, headers: &HeaderMap, body: &Value) {
     let auth = headers
         .get("authorization")
         .map(|v| v.to_str().unwrap().to_string());
@@ -162,6 +117,23 @@ async fn index_session(
     }
 }
 
+async fn trace_session(
+    State(p): State<Shared>,
+    headers: HeaderMap,
+    Json(b): Json<Value>,
+) -> Response {
+    record(&p, "trace-session", &headers, &b);
+    match p.lock().unwrap().traces.clone() {
+        Some(t) => Json(t).into_response(),
+        None => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error_code": "FAILED_PRECONDITION",
+                "message": "FAILED_PRECONDITION: this serving endpoint has no traces table"})),
+        )
+            .into_response(),
+    }
+}
+
 async fn usage(State(p): State<Shared>, headers: HeaderMap, Json(b): Json<Value>) -> StatusCode {
     record(&p, "usage", &headers, &b);
     StatusCode::NO_CONTENT
@@ -173,6 +145,9 @@ pub async fn control_plane(plane: Shared) -> String {
         .route("/internal/ai/v1/endpoint-session", post(endpoint_session))
         .route("/internal/ai/v1/index-session", post(index_session))
         .route("/internal/ai/v1/usage", post(usage))
+        .route("/internal/ai/v1/trace-session", post(trace_session))
+        .merge(catalog::routes())
+        .merge(qa::routes())
         .with_state(plane);
     serve(app).await
 }
@@ -219,6 +194,16 @@ impl WarehouseEngine for FakeEngine {
     }
 }
 
+/// LakeRows that keep every row (the writer is the adapter's own test).
+#[derive(Default)]
+pub struct FakeRows(pub Mutex<Vec<LakeRow>>);
+
+impl LakeRows for FakeRows {
+    fn push(&self, row: LakeRow) {
+        self.0.lock().unwrap().push(row);
+    }
+}
+
 /// A data token for `principal` in workspace `ws` (account claims set).
 pub fn data_token(principal: Uuid, ws: Uuid) -> String {
     let claims = json!({
@@ -243,28 +228,12 @@ pub struct Harness {
     pub provider_url: String,
     pub fga: Arc<FakeFga>,
     pub engine: Arc<FakeEngine>,
+    pub rows: Arc<FakeRows>,
     pub connection: Uuid,
+    /// A connection to the provider that is down (503).
+    pub flaky: Uuid,
     pub payload_dir: std::path::PathBuf,
     pub http: reqwest::Client,
-}
-
-/// The data plane's secret store under `dir`, where `connection`'s
-/// `api_key` option holds SECRET (as putConnectionSecrets stores it).
-fn provider_keys(dir: &std::path::Path, connection: Uuid) -> StoreKeys {
-    let store_key = SecretKey::parse(&"ab".repeat(32)).unwrap();
-    let store = SecretFiles::new(dir.join("secrets"), &store_key);
-    store
-        .write_now(
-            &Namespace::Connection(connection),
-            API_KEY,
-            SECRET,
-            Stamp {
-                owner: KeyOwner::Account(Uuid::new_v4()),
-                updated_at: 1,
-            },
-        )
-        .unwrap();
-    StoreKeys::new(Some(store))
 }
 
 /// The gateway wired to the fakes; the connection `openai` holds SECRET.
@@ -274,46 +243,35 @@ pub async fn harness(index_rows: Vec<Vec<Value>>) -> Harness {
     let plane = Arc::new(Mutex::new(Plane {
         endpoints: BTreeMap::new(),
         index: None,
+        traces: None,
+        chat_default: None,
+        catalog_session: true,
+        tables: BTreeMap::new(),
+        metric_views: BTreeMap::new(),
+        spaces: BTreeMap::new(),
+        levels: BTreeMap::new(),
         log: plane_log.clone(),
     }));
     let control_url = control_plane(plane.clone()).await;
     let dir = std::env::temp_dir().join(format!("ai-gateway-test-{}", Uuid::new_v4()));
-    let connection = Uuid::new_v4();
-    let keys = provider_keys(&dir, connection);
+    let (connection, flaky) = (Uuid::new_v4(), Uuid::new_v4());
+    let keys = provider_keys(&dir, &[connection, flaky]);
+    let rows = Arc::new(FakeRows::default());
     let fga = Arc::new(FakeFga::default());
     let engine = Arc::new(FakeEngine {
         rows: index_rows,
         sql: Mutex::new(vec![]),
     });
     let http = reqwest::Client::new();
-    let gate = TokenGate::new(DATA_KEY.to_vec());
-    let control = Arc::new(AiChannel::new(
-        http.clone(),
-        &control_url,
-        DATA_KEY.to_vec(),
-    ));
-    let invoke = Arc::new(InvokeService::new(Deps {
-        gate: gate.clone(),
-        authorizer: fga.clone(),
-        control: control.clone(),
-        keys: Arc::new(keys),
-        provider: Arc::new(HttpProvider::new(http.clone())),
-        payloads: Arc::new(PayloadFiles::new(dir.join("payloads"))),
-        clock: system_clock(),
-        roll: Arc::new(|| 42),
-    }));
-    let vector = Arc::new(VectorService::new(VectorDeps {
-        gate,
-        authorizer: fga.clone(),
-        control,
+    let app = wire(Wiring {
+        control_url: &control_url,
+        http: &http,
+        keys,
+        fga: fga.clone(),
         engine: engine.clone(),
-        invoke: invoke.clone(),
-        clock: system_clock(),
-    }));
-    let app = router(
-        Services { invoke, vector },
-        Arc::new(CorsPolicy::parse("").unwrap()),
-    );
+        rows: rows.clone(),
+        payload_dir: dir.join("payloads"),
+    });
     Harness {
         gateway: serve(app).await,
         plane,
@@ -322,7 +280,9 @@ pub async fn harness(index_rows: Vec<Vec<Value>>) -> Harness {
         provider_url,
         fga,
         engine,
+        rows,
         connection,
+        flaky,
         payload_dir: dir.join("payloads"),
         http,
     }
@@ -340,10 +300,18 @@ impl Harness {
         for (k, v) in extra.as_object().unwrap() {
             config[k] = v.clone();
         }
-        let session = json!({
+        let down = self.provider_url.replace("/v1", "/down/v1");
+        let mut session = json!({
             "principal": "ann@example.test", "endpoint_id": id, "name": name, "config": config,
-            "connections": [{"id": self.connection, "name": "openai", "base_url": self.provider_url}]
+            "connections": [{"id": self.connection, "name": "openai", "base_url": self.provider_url},
+                            {"id": self.flaky, "name": "flaky", "base_url": down}]
         });
+        for key in ["groups", "inference"] {
+            if let Some(v) = extra.get(key) {
+                session[key] = v.clone();
+                session["config"].as_object_mut().unwrap().remove(key);
+            }
+        }
         self.plane
             .lock()
             .unwrap()

@@ -60,6 +60,7 @@ describe("routePage", () => {
     const host: ConsoleHost = { kind: "bare" };
     expect(location(page(host, "/"))).toBe("/sign-in");
     expect(page(host, "/sign-in")).toEqual({ type: "next" });
+    expect(page(host, "/sign-in/accounts")).toEqual({ type: "next" });
     for (const path of ["/w/sales", "/w/default/insights", "/account", "/platform", "/platform/accounts"]) {
       expect(page(host, path)).toEqual({ type: "not-found" });
     }

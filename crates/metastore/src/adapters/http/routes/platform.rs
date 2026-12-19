@@ -15,6 +15,9 @@ const VECTOR_INDEXES: &str = "/1.0/lake/vector-search/indexes";
 const VECTOR_INDEX: &str = "/1.0/lake/vector-search/indexes/{name}";
 const VECTOR_INDEX_SYNC: &str = "/1.0/lake/vector-search/indexes/{name}/sync";
 const FEATURE_TABLES: &str = "/1.0/lake/feature-tables";
+const ONLINE_TABLES: &str = "/1.0/lake/online-tables";
+const FEATURE_SPECS: &str = "/1.0/lake/feature-specs";
+const FEATURE_SPEC: &str = "/1.0/lake/feature-specs/{name}";
 const ACCOUNTS: &str = "/1.0/platform/accounts";
 const ACCOUNT: &str = "/1.0/platform/accounts/{id}";
 const DEPLOYMENT_RECORD: &str = "/1.0/platform/deployments/{id}/record";
@@ -115,5 +118,21 @@ pub const ROUTES: &[Route] = &[
     }),
     route("createFeatureTable", "post", FEATURE_TABLES, |f| {
         on(f, lake::ai::create_feature_table)
+    }),
+    // Phase 17 (P17c): online feature serving.
+    route("listOnlineTables", "get", ONLINE_TABLES, |f| {
+        on(f, lake::feature_serving::list_online_tables)
+    }),
+    route("createOnlineTable", "post", ONLINE_TABLES, |f| {
+        on(f, lake::feature_serving::create_online_table)
+    }),
+    route("listFeatureSpecs", "get", FEATURE_SPECS, |f| {
+        on(f, lake::feature_serving::list_feature_specs)
+    }),
+    route("createFeatureSpec", "post", FEATURE_SPECS, |f| {
+        on(f, lake::feature_serving::create_feature_spec)
+    }),
+    route("getFeatureSpec", "get", FEATURE_SPEC, |f| {
+        on(f, lake::feature_serving::get_feature_spec)
     }),
 ];

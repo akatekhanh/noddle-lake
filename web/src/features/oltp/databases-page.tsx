@@ -2,8 +2,10 @@
 
 import { DatabaseZap, Plus } from "lucide-react";
 import { useState } from "react";
-import { Button, Card, DataTable, EmptyState, PageBody, PageHeader, Toolbar, type Column } from "@/components/kit";
-import { formatTimestamp, includesText } from "@/lib/format";
+import { Button, Card, DataTable, PageBody, PageHeader, Toolbar, type Column } from "@/components/kit";
+import { CopyButton, FilterTiles, ListEmpty, NameCell, PrincipalChip, RelativeTime, useListShortcuts } from "@/components/patterns";
+import { isInstanceStopped } from "@/lib/api/endpoints/oltp";
+import { includesText } from "@/lib/format";
 import type { DatabaseInstance } from "@/lib/api/types";
 import { useUrlState } from "@/lib/url-state";
 import { CreateInstanceDialog } from "./instances/create-instance-dialog";
@@ -12,23 +14,54 @@ import { InstanceState } from "./instances/instance-state";
 import { useInstances } from "./queries";
 
 const columns: Column<DatabaseInstance>[] = [
-  { id: "name", header: "Name", flex: true, cell: (row) => <span className="font-medium break-words text-ink">{row.name}</span>, sortValue: (row) => row.name },
+  {
+    id: "name",
+    header: "Name",
+    flex: true,
+    cell: (row) => (
+      <NameCell
+        name={row.name}
+        secondary={
+          <>
+            <span className="font-mono">{row.database}</span>
+            {row.capacity ? <span>{row.capacity}</span> : null}
+            {row.backup_retention_days ? <span>backups {row.backup_retention_days} d</span> : null}
+          </>
+        }
+      />
+    ),
+    sortValue: (row) => row.name,
+  },
   { id: "state", header: "State", cell: (row) => <InstanceState instance={row} />, sortValue: (row) => row.state },
-  { id: "owner", header: "Owner", cell: (row) => row.owner, sortValue: (row) => row.owner, hideBelow: "sm" },
-  { id: "database", header: "Database", cell: (row) => <span className="font-mono text-xs">{row.database}</span>, hideBelow: "md" },
-  { id: "created", header: "Created", numeric: true, cell: (row) => formatTimestamp(row.created_at), sortValue: (row) => row.created_at, hideBelow: "md" },
+  { id: "owner", header: "Owner", cell: (row) => <PrincipalChip name={row.owner} />, sortValue: (row) => row.owner, hideBelow: "sm" },
+  { id: "created", header: "Created", cell: (row) => <RelativeTime ms={row.created_at} />, sortValue: (row) => row.created_at, hideBelow: "md" },
 ];
 
-/** /w/<workspace>/oltp: database instances the caller can use; detail in a slide-over. */
+type View = "available" | "transitioning" | "stopped";
+
+function viewOf(instance: DatabaseInstance): View {
+  if (isInstanceStopped(instance)) return "stopped";
+  return instance.state === "AVAILABLE" ? "available" : "transitioning";
+}
+
+/**
+ * /w/<workspace>/oltp: database instances the caller can use, counted by
+ * state (tiles filter, ?view=), filtered by name or database (?q=); detail
+ * in a slide-over (?drawer=). `n` creates, `/` focuses the filter.
+ */
 export function DatabasesPage() {
   const instances = useInstances();
   const { get, patch } = useUrlState();
   const [creating, setCreating] = useState(false);
+  useListShortcuts({ onNew: () => setCreating(true) });
   const filter = get("q") ?? "";
-  const rows = instances.data?.filter((i) => includesText(i.name, filter));
-  const selected = instances.data?.find((i) => i.name === get("drawer")) ?? null;
+  const view = (["available", "transitioning", "stopped"] as const).find((v) => v === get("view")) ?? null;
+  const all = instances.data;
+  const rows = all?.filter((i) => (includesText(i.name, filter) || includesText(i.database ?? "", filter)) && (!view || viewOf(i) === view));
+  const selected = all?.find((i) => i.name === get("drawer")) ?? null;
+  const count = (v: View) => all?.filter((i) => viewOf(i) === v).length;
   const create = (
-    <Button variant="primary" icon={Plus} onClick={() => setCreating(true)}>
+    <Button variant="primary" icon={Plus} onClick={() => setCreating(true)} aria-keyshortcuts="n">
       Create instance
     </Button>
   );
@@ -41,7 +74,18 @@ export function DatabasesPage() {
         description="Operational Postgres kept in sync with the lake: synced tables copy lake tables in, change feeds bring Postgres changes back."
         actions={create}
       />
-      <Toolbar search={{ value: filter, onChange: (value) => patch({ q: value, page: null }), placeholder: "Filter instances" }} />
+      <FilterTiles<View>
+        aria-label="Instances by state"
+        value={view}
+        onChange={(next) => patch({ view: next, page: null })}
+        tiles={[
+          { value: null, label: "Instances", count: all?.length },
+          { value: "available", label: "Available", count: count("available") },
+          { value: "transitioning", label: "Provisioning or changing", count: count("transitioning") },
+          { value: "stopped", label: "Stopped", count: count("stopped") },
+        ]}
+      />
+      <Toolbar search={{ value: filter, onChange: (value) => patch({ q: value, page: null }), placeholder: "Filter by instance or database name" }} />
       <Card flush>
         <DataTable
           aria-label="Database instances"
@@ -51,17 +95,17 @@ export function DatabasesPage() {
           error={instances.error}
           onRetry={() => void instances.refetch()}
           onRowClick={(row) => patch({ drawer: row.name }, "push")}
+          activeKey={selected?.id ?? null}
+          rowActions={(row) => <CopyButton value={row.id} label={`Copy id of ${row.name}`} />}
           defaultSort={{ id: "name", desc: false }}
           empty={
-            filter ? (
-              <EmptyState kind="no-matches" description={`No instance name contains "${filter}".`} />
-            ) : (
-              <EmptyState
-                kind="no-data"
-                title="No database instances"
-                description="Create an instance, then sync lake tables into it. You see instances you hold CAN_USE on."
-              />
-            )
+            <ListEmpty
+              filtered={Boolean(filter || view)}
+              noun="database instances"
+              onClear={() => patch({ q: null, view: null, page: null })}
+              description="Create an instance, then sync lake tables into it. You see instances you hold CAN_USE on."
+              action={create}
+            />
           }
         />
       </Card>

@@ -1,4 +1,5 @@
 import type { APIRequestContext, Page } from "@playwright/test";
+import { followConsoleHost, onConsolePage } from "./console-hosts";
 import { adminPrincipal, METASTORE } from "./helpers";
 
 // The dev personas' workspace (dev/seed-personas.sh) on its own host. With
@@ -28,12 +29,19 @@ export async function useWorkspaceHost(request: APIRequestContext, baseURL: stri
   origin ||= await workspaceOrigin(request, baseURL ?? "http://localhost:3470");
 }
 
-/** Signs a dev persona in on the workspace host. */
+/**
+ * Signs a dev persona (of the dev account) in on the workspace host, with
+ * the static development form (LAKE_WEB_DEV_SIGN_IN=1; real users sign in
+ * through the identity provider).
+ */
 export async function signInPersona(page: Page, principal: string) {
+  // Another persona's session on this host would be kept: start from none.
+  await page.context().clearCookies();
   await page.goto(`${origin}/sign-in`);
-  await page.getByRole("button", { name: new RegExp(`^${principal} `) }).first().click();
-  await page.getByRole("button", { name: /^Sign in/ }).click();
-  await page.waitForURL((url) => !url.pathname.startsWith("/sign-in"));
+  await page.getByLabel("Principal name").fill(principal);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await page.waitForURL(onConsolePage);
+  followConsoleHost(page);
 }
 
 /** An absolute URL of a workspace page on the workspace's host. */

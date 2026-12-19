@@ -14,7 +14,9 @@ pub use specs::{NewObject, ObjectUpdate, SpecRequest};
 
 use std::sync::Arc;
 
-use lake_kernel::application::{AppError, AppResult, Missing, PageCursor, PageRequest, subjects};
+use lake_kernel::application::{
+    AppError, AppResult, Guard, Missing, PageCursor, PageRequest, subjects,
+};
 use lake_kernel::domain::tuple::{object, user};
 use lake_kernel::domain::{AuthzKind, Principal, PrincipalName, RelationTuple, TupleOp};
 
@@ -157,7 +159,7 @@ pub async fn resolve_object(
 
 #[derive(Clone)]
 pub struct ObjectService {
-    core: Arc<Core>,
+    pub(in crate::application) core: Arc<Core>,
 }
 
 impl ObjectService {
@@ -175,7 +177,18 @@ impl ObjectService {
         page: PageRequest,
     ) -> AppResult<(Vec<UcObject>, Option<String>)> {
         let g = self.core.guard(ops_of(kind)?.list, p).await?;
-        let mut uow = self.core.begin(p.tenant).await?;
+        self.list_in(&g, kind, (catalog, schema), page).await
+    }
+
+    /// list* after the guard.
+    pub(in crate::application) async fn list_in(
+        &self,
+        g: &Guard<'_>,
+        kind: SecurableKind,
+        (catalog, schema): (Option<&str>, Option<&str>),
+        page: PageRequest,
+    ) -> AppResult<(Vec<UcObject>, Option<String>)> {
+        let mut uow = self.core.begin(g.principal().tenant).await?;
         // Models list across catalogs; volumes and functions need a schema.
         let spans = kind == SecurableKind::RegisteredModel;
         let scope = match (in_schema(kind), catalog, schema) {
@@ -219,19 +232,37 @@ impl ObjectService {
                 .list_objects(kind, scope, cur.after(), n)
                 .await?;
             let ids: Vec<_> = batch.iter().map(|o| o.id).collect();
-            let ok = access::visible(&g, AccessPath::BrowseMetadata, kind, &ids).await?;
+            let ok = access::visible(g, AccessPath::BrowseMetadata, kind, &ids).await?;
             cur.absorb(batch, ok, n, key);
         }
         Ok(cur.finish())
     }
 
-    /// One object; NOT_FOUND when the caller may not read its metadata.
+    /// One object; NOT_FOUND when the caller may not read its metadata
+    /// (PERMISSION_DENIED from a workspace its isolated catalog is not
+    /// bound to, as getTable).
     pub async fn get(&self, p: &Principal, kind: SecurableKind, name: &str) -> AppResult<UcObject> {
         let g = self.core.guard(ops_of(kind)?.get, p).await?;
-        let mut uow = self.core.begin(p.tenant).await?;
-        let (o, _) = resolve_object(uow.as_mut(), kind, name).await?;
-        if !access::permits(&g, AccessPath::BrowseMetadata, Target::of(kind, o.id)).await? {
-            return Err(missing(kind, name));
+        self.get_in(&g, kind, name).await
+    }
+
+    /// get* after the guard.
+    pub(in crate::application) async fn get_in(
+        &self,
+        g: &Guard<'_>,
+        kind: SecurableKind,
+        name: &str,
+    ) -> AppResult<UcObject> {
+        let mut uow = self.core.begin(g.principal().tenant).await?;
+        let (o, catalog) = resolve_object(uow.as_mut(), kind, name).await?;
+        if !access::permits(g, AccessPath::BrowseMetadata, Target::of(kind, o.id)).await? {
+            let hidden = missing(kind, name);
+            return Err(match &catalog {
+                Some(c) => {
+                    super::catalogs::unbrowsable(uow.as_mut(), g.principal(), c, hidden).await?
+                }
+                None => hidden,
+            });
         }
         Ok(o)
     }

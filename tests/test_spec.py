@@ -262,7 +262,7 @@ HEX = re.compile(r"#[0-9A-Fa-f]{6}\b|#[0-9A-Fa-f]{3}\b")
 def test_web_uses_only_palette_colors(architecture):
     """P-UI-01: once the web app exists, every hex color in it is a palette token."""
     ui = architecture["ui"]
-    assert set(ui["roles"]["neutral"] + ui["roles"]["accent"] + ui["roles"]["error"]) == set(ui["palette"])
+    assert set(ui["roles"]["neutral"] + ui["roles"]["accent"] + ui["roles"]["error"] + ui["roles"].get("object", []) + ui["roles"].get("chart", [])) == set(ui["palette"])
     allowed = {v.lower() for v in ui["palette"].values()}
     roots = [root for root in ui["web_roots"] if (REPO / root).exists()]
     if not roots:

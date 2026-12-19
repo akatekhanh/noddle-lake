@@ -1,6 +1,6 @@
 "use client";
 
-import { Select, StatusPill } from "@/components/kit";
+import { Combobox, Select, StatusPill } from "@/components/kit";
 import { useCatalogPages } from "@/features/catalog/paging";
 import type { Compute, ComputeState } from "@/lib/api/endpoints/compute";
 import { usePickerSchemas } from "../queries";
@@ -54,6 +54,8 @@ type Props = {
 
 export function TargetBar({ tab, target, warehouses, onChange }: Props) {
   // Loaded catalog pages (shared with the side panel, whose "Load more" adds to them), plus the tab's own.
+  // listCatalogs has no name filter (openapi listCatalogs), so the picker searches the loaded pages
+  // and loads further ones on demand: scrolling to the end, "Load more", or a search with few matches.
   const catalogs = useCatalogPages();
   const catalogNames = [...new Set([...(catalogs.rows ?? []).map((c) => c.name), ...(tab.catalog ? [tab.catalog] : [])])];
   const schemas = usePickerSchemas(tab.catalog);
@@ -76,17 +78,22 @@ export function TargetBar({ tab, target, warehouses, onChange }: Props) {
           placeholder={warehouses ? "Pick a warehouse" : "Loading warehouses..."}
           options={targetOptions}
         />
-        <Select
+        <Combobox
           aria-label="Catalog"
           size="sm"
+          noun="catalogs"
           value={tab.catalog || NONE}
           disabled={marts}
           onValueChange={(value) => onChange({ catalog: value === NONE ? "" : value, schema: "" })}
           options={[{ value: NONE, label: "No default catalog" }, ...catalogNames.map((name) => ({ value: name, label: name }))]}
+          hasMore={catalogs.hasMore}
+          loadingMore={catalogs.isFetchingNextPage}
+          onLoadMore={catalogs.loadMore}
         />
-        <Select
+        <Combobox
           aria-label="Schema"
           size="sm"
+          noun="schemas"
           value={tab.schema || NONE}
           disabled={marts || tab.catalog === ""}
           onValueChange={(value) => onChange({ schema: value === NONE ? "" : value })}

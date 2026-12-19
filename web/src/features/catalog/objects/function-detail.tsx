@@ -1,6 +1,5 @@
 "use client";
 
-import { SquareFunction } from "lucide-react";
 import { Card, TabPanel } from "@/components/kit";
 import { PermissionsPanel } from "@/features/permissions/permissions-panel";
 import { fullName } from "../paths";
@@ -22,7 +21,6 @@ export function FunctionDetail({ catalog, schema, fn }: { catalog: string; schem
       catalog={catalog}
       schema={schema}
       name={fn}
-      icon={SquareFunction}
       query={info}
       privilege="EXECUTE (or READ METADATA), with USE SCHEMA and USE CATALOG"
       tabs={TABS}

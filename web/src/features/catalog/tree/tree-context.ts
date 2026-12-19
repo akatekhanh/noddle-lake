@@ -11,6 +11,11 @@ import type { TreeNodeInfo } from "./tree-node";
  */
 export type TreeMode = "explore" | "sql";
 
+/** Loaded nodes with a filter match below them (catalog names, "catalog.schema" names). */
+export type TreeHits = { catalogs: ReadonlySet<string>; schemas: ReadonlySet<string> };
+
+export const NO_HITS: TreeHits = { catalogs: new Set(), schemas: new Set() };
+
 export type TreeState = {
   mode: TreeMode;
   isExpanded: (id: string) => boolean;
@@ -19,6 +24,8 @@ export type TreeState = {
   filter: string;
   /** The filter's dotted parts ("demo.sales" -> [demo, sales]) when it names a path, else null. */
   path: string[] | null;
+  /** Loaded nodes whose descendants match a plain filter. */
+  hits: TreeHits;
   selectedId: string | null;
   /** Opens a node's page (explore mode, or "Open in Catalog explorer"). */
   navigate: (href: string) => void;
@@ -29,6 +36,11 @@ export type TreeState = {
   /** Adds a node to the Recent section (opened in explore, inserted in sql). */
   remember: (node: TreeNodeInfo) => void;
   copy: (text: string) => void;
+  /** Pinned catalogs (per user and workspace). */
+  isPinned: (catalog: string) => boolean;
+  togglePin: (node: TreeNodeInfo) => void;
+  /** The SQL editor's link for a table's sample query (explore mode's "Query in SQL editor"). */
+  queryHref?: (fullName: string) => string;
 };
 
 export const TreeContext = createContext<TreeState | null>(null);
@@ -44,6 +56,7 @@ export const nodeId = {
   schema: (catalog: string, schema: string) => `s:${catalog}.${schema}`,
   table: (catalog: string, schema: string, table: string) => `t:${catalog}.${schema}.${table}`,
   object: (kind: string, catalog: string, schema: string, name: string) => `${kind}:${catalog}.${schema}.${name}`,
+  folder: (kind: string, catalog: string, schema: string) => `f:${kind}:${catalog}.${schema}`,
   column: (table: string, column: string) => `col:${table}.${column}`,
 };
 
@@ -66,4 +79,30 @@ export function visibleUnder(tree: Pick<TreeState, "filter" | "path">, level: nu
 /** Kept for callers of the old name: a plain-filter visibility check. */
 export function visibleUnderFilter(name: string, filter: string, expanded: boolean): boolean {
   return visibleUnder({ filter, path: null }, 1, name, expanded);
+}
+
+/** A node's standing under the filter: shown or not, and whether its children are shown whole. */
+export type Reach = { visible: boolean; under: boolean };
+
+export const OPEN_REACH: Reach = { visible: true, under: false };
+
+/**
+ * Filter reach of a node at `level` (1 catalog, 2 schema, 3 object):
+ * - no filter: everything shows;
+ * - dotted path: part by part (visibleUnder);
+ * - plain filter: the node shows when its name matches, a loaded
+ *   descendant matches (`hit`), or an ancestor matched (`under`) - so
+ *   expanding a matching catalog lists all its schemas.
+ */
+export function reach(tree: Pick<TreeState, "filter" | "path">, level: number, name: string, under: boolean, hit: boolean): Reach {
+  if (tree.filter === "") return OPEN_REACH;
+  if (tree.path) return { visible: visibleUnder(tree, level, name, false), under: false };
+  const matched = name.toLowerCase().includes(tree.filter);
+  return { visible: under || matched || hit, under: under || matched };
+}
+
+/** The parent path shown next to a filter match ("demo.sales" for demo.sales.orders). */
+export function parentPath(fullName: string): string {
+  const at = fullName.lastIndexOf(".");
+  return at > 0 ? fullName.slice(0, at) : "";
 }

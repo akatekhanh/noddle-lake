@@ -17,7 +17,7 @@ test("account admin manages workspaces, groups and sees the data plane", async (
 
   await signIn(page, admin);
   await page.waitForURL("**/account/workspaces");
-  await page.getByRole("searchbox", { name: "Filter workspaces" }).fill(workspace);
+  await page.getByRole("searchbox", { name: "Filter by name or host label" }).fill(workspace);
   const row = page.getByRole("row", { name: new RegExp(workspace) });
   await expect(row).toBeVisible();
   await areaShot(page, testInfo, "account", "01-workspaces");
@@ -39,7 +39,7 @@ test("account admin manages workspaces, groups and sees the data plane", async (
   await expect(page.getByRole("heading", { name: "Identity", level: 1 })).toBeVisible();
   await page.getByRole("tab", { name: "Groups" }).click();
   await page.getByRole("button", { name: "Create group" }).click();
-  await page.getByLabel("Name").fill(group);
+  await page.getByRole("textbox", { name: "Name", exact: true }).fill(group);
   await page.getByRole("button", { name: "Create", exact: true }).click();
   const groupPanel = page.getByRole("dialog", { name: group });
   await groupPanel.getByLabel("User").fill(`bob_${suffix}`);
@@ -73,8 +73,8 @@ test("a workspace syncs a lake table into a database instance and explains acces
   // Databases: create an instance and wait for its provisioning job.
   await page.goto(`/w/${workspace}/oltp`);
   await expect(page.getByRole("heading", { name: "Databases", level: 1 })).toBeVisible();
-  await page.getByRole("button", { name: "Create instance" }).click();
-  await page.getByLabel("Name").fill(instance);
+  await page.getByRole("button", { name: "Create instance" }).first().click();
+  await page.getByRole("textbox", { name: "Name", exact: true }).fill(instance);
   await page.getByRole("button", { name: "Create", exact: true }).click();
   const panel = page.getByRole("dialog", { name: instance });
   await expect(panel.getByText(/Queued|Provisioning/).first()).toBeVisible();

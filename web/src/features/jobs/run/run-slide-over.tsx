@@ -53,7 +53,7 @@ export function RunSlideOver({ id, onClose }: Props) {
           ) : null}
         </Tabs>
       ) : job.error ? (
-        <QueryFailure error={job.error} onRetry={() => void job.refetch()} what="run" privilege="CAN_VIEW on the job" />
+        <QueryFailure error={job.error} onRetry={() => void job.refetch()} what="run" privilege="CAN_VIEW" securable="this job" />
       ) : (
         <div className="flex flex-col gap-2">
           <Skeleton className="h-5 w-1/2" />

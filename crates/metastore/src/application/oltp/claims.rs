@@ -88,6 +88,9 @@ pub struct InternalSpec {
     pub stream_ingest: Option<crate::application::stream::StreamIngestSpec>,
     /// ADR-039: a workspace_purge job's spec (agent.proto WorkspacePurge).
     pub workspace_purge: Option<crate::ports::purge::WorkspacePurge>,
+    /// Phase 17: an evaluation job's spec as JSON (agent.proto JobSpec.sql,
+    /// as vector_sync did before it had a message).
+    pub evaluation: Option<String>,
 }
 
 /// Outcome of rebuilding an internal job's spec at claim time.
@@ -159,6 +162,13 @@ pub async fn rebuild(core: &Core, job: &Job, account: Uuid) -> AppResult<Rebuilt
             // spec's data token to it (a rolled-back record answers 401).
             let rebuilt =
                 crate::application::ai::sync::rebuild(core, uow.as_mut(), job, account).await?;
+            uow.commit().await?;
+            Ok(rebuilt)
+        }
+        JobKind::Evaluation => {
+            // The run-as principal's name is committed for the AI gateway too.
+            let rebuilt =
+                crate::application::ai::evaluation::job::rebuild(uow.as_mut(), job).await?;
             uow.commit().await?;
             Ok(rebuilt)
         }

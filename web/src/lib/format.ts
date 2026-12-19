@@ -44,3 +44,45 @@ export function formatRelative(ms: number | null | undefined, now: number): stri
   if (hours < 24) return `${hours} h ago`;
   return `${Math.floor(hours / 24)} d ago`;
 }
+
+/** Exact local date and time with seconds, for tooltips next to relative times. */
+export function formatAbsolute(ms: number | null | undefined): string {
+  if (ms === null || ms === undefined) return "-";
+  return new Date(ms).toLocaleString(undefined, {
+    year: "numeric",
+    month: "short",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+}
+
+/** Byte size in binary units: "512 B", "1.5 KiB", "20 MiB". */
+export function formatBytes(bytes: number | null | undefined): string {
+  if (bytes === null || bytes === undefined || !Number.isFinite(bytes) || bytes < 0) return "-";
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return unit === 0 ? `${value} ${units[0]}` : `${value < 10 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`;
+}
+
+/** Share as a whole percent ("0 %" when the total is zero). */
+export function formatPercent(part: number, total: number): string {
+  if (total <= 0) return "0 %";
+  return `${Math.round((part / total) * 100)} %`;
+}
+
+/** Counts per key: countBy(jobs, (j) => j.status). */
+export function countBy<T, K extends string>(rows: readonly T[], key: (row: T) => K): Partial<Record<K, number>> {
+  const counts: Partial<Record<K, number>> = {};
+  for (const row of rows) {
+    const k = key(row);
+    counts[k] = (counts[k] ?? 0) + 1;
+  }
+  return counts;
+}

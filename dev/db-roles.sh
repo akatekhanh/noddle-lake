@@ -2,13 +2,16 @@
 # Brings an existing dev control-plane volume to the roles a fresh one gets
 # from dev/postgres-init.sql (ADR-036 default; DB1): creates or updates
 # lake_owner, lake_migrator, lake_app, lake_scheduler, lake_platform,
-# lake_purger and openfga_owner, gives the logins LOGIN with their .env
-# passwords (LAKE_PG_{MIGRATOR,APP,SCHEDULER,PLATFORM,PURGER,OPENFGA}_PASSWORD;
-# dev/bootstrap.sh --write generates missing ones), hands every metastore*
-# database and its objects to lake_owner and database openfga and its
-# objects to openfga_owner, gives lake_purger its grants and policies where
-# migration 0033 is applied (lake_purger_cover()), and points OpenFGA at
-# openfga_owner (LAKE_OPENFGA_DATASTORE_URI in .env).
+# lake_purger, openfga_owner and keycloak_owner, gives the logins LOGIN with
+# their .env passwords
+# (LAKE_PG_{MIGRATOR,APP,SCHEDULER,PLATFORM,PURGER,OPENFGA,KEYCLOAK}_PASSWORD;
+# dev/bootstrap.sh --write generates missing ones), creates database
+# keycloak (ADR-016) when missing, hands every metastore* database and its
+# objects to lake_owner, database openfga and its objects to openfga_owner
+# and database keycloak and its objects to keycloak_owner, gives lake_purger
+# its grants and policies where migration 0033 is applied
+# (lake_purger_cover()), and points OpenFGA at openfga_owner
+# (LAKE_OPENFGA_DATASTORE_URI in .env).
 # Idempotent.
 #
 #   dev/db-roles.sh [--check]
@@ -29,7 +32,7 @@ CHECK=0
 for arg in "$@"; do
   case "$arg" in
     --check) CHECK=1 ;;
-    -h | --help) sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h | --help) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown argument $arg (see dev/db-roles.sh --help)" ;;
   esac
 done
@@ -43,11 +46,11 @@ CID=$(setting LAKE_PG_CONTAINER)
 su_psql() { docker exec -i "$CID" psql -X -q -v ON_ERROR_STOP=1 -U "$SUPERUSER" "$@"; }
 su_value() { su_psql -At -d "${2:-postgres}" -c "$1"; }
 
-ROLES="lake_owner lake_migrator lake_app lake_scheduler lake_platform lake_purger openfga_owner"
+ROLES="lake_owner lake_migrator lake_app lake_scheduler lake_platform lake_purger openfga_owner keycloak_owner"
 PASSWORD_KEYS="LAKE_PG_MIGRATOR_PASSWORD LAKE_PG_APP_PASSWORD LAKE_PG_SCHEDULER_PASSWORD
-LAKE_PG_PLATFORM_PASSWORD LAKE_PG_PURGER_PASSWORD LAKE_PG_OPENFGA_PASSWORD"
+LAKE_PG_PLATFORM_PASSWORD LAKE_PG_PURGER_PASSWORD LAKE_PG_OPENFGA_PASSWORD LAKE_PG_KEYCLOAK_PASSWORD"
 DBS=$(su_value "SELECT datname FROM pg_database WHERE datname ~ '^metastore(_[a-z0-9_]+)?\$' AND datallowconn ORDER BY 1")
-for db in $DBS openfga; do
+for db in $DBS openfga keycloak; do
   # Plain identifiers only (they are interpolated into \connect).
   case "$db" in *[!a-z0-9_]*) die "unexpected database name" ;; esac
 done
@@ -80,6 +83,7 @@ for db in $DBS; do
   say "database $db: owner $owner, migration $migrated, objects not owned by lake_owner: $(foreign_objects "$db" lake_owner)"
 done
 say "database openfga: owner $(su_value "SELECT datdba::regrole FROM pg_database WHERE datname = 'openfga'")"
+say "database keycloak: owner $(su_value "SELECT datdba::regrole FROM pg_database WHERE datname = 'keycloak'")"
 say "LAKE_OPENFGA_DATASTORE_URI in .env: $([ -n "$(setting LAKE_OPENFGA_DATASTORE_URI)" ] && echo yes || echo no)"
 if [ "$CHECK" = 1 ]; then
   say "check only: nothing changed"
@@ -97,11 +101,13 @@ LAKE_PG_MIGRATOR_PASSWORD=$(setting LAKE_PG_MIGRATOR_PASSWORD) \
   LAKE_PG_PLATFORM_PASSWORD=$(setting LAKE_PG_PLATFORM_PASSWORD) \
   LAKE_PG_PURGER_PASSWORD=$(setting LAKE_PG_PURGER_PASSWORD) \
   LAKE_PG_OPENFGA_PASSWORD=$(setting LAKE_PG_OPENFGA_PASSWORD) \
+  LAKE_PG_KEYCLOAK_PASSWORD=$(setting LAKE_PG_KEYCLOAK_PASSWORD) \
   docker exec -i -e LAKE_PG_MIGRATOR_PASSWORD -e LAKE_PG_APP_PASSWORD -e LAKE_PG_SCHEDULER_PASSWORD \
-  -e LAKE_PG_PLATFORM_PASSWORD -e LAKE_PG_PURGER_PASSWORD -e LAKE_PG_OPENFGA_PASSWORD "$CID" \
+  -e LAKE_PG_PLATFORM_PASSWORD -e LAKE_PG_PURGER_PASSWORD -e LAKE_PG_OPENFGA_PASSWORD \
+  -e LAKE_PG_KEYCLOAK_PASSWORD "$CID" \
   psql -X -q -v ON_ERROR_STOP=1 -U "$SUPERUSER" -d postgres < "$ROOT/dev/postgres-init.sql"
 
-step "objects -> lake_owner (metastore databases), openfga_owner (openfga)"
+step "objects -> lake_owner (metastore databases), openfga_owner (openfga), keycloak_owner (keycloak)"
 # One psql session: \connect to each database, then the adopt block.
 {
   for db in $DBS; do
@@ -110,11 +116,14 @@ step "objects -> lake_owner (metastore databases), openfga_owner (openfga)"
   done
   printf '\\connect openfga\n\\set owner openfga_owner\n'
   cat "$ROOT/dev/db-adopt.sql"
+  printf '\\connect keycloak\n\\set owner keycloak_owner\n'
+  cat "$ROOT/dev/db-adopt.sql"
 } | su_psql -d postgres
 for db in $DBS; do
   say "$db: objects not owned by lake_owner: $(foreign_objects "$db" lake_owner)"
 done
 say "openfga: objects not owned by openfga_owner: $(foreign_objects openfga openfga_owner)"
+say "keycloak: objects not owned by keycloak_owner: $(foreign_objects keycloak keycloak_owner)"
 
 step "lake_purger grants and policies (migration 0033, lake_purger_cover())"
 for db in $DBS; do
@@ -146,4 +155,5 @@ say "LAKE_OPENFGA_DATASTORE_URI written (openfga_owner)"
 
 step "next"
 say "recreate OpenFGA on its own login: docker compose -f dev/compose.yaml --env-file .env up -d openfga-migrate openfga"
+say "start Keycloak on its own login: docker compose -f dev/compose.yaml --env-file .env up -d keycloak mailpit"
 say "start the stack on the service logins: dev/up.sh (the metastore log shows no ADR-036 fallback warning)"

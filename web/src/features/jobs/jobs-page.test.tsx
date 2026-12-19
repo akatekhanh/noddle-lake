@@ -137,4 +137,30 @@ describe("JobsPage", () => {
     expect(await within(panel).findByRole("button", { name: "Cancel run" })).toBeInTheDocument();
     expect(within(panel).getByRole("tab", { name: "Permissions" })).toBeInTheDocument();
   });
+
+  it("counts the latest runs per state and narrows the page by kind and run-as", async () => {
+    seedJob({ status: "failed", error: "boom\ntrace", attempt: 3, finished_at: 5 });
+    seedJob({ status: "succeeded", attempt: 1, finished_at: 9, kind: "serve_copy", owner: "carl", payload: { target_table: "m1" } });
+    const { user } = renderWithProviders(<JobsPage />, { url: URL });
+    const tiles = await screen.findByRole("group", { name: "Runs by state" });
+    expect(await within(tiles).findByRole("button", { name: /Failed\s*1/ })).toBeInTheDocument();
+    expect(within(tiles).getByRole("button", { name: /All runs\s*2/ })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText("boom")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /Mart copy/ }));
+    expect(currentUrl().searchParams.get("kind")).toBe("serve_copy");
+    expect(screen.getAllByRole("row")).toHaveLength(2);
+    await user.click(screen.getByRole("button", { name: "Run as me" }));
+    expect(currentUrl().searchParams.get("mine")).toBe("1");
+    expect(await screen.findByText("No matches")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Clear filters" }));
+    expect(currentUrl().searchParams.get("kind")).toBeNull();
+    expect(screen.getAllByRole("row")).toHaveLength(3);
+  });
+
+  it("opens the submit dialog with the n key", async () => {
+    const { user } = renderWithProviders(<JobsPage />, { url: URL });
+    await screen.findByText("No runs yet");
+    await user.keyboard("n");
+    expect(screen.getByRole("dialog", { name: "Submit SQL job" })).toBeInTheDocument();
+  });
 });

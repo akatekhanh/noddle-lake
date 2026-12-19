@@ -261,6 +261,12 @@ pub const ROUTES9: &[Route] = &[
         |f| on(f, uc::objects::create_version),
     ),
     route(
+        "createAgentVersion",
+        "post",
+        "/2.1/unity-catalog/models/{full_name}/agent-versions",
+        |f| on(f, uc::objects::create_agent_version),
+    ),
+    route(
         "setRegisteredModelAlias",
         "put",
         "/2.1/unity-catalog/models/{full_name}/aliases/{alias}",

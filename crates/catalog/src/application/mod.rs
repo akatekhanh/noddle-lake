@@ -5,6 +5,7 @@
 
 pub mod access;
 pub mod bindings;
+pub mod browse;
 pub mod catalog_drop;
 pub mod catalogs;
 pub mod credentials;
@@ -12,6 +13,7 @@ pub mod foreign;
 pub mod foreign_listing;
 pub mod foreign_managed;
 pub mod iceberg;
+pub mod metric_views;
 pub mod objects;
 pub mod permissions;
 pub mod policies;
@@ -109,6 +111,8 @@ pub struct CatalogServices {
     pub iceberg: iceberg::IcebergService,
     pub policies: policies::PolicyService,
     pub objects: objects::ObjectService,
+    /// Metric views (phase 15).
+    pub metric_views: metric_views::MetricViewService,
 }
 
 impl CatalogServices {
@@ -123,6 +127,7 @@ impl CatalogServices {
             credentials: credentials::CredentialService::new(core.clone()),
             iceberg: iceberg::IcebergService::new(core.clone()),
             policies: policies::PolicyService::new(core.clone()),
+            metric_views: metric_views::MetricViewService::new(core.clone()),
             objects: objects::ObjectService::new(core),
         }
     }

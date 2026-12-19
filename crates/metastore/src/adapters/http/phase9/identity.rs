@@ -31,9 +31,28 @@ fn user_json(u: &ScimUser, admins: &AdminSet) -> Value {
         "id": u.id.to_string(),
         "userName": u.user_name,
         "displayName": u.display_name,
+        "emails": emails_json(u.email.as_deref()),
         "active": u.active,
         "roles": roles_json(admin),
     })
+}
+
+/// SCIM `emails`: the stored email as the primary one (migration 0036).
+fn emails_json(email: Option<&str>) -> Value {
+    match email {
+        Some(e) => json!([{ "value": e, "primary": true }]),
+        None => json!([]),
+    }
+}
+
+/// The primary (else the first) address of a SCIM `emails` value.
+fn primary_email(value: &Value) -> Option<String> {
+    let all = value.as_array()?;
+    all.iter()
+        .find(|e| e["primary"].as_bool() == Some(true))
+        .or_else(|| all.first())
+        .and_then(|e| e["value"].as_str())
+        .map(str::to_string)
 }
 
 fn sp_json(sp: &ServicePrincipal, admins: &AdminSet) -> Value {
@@ -92,6 +111,9 @@ pub struct ResourceBody {
     application_id: Option<Uuid>,
     #[serde(default)]
     active: Option<bool>,
+    /// SCIM `emails` (users only): the primary address is kept.
+    #[serde(default)]
+    emails: Option<Value>,
 }
 
 /// ScimPatchOp: replace/add of displayName and active, by path or value;
@@ -146,6 +168,7 @@ fn patch_change(b: &PatchOp) -> Result<UserChange, ScimError> {
                 "displayName" => c.display_name = value.as_str().map(str::to_string),
                 "active" => c.active = value.as_bool(),
                 "userName" => c.user_name = value.as_str().map(str::to_string),
+                "emails" => c.email = Some(primary_email(&value).unwrap_or_default()),
                 other => return Err(bad(format!("path {other} cannot be changed"))),
             }
         }
@@ -174,6 +197,7 @@ pub async fn create_user(
         user_name: b.user_name,
         display_name: b.display_name,
         active: b.active,
+        email: b.emails.as_ref().and_then(primary_email),
     };
     let u = s.services.identity.create_user(&p, req).await?;
     let admins = s.services.identity.admin_set(&p).await?;
@@ -191,7 +215,7 @@ pub async fn get_user(
 }
 
 fn has_fields(c: &UserChange) -> bool {
-    c.user_name.is_some() || c.display_name.is_some() || c.active.is_some()
+    c.user_name.is_some() || c.display_name.is_some() || c.active.is_some() || c.email.is_some()
 }
 
 /// Fields first, then the role: a caller may drop its own account_admin

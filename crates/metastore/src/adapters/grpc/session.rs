@@ -15,7 +15,7 @@ use super::proto::agent_message::Body as In;
 use super::proto::control_message::Body as Out;
 use super::proto::{
     AgentMessage, CancelJob, ClaimJob, CompleteJob, ControlMessage, FailJob, Heartbeat, Hello,
-    JobOffer, LeaseRenewed, Welcome,
+    JobOffer, JobProgress, LeaseRenewed, Welcome,
 };
 use super::registry::{AgentRegistry, Introduction};
 
@@ -258,11 +258,7 @@ impl Session {
             Some(In::Claim(c)) => self.on_claim(c).await,
             Some(In::Complete(c)) => self.on_complete(c).await,
             Some(In::Fail(f)) => self.on_fail(f).await,
-            Some(In::Progress(p)) => {
-                // Progress only logs; a stale attempt's is noise.
-                tracing::debug!(agent = %self.agent, job = %p.job_id, attempt = p.attempt, fraction = p.fraction, "progress");
-                Ok(())
-            }
+            Some(In::Progress(p)) => self.on_progress(p).await,
             Some(In::Hello(h)) => {
                 self.on_hello(h);
                 Ok(())
@@ -281,6 +277,18 @@ impl Session {
             }
             None => Ok(()),
         }
+    }
+
+    /// Progress only logs, except a sql job's AI counts (phase 14), kept
+    /// for the job; a stale attempt's is noise.
+    async fn on_progress(&self, p: JobProgress) -> AppResult<()> {
+        tracing::debug!(agent = %self.agent, job = %p.job_id, attempt = p.attempt, fraction = p.fraction, "progress");
+        if let Some(ai) = p.ai {
+            self.scheduler
+                .ai_progress(&self.agent, &p.job_id, p.attempt, wire::ai_usage(ai))
+                .await?;
+        }
+        Ok(())
     }
 
     async fn on_heartbeat(&mut self, h: Heartbeat) -> AppResult<()> {

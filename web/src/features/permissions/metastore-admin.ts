@@ -9,7 +9,8 @@ import { holdsPrivilege } from "./privileges";
  * metastore. Admin when an effective privilege comes from METASTORE_ADMIN,
  * or when `owner` (if known) is the caller or one of the caller's groups.
  * `known` is false until the effective permissions load; the server checks
- * every call regardless.
+ * every call regardless. `checking` is true while that answer is pending
+ * (never for an unknown metastore id or a failed call).
  */
 export function useMetastoreStanding(metastoreId: string | null, owner: string | null = null) {
   const { principal } = useSession();
@@ -19,6 +20,7 @@ export function useMetastoreStanding(metastoreId: string | null, owner: string |
   const viaOwner = owner !== null && (owner === principal || (groups.data ?? []).includes(owner));
   return {
     known: effective.isSuccess,
+    checking: metastoreId !== null && effective.isPending,
     isAdmin: viaSource || viaOwner,
     canCreateCatalog: holdsPrivilege(effective.data, "CREATE CATALOG"),
   };

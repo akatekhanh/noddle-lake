@@ -7,8 +7,12 @@ use super::query::{NO_SELECT, UNAVAILABLE_MESSAGE};
 use super::statements::Inner;
 use crate::domain::engine_text::scrub;
 use crate::domain::profile;
+use crate::domain::refusal::{RefusedSecurable, refused_table};
 use crate::domain::statements::{Failure, StatementRecord};
-use crate::ports::warehouse::{EngineFailure, EngineOutput, EngineRun, WarehouseSession};
+use crate::ports::warehouse::{
+    AiSession, EngineFailure, EngineOutput, EngineRun, WarehouseSession,
+};
+use lake_worker::ai_sql;
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 use uuid::Uuid;
@@ -27,20 +31,44 @@ pub(super) struct Runner {
 /// records only the business-spec copy (copy.permission_denied_select) -
 /// the engine's text names internal URLs - and a statement's own mistake
 /// keeps its explanation without internal addresses. The engine's text goes
-/// to the log.
-pub(super) fn failure(id: Uuid, e: EngineFailure) -> Failure {
+/// to the log. A catalog refusal also names the table of `tables` (what the statement
+/// reads) it was about, when that can be told (G1,
+/// domain::refusal::refused_table).
+pub(super) fn failure(id: Uuid, e: EngineFailure, tables: &[String]) -> Failure {
+    if let Some(f) = ai_failure(id, &e) {
+        return f;
+    }
     match e {
-        EngineFailure::PermissionDenied(detail) => refused(id, &detail),
+        EngineFailure::PermissionDenied(detail) => refused(id, &detail, tables),
         EngineFailure::Query(detail) => mistake(id, &detail),
         EngineFailure::Cancelled => Failure::new("CANCELLED", "cancelled"),
         EngineFailure::Unavailable(m) => unavailable(&m),
     }
 }
 
-/// A grant or policy refusal: the copy only, the engine's text to the log.
-fn refused(id: Uuid, detail: &str) -> Failure {
+/// An AI function's failure (phase 14) keeps its own message - our text
+/// (`CODE: function: detail`, endpoint named, no address) - and code.
+fn ai_failure(id: Uuid, e: &EngineFailure) -> Option<Failure> {
+    let detail = match e {
+        EngineFailure::PermissionDenied(d)
+        | EngineFailure::Query(d)
+        | EngineFailure::Unavailable(d) => d,
+        EngineFailure::Cancelled => return None,
+    };
+    let (code, message) = ai_sql::public(detail)?;
+    tracing::info!(statement = %id, code, "statement ended by an AI function");
+    Some(Failure::new(code, message))
+}
+
+/// A grant or policy refusal: the copy only, the engine's text to the log;
+/// the details name the refused table when it is certain which one.
+fn refused(id: Uuid, detail: &str, tables: &[String]) -> Failure {
     tracing::info!(statement = %id, %detail, "statement refused by the catalog");
-    Failure::new("PERMISSION_DENIED", NO_SELECT)
+    let details = refused_table(detail, tables)
+        .map(RefusedSecurable::select_on)
+        .into_iter()
+        .collect();
+    Failure::new("PERMISSION_DENIED", NO_SELECT).about(details)
 }
 
 /// The statement's own mistake, without internal addresses.
@@ -107,8 +135,33 @@ impl Runner {
         run.catalog_token = session.catalog_token;
         run.threads = session.warehouse.threads;
         run.memory_gb = session.warehouse.memory_gb;
-        let result = self.inner.deps.engine.run(run, cancel).await;
+        let ai = self.ai_session(&token, &run.sql).await;
+        let result = self.inner.deps.engine.run_with_ai(run, ai, cancel).await;
         self.complete(id, result).await;
+    }
+
+    /// The AI functions' session (phase 14) when the statement may call
+    /// one: the caller's token and, for task functions, the workspace's
+    /// defaults (unreadable defaults leave none: the function then says so).
+    async fn ai_session(&self, token: &str, sql: &str) -> Option<AiSession> {
+        if !ai_sql::mentions_ai(sql) {
+            return None;
+        }
+        let defaults = if ai_sql::mentions_task_function(sql) {
+            match self.inner.deps.control.ai_function_settings(token).await {
+                Ok(d) => d,
+                Err(e) => {
+                    tracing::warn!("AI function defaults unavailable: {e}");
+                    ai_sql::AiDefaults::default()
+                }
+            }
+        } else {
+            ai_sql::AiDefaults::default()
+        };
+        Some(AiSession {
+            data_token: token.to_string(),
+            defaults,
+        })
     }
 
     async fn wait_for_warehouse(
@@ -157,7 +210,7 @@ impl Runner {
             }
             Err(EngineFailure::Cancelled) => self.finish(id, |r| r.cancel(now)).await,
             Err(e) => {
-                let f = failure(id, e);
+                let f = failure(id, e, &self.tables_of(id));
                 self.finish(id, |r| {
                     r.fail(f, None, now);
                     true
@@ -165,6 +218,19 @@ impl Runner {
                 .await;
             }
         }
+    }
+
+    /// The tables (and metric views) a statement in memory reads.
+    fn tables_of(&self, id: Uuid) -> Vec<String> {
+        let entries = self
+            .inner
+            .entries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        entries
+            .get(&id)
+            .map(|e| e.record.tables.clone())
+            .unwrap_or_default()
     }
 
     /// Change a record in memory; false when it is gone or `change` declined.
@@ -231,5 +297,72 @@ impl Runner {
                 tracing::warn!(statement = %entry.statement_id, "query history report failed: {e}");
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // covers("AC-AI14-01")
+    #[test]
+    fn an_ai_refusal_keeps_its_code_and_names_the_endpoint() {
+        let id = Uuid::nil();
+        let detail = "Invalid Input Error: PERMISSION_DENIED: ai_query: serving endpoint \"chat\": you do not have CAN_QUERY on this serving_endpoint.";
+        let f = failure(id, EngineFailure::PermissionDenied(detail.into()), &[]);
+        assert_eq!(f.error_code, "PERMISSION_DENIED");
+        assert!(
+            f.message
+                .starts_with("PERMISSION_DENIED: ai_query: serving endpoint \"chat\""),
+            "{}",
+            f.message
+        );
+        let guard = "Invalid Input Error: INVALID_PARAMETER_VALUE: ai_gen: this statement sends more than 1000 rows to AI functions";
+        assert_eq!(
+            failure(id, EngineFailure::Query(guard.into()), &[]).error_code,
+            "INVALID_PARAMETER_VALUE"
+        );
+        let busy =
+            "x TEMPORARILY_UNAVAILABLE: ai_gen: the AI gateway did not answer; retry shortly";
+        assert_eq!(
+            failure(id, EngineFailure::Query(busy.into()), &[]).error_code,
+            "TEMPORARILY_UNAVAILABLE"
+        );
+        // A catalog refusal still records only the copy.
+        let table = failure(
+            id,
+            EngineFailure::PermissionDenied("HTTP 403 PERMISSION_DENIED http://m/x".into()),
+            &[],
+        );
+        assert_eq!(table.message, NO_SELECT);
+        assert!(table.details.is_empty(), "no table to name");
+    }
+
+    // G1: the refusal names the table, the message stays the copy.
+    // covers("AC-WH-02")
+    #[test]
+    fn a_catalog_refusal_names_the_table_it_was_about() {
+        let id = Uuid::nil();
+        let tables = vec![
+            "main.sales.orders".to_string(),
+            "main.hr.salaries".to_string(),
+        ];
+        let detail = "HTTP 403 http://m/v1/main/namespaces/hr/tables/salaries PERMISSION_DENIED";
+        let f = failure(id, EngineFailure::PermissionDenied(detail.into()), &tables);
+        assert_eq!(
+            (f.error_code.as_str(), f.message.as_str()),
+            ("PERMISSION_DENIED", NO_SELECT)
+        );
+        assert_eq!(f.details, [RefusedSecurable::select_on("main.hr.salaries")]);
+        let body = serde_json::to_value(&f).unwrap();
+        assert_eq!(body["details"][0]["privilege"], "SELECT");
+        let vague = failure(id, EngineFailure::PermissionDenied("403".into()), &tables);
+        assert!(vague.details.is_empty());
+        assert!(
+            serde_json::to_value(&vague)
+                .unwrap()
+                .get("details")
+                .is_none()
+        );
     }
 }

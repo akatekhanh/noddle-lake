@@ -2,16 +2,19 @@
 //! Postgres server reached with one admin login (the dev stand-in for
 //! CloudNativePG, rollout.phase_3 scope_cuts). `harden` is the per-database
 //! isolation every provision applies; `reconcile` applies it to existing
-//! databases on an operator's request (ADR-037 default).
+//! databases on an operator's request (ADR-037 default); `lookup` reads
+//! online tables for feature serving with the read-only role (phase 17).
 
 mod admin;
 mod dump;
 mod harden;
+pub mod lookup;
 pub mod reconcile;
 mod session;
 pub mod static_server;
 
 pub use harden::DatabaseState;
+pub use lookup::{FoundRow, OnlineReader};
 pub use reconcile::{DatabaseReport, Outcome, ReconcileOptions};
 pub use static_server::{DatabaseLimits, ServerConfig, StaticServer};
 

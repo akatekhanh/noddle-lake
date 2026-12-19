@@ -59,7 +59,7 @@ Logs go to `.local/logs/<component>.log` and pid files to `.local/run/`. Running
 | `--byoc` | Also start a dedicated BYOC deployment of the platform account `byoc-dev` (`LAKE_BYOC_ACCOUNT_NAME`): its own metastore on 8580, agent stream 8590, an `agent-byoc` and a gateway on 8585. The main stack acts as its platform plane. |
 | `--no-web` | Do not start the web console. |
 | `--no-web-hosts` | Serve every console on `localhost:3470` under its path root (`/platform`, `/account`, `/w/<workspace>`) instead of one host per console. |
-| `--no-seed` | Skip `dev/seed-personas.sh`, so the sign-in page's dev users are not created. |
+| `--no-seed` | Skip `dev/seed-personas.sh`, so the dev personas' Keycloak users are not created. |
 | `--no-build` | Skip `cargo build` and use the binaries already in `target/b`. |
 | `--restart` | Stop the managed processes first, so they pick up newly built code. |
 
@@ -91,13 +91,13 @@ Each console has its own host. Browsers resolve `*.localhost` to loopback, so no
 | Account | `http://<account>.admin.localhost:3470` |
 | Workspace | `http://<deployment_name>.localhost:3470` |
 
-Open `http://localhost:3470/sign-in`, pick a persona (or type a principal name, for example `admin`) and you are sent to that persona's host. Moving between hosts of one account, for example from the account console to a workspace, hands the session over with a one-time code; sessions are host-only cookies. A workspace's `deployment_name` is returned by the workspace API. With `dev/up.sh --no-web-hosts` everything stays on `localhost:3470` under `/platform`, `/account` and `/w/<workspace>`. See [Accounts and workspaces](/guides/admin/accounts-and-workspaces/#console-hosts).
+Open `http://localhost:3470/sign-in` (or a console host directly), choose **Continue with SSO** and sign in on Keycloak with a persona's email, for example `admin@dev.lake.example`, and the password `LAKE_DEV_PERSONA_PASSWORD` from `.env`; you land on that persona's host. Every console - platform, account and workspace - signs in this way; there is no persona picker. Moving between hosts of one account, for example from the account console to a workspace, hands the session over with a one-time code; sessions are host-only cookies. A workspace's `deployment_name` is returned by the workspace API. With `dev/up.sh --no-web-hosts` everything stays on `localhost:3470` under `/platform`, `/account` and `/w/<workspace>`. See [Accounts and workspaces](/guides/admin/accounts-and-workspaces/#console-hosts).
 
 The console calls the metastore through its own `/api` proxy and the query gateway directly at `http://localhost:8485`.
 
 ### Dev personas
 
-`dev/up.sh` runs `dev/seed-personas.sh`, which creates the users, groups, grants, a `demo` catalog with `sales.orders`, the `analytics` workspace with a SQL warehouse `analytics-wh`, and a second tenant `acme` through the public API. The list is `web/src/lib/session/dev-personas.json`; the sign-in page shows it. Re-run `dev/seed-personas.sh --check` to call each persona's representative endpoints and print PASS or FAIL.
+`dev/up.sh` runs `dev/seed-personas.sh`, which creates the users, groups, grants, a `demo` catalog with `sales.orders`, the `analytics` workspace with a SQL warehouse `analytics-wh`, and a second tenant `acme` through the public API. It also creates each persona as a Keycloak user (`<persona>@<account>.lake.example`, staff in the `staff` realm) and prints the emails. The list is `web/src/lib/session/dev-personas.json`. Re-run `dev/seed-personas.sh --check` to call each persona's representative endpoints and print PASS or FAIL.
 
 | Persona | Console | Role |
 | --- | --- | --- |
@@ -115,13 +115,13 @@ The console calls the metastore through its own `/api` proxy and the query gatew
 
 ### Use it from another machine
 
-The services listen on loopback only. Forward the console, the query gateway, the AI gateway and (if you read the docs there) the docs site, and keep using `localhost` names, not `127.0.0.1` - the per-console hosts and the gateways' CORS allowlist depend on them:
+The services listen on loopback only. Forward the console, Keycloak (sign-in) and Mailpit (invitation mail), the query gateway, the AI gateway and (if you read the docs there) the docs site, and keep using `localhost` names, not `127.0.0.1` - the per-console hosts and the gateways' CORS allowlist depend on them:
 
 ```sh
-ssh -L 3470:127.0.0.1:3470 -L 8485:127.0.0.1:8485 -L 8487:127.0.0.1:8487 -L 4321:127.0.0.1:4321 <dev-host>
+ssh -L 3470:127.0.0.1:3470 -L 8470:127.0.0.1:8470 -L 8471:127.0.0.1:8471 -L 8485:127.0.0.1:8485 -L 8487:127.0.0.1:8487 -L 4321:127.0.0.1:4321 <dev-host>
 ```
 
-Then open `http://localhost:3470/sign-in` on your own machine; `platform.localhost:3470` and the other hosts resolve to the tunnel.
+Then open `http://localhost:3470/sign-in` on your own machine; `platform.localhost:3470` and the other hosts resolve to the tunnel. "Continue with SSO" sends the browser to Keycloak at `http://localhost:8470` (the issuer the metastore trusts), so that port must be forwarded too.
 
 ## Stop the stack
 

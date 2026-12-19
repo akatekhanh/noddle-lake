@@ -18,7 +18,7 @@ use lake_catalog::ports::{
 };
 use lake_kernel::application::{AppError, AppResult};
 use lake_kernel::domain::{RelationTuple, Tenant};
-use lake_kernel::ports::{Authorizer, Clock, Consistency, IdGenerator, OutboxRelay};
+use lake_kernel::ports::{Authorizer, Clock, Consistency, IdGenerator};
 
 /// One authorization call as the fake saw it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -35,10 +35,14 @@ pub struct RecordingAuthorizer {
     pub calls: Mutex<Vec<Call>>,
     /// Explain questions (not checks), with the subject asked about.
     pub explained: Mutex<Vec<(String, Call)>>,
+    /// How many explain calls (batches) were made.
+    pub explain_batches: Mutex<usize>,
     pub denied: Mutex<Vec<String>>,
     /// (relation, object) pairs denied on one object only.
     pub denied_on: Mutex<Vec<(String, String)>>,
     pub consistency: Mutex<Vec<Consistency>>,
+    /// Tuples re-evaluated past the caches (Authorizer::refresh).
+    pub refreshed: Mutex<Vec<RelationTuple>>,
 }
 
 impl RecordingAuthorizer {
@@ -106,6 +110,7 @@ impl Authorizer for RecordingAuthorizer {
             matches!(ctx, [c] if c.relation == "caller" && ts.iter().all(|t| t.subject == c.subject)),
             "explain context must place the subject in the calling workspace: {ctx:?}"
         );
+        *self.explain_batches.lock().unwrap() += 1;
         Ok(ts
             .iter()
             .map(|t| {
@@ -123,6 +128,15 @@ impl Authorizer for RecordingAuthorizer {
             })
             .collect())
     }
+    async fn refresh(
+        &self,
+        _account: Uuid,
+        ts: &[RelationTuple],
+        _ctx: &[RelationTuple],
+    ) -> AppResult<bool> {
+        self.refreshed.lock().unwrap().extend_from_slice(ts);
+        Ok(true)
+    }
     fn has_relation(&self, object_type: &str, relation: &str) -> bool {
         // The fake reads the same model file the real authorizer serves.
         let model: Value = serde_json::from_str(include_str!(concat!(
@@ -135,15 +149,6 @@ impl Authorizer for RecordingAuthorizer {
             .unwrap()
             .iter()
             .any(|td| td["type"] == object_type && td["relations"].get(relation).is_some())
-    }
-}
-
-pub struct NoopRelay;
-
-#[async_trait]
-impl OutboxRelay for NoopRelay {
-    async fn flush(&self, _account: Uuid) -> AppResult<()> {
-        Ok(())
     }
 }
 
@@ -325,6 +330,25 @@ impl JobQueue for MemQueue {
             locked: self.locked.clone(),
         };
         Ok(Some((job, Box::new(lock))))
+    }
+    async fn record_ai_usage(
+        &self,
+        agent: &str,
+        id: Uuid,
+        attempt: u32,
+        usage: crate::domain::job_ai::AiUsage,
+    ) -> AppResult<bool> {
+        let mut mem = self.mem.lock().unwrap();
+        let Some(j) = mem.jobs.iter_mut().find(|j| {
+            j.id == id
+                && j.status == JobStatus::Running
+                && j.claimed_by.as_deref() == Some(agent)
+                && (attempt == 0 || i64::from(attempt) == i64::from(j.attempt))
+        }) else {
+            return Ok(false);
+        };
+        j.ai_usage = Some(usage);
+        Ok(true)
     }
     async fn renew(&self, agent: &str, ids: &[Uuid], until: DateTime<Utc>) -> AppResult<Vec<Uuid>> {
         let mut mem = self.mem.lock().unwrap();

@@ -3,11 +3,14 @@
 import { Plus, Users } from "lucide-react";
 import { useState } from "react";
 import { Button, PageBody, PageHeader, TabPanel, Tabs } from "@/components/kit";
+import { useListShortcuts } from "@/components/patterns";
+import { useGroups } from "@/lib/api/queries";
 import { useUrlState } from "@/lib/url-state";
 import { CreateGroupDialog } from "./create-group-dialog";
 import { CreateServicePrincipalDialog } from "./create-service-principal-dialog";
 import { CreateUserDialog } from "./create-user-dialog";
 import { GroupsTab } from "./groups-tab";
+import { useServicePrincipals, useUsers } from "./identity-queries";
 import { ServicePrincipalsTab } from "./service-principals-tab";
 import { UsersTab } from "./users-tab";
 
@@ -31,6 +34,12 @@ export function IdentityPage() {
   const raw = get("tab");
   const tab: Tab = TABS.find((t) => t.value === raw)?.value ?? "users";
   const [creating, setCreating] = useState<Tab | null>(null);
+  useListShortcuts({ onNew: () => setCreating(tab) });
+  const counts: Record<Tab, number | undefined> = {
+    users: useUsers().data?.length,
+    "service-principals": useServicePrincipals().data?.length,
+    groups: useGroups().data?.length,
+  };
 
   return (
     <PageBody>
@@ -39,7 +48,7 @@ export function IdentityPage() {
         icon={Users}
         description="Users, service principals and groups of the account. Grants, workspace assignments and permissions given to a group apply to its members; membership is read from here, never from token claims."
         actions={
-          <Button variant="primary" icon={Plus} onClick={() => setCreating(tab)}>
+          <Button variant="primary" icon={Plus} onClick={() => setCreating(tab)} aria-keyshortcuts="n">
             {CREATE[tab]}
           </Button>
         }
@@ -48,7 +57,7 @@ export function IdentityPage() {
         aria-label="Identity sections"
         value={tab}
         onValueChange={(next) => patch({ tab: next === "users" ? null : next, drawer: null, q: null, page: null }, "push")}
-        items={[...TABS]}
+        items={TABS.map((t) => ({ ...t, count: counts[t.value] }))}
       >
         <TabPanel value="users">
           <UsersTab />

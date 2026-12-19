@@ -17,8 +17,11 @@ export const LEVELS: ServingLevel[] = ["CAN_VIEW", "CAN_QUERY", "CAN_MANAGE"];
 export const LEVEL_TEXT: Record<ServingLevel, string> = {
   CAN_VIEW: "sees the endpoint, its configuration and usage",
   CAN_QUERY: "also calls it through the AI gateway",
-  CAN_MANAGE: "also changes its served entities, gateway settings and permissions, and deletes it",
+  CAN_MANAGE: "also changes its served entities, traffic, gateway settings, inference table and permissions, and deletes it",
 };
+
+/** Why a setting is read-only below CAN_MANAGE (access cue). */
+export const MANAGE_REASON = "Needs CAN_MANAGE on this endpoint.";
 
 export const SIZES: ServingSize[] = ["Small", "Medium", "Large"];
 

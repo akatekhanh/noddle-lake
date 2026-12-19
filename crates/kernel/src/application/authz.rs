@@ -10,15 +10,15 @@
 //! carries the contextual tuple `user:<caller> caller workspace:<ws>` so the
 //! model can apply catalog bindings (authz/model.fga).
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError};
 
-use chrono::{DateTime, Duration, Utc};
 use uuid::Uuid;
 
+use super::freshness::{Plan, Read};
 use super::{AppError, AppResult};
 use crate::domain::tuple::{object, user};
 use crate::domain::{AuthzKind, Principal, RelationTuple};
-use crate::ports::{Authorizer, Clock, Consistency};
+use crate::ports::{Authorizer, Consistency};
 
 /// The gate every guarded call passes first (AC-WS-01).
 pub const WORKSPACE_GATE: &str = "can_member";
@@ -111,44 +111,6 @@ impl CheckSpec {
     }
 }
 
-/// Use higher consistency for a while after this process changed tuples.
-pub struct Freshness {
-    clock: Arc<dyn Clock>,
-    window: Duration,
-    last_change: Mutex<Option<DateTime<Utc>>>,
-}
-
-impl Freshness {
-    /// Higher consistency for `window` after each `touch`.
-    pub fn new(clock: Arc<dyn Clock>, window: Duration) -> Self {
-        Freshness {
-            clock,
-            window,
-            last_change: Mutex::new(None),
-        }
-    }
-
-    /// Tuples just changed.
-    pub fn touch(&self) {
-        *self
-            .last_change
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(self.clock.now());
-    }
-
-    /// The consistency checks use now.
-    pub fn consistency(&self) -> Consistency {
-        match *self
-            .last_change
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-        {
-            Some(t) if self.clock.now() - t < self.window => Consistency::HigherConsistency,
-            _ => Consistency::MinimizeLatency,
-        }
-    }
-}
-
 /// One explain question: does the subject hold `relation` on `kind:id`?
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Question {
@@ -171,12 +133,15 @@ impl Question {
 /// Enforces one operation's declared checks for one principal.
 pub struct Guard<'a> {
     authorizer: &'a dyn Authorizer,
-    freshness: &'a Freshness,
+    /// What recent tuple changes of the account its checks must read fresh.
+    plan: Plan,
     declaration: Declaration,
     principal: &'a Principal,
     /// Contextual tuples of every check: the calling workspace, and for a
     /// support-access principal what its grant stands for (`support_context`).
     context: Vec<RelationTuple>,
+    /// Whether the plan's refresh was made (None: not yet asked).
+    refreshed: Mutex<Option<bool>>,
 }
 
 /// What an approved support access grant stands for while the gate has
@@ -207,7 +172,7 @@ impl<'a> Guard<'a> {
     /// The guard of `declaration` for `principal`; call `gate` before any check.
     pub fn new(
         authorizer: &'a dyn Authorizer,
-        freshness: &'a Freshness,
+        plan: Plan,
         declaration: Declaration,
         principal: &'a Principal,
     ) -> Self {
@@ -218,11 +183,96 @@ impl<'a> Guard<'a> {
         context.extend(support_context(principal));
         Guard {
             authorizer,
-            freshness,
+            plan,
             declaration,
             principal,
             context,
+            refreshed: Mutex::new(None),
         }
+    }
+
+    /// The consistency `check` (with contextual tuples `context`) reads at.
+    async fn consistency(&self, check: &RelationTuple, context: &[RelationTuple]) -> Consistency {
+        let calling = self.principal.tenant.workspace_id;
+        match self.plan.read(check, calling) {
+            Read::Cached => Consistency::MinimizeLatency,
+            Read::Fresh => Consistency::HigherConsistency,
+            // The refresh stores one answer, cached under the guard's own
+            // contextual tuples: only checks that share them may use it.
+            Read::Refreshed if context == self.context && self.refresh().await => {
+                Consistency::MinimizeLatency
+            }
+            Read::Refreshed => Consistency::HigherConsistency,
+        }
+    }
+
+    /// Make the plan's refresh once (application::freshness); whether it
+    /// was made. A failed refresh leaves the checks reading fresh.
+    async fn refresh(&self) -> bool {
+        if let Some(done) = *self
+            .refreshed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+        {
+            return done;
+        }
+        let calling = self.principal.tenant.workspace_id;
+        let done = match self.plan.refresh(&self.principal.name, calling) {
+            Some(t) => self
+                .authorizer
+                .refresh(self.account(), &[t], &self.context)
+                .await
+                .unwrap_or(false),
+            None => false,
+        };
+        *self
+            .refreshed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(done);
+        done
+    }
+
+    /// Answer `tuples` in input order: the ones no recent change reaches
+    /// from the caches, the rest fresh (one request per consistency).
+    async fn ask_many(
+        &self,
+        tuples: &[RelationTuple],
+        context: &[RelationTuple],
+        explain: bool,
+    ) -> AppResult<Vec<bool>> {
+        let mut levels = Vec::with_capacity(tuples.len());
+        for t in tuples {
+            levels.push(self.consistency(t, context).await);
+        }
+        let mut out = vec![false; tuples.len()];
+        for level in [Consistency::MinimizeLatency, Consistency::HigherConsistency] {
+            let at: Vec<usize> = (0..tuples.len()).filter(|i| levels[*i] == level).collect();
+            if at.is_empty() {
+                continue;
+            }
+            let part: Vec<RelationTuple> = at.iter().map(|i| tuples[*i].clone()).collect();
+            let account = self.account();
+            let answers = if explain {
+                self.authorizer
+                    .explain(account, &part, context, level)
+                    .await?
+            } else {
+                self.authorizer
+                    .batch_check(account, &part, context, level)
+                    .await?
+            };
+            if answers.len() != part.len() {
+                return Err(AppError::internal(format!(
+                    "{} answers to {} checks",
+                    answers.len(),
+                    part.len()
+                )));
+            }
+            for (i, a) in at.into_iter().zip(answers) {
+                out[i] = a;
+            }
+        }
+        Ok(out)
     }
 
     /// AC-WS-01: deny unless the caller is a MEMBER of the calling workspace.
@@ -232,14 +282,10 @@ impl<'a> Guard<'a> {
             WORKSPACE_GATE,
             object(AuthzKind::Workspace, self.principal.tenant.workspace_id),
         );
+        let consistency = self.consistency(&tuple, &self.context).await;
         let member = self
             .authorizer
-            .check(
-                self.account(),
-                &tuple,
-                &self.context,
-                self.freshness.consistency(),
-            )
+            .check(self.account(), &tuple, &self.context, consistency)
             .await?;
         if member {
             Ok(())
@@ -317,14 +363,11 @@ impl<'a> Guard<'a> {
         if s.when_external && !self.principal.external {
             return Ok((s, true));
         }
+        let tuple = self.tuple(&s, kind, id);
+        let consistency = self.consistency(&tuple, &self.context).await;
         let allowed = self
             .authorizer
-            .check(
-                self.account(),
-                &self.tuple(&s, kind, id),
-                &self.context,
-                self.freshness.consistency(),
-            )
+            .check(self.account(), &tuple, &self.context, consistency)
             .await?;
         Ok((s, allowed))
     }
@@ -357,14 +400,7 @@ impl<'a> Guard<'a> {
             return Ok(vec![]);
         }
         let tuples: Vec<RelationTuple> = ids.iter().map(|id| self.tuple(&s, kind, *id)).collect();
-        self.authorizer
-            .batch_check(
-                self.account(),
-                &tuples,
-                &self.context,
-                self.freshness.consistency(),
-            )
-            .await
+        self.ask_many(&tuples, &self.context, false).await
     }
 
     /// Ask what `subject` holds, to describe access, never to decide this
@@ -382,14 +418,7 @@ impl<'a> Guard<'a> {
             .iter()
             .map(|q| RelationTuple::new(user(subject), q.relation.clone(), object(q.kind, q.id)))
             .collect();
-        self.authorizer
-            .explain(
-                self.account(),
-                &tuples,
-                &context,
-                self.freshness.consistency(),
-            )
-            .await
+        self.ask_many(&tuples, &context, true).await
     }
 
     /// The first result of a one-item filter.

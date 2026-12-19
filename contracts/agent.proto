@@ -108,6 +108,42 @@ message JobSpec {
   VectorSyncSpec vector_sync = 13;   // kind "vector_sync" (phase 10)
   StreamIngestSpec stream_ingest = 14; // kind "stream_ingest" (ADR-031)
   WorkspacePurge workspace_purge = 15; // kind "workspace_purge" (ADR-039)
+  AiAccess ai = 16;                    // kind "sql" calling AI functions (phase 14, P14c)
+  // Phase 17 (P17a): kind "evaluation" carries its spec as JSON in sql (the
+  // run's dataset and result tables, endpoints, scorers, row cap - rebuilt
+  // from the evaluation run at claim) and always ai; the agent runs it in a
+  // worker with LAKE_EVALUATION set and reports the worker's per-scorer
+  // counts as the CompleteJob summary.
+}
+
+// Phase 14 (business-spec ai.ai_functions, AC-AI14-05): what a sql job's
+// worker needs to call the AI gateway of its data plane - batch inference
+// in jobs. Set only for kind "sql" whose statement mentions an ai_ function
+// or vector_search (a cheap text check; a false positive costs only an
+// unused token) and only for an account with the ai product; absent, the
+// functions fail with FAILED_PRECONDITION. The agent passes it to the
+// worker process as LAKE_AI_TOKEN and LAKE_AI_DEFAULTS, with its own
+// plane's AI gateway as LAKE_AI_GATEWAY_URL - the one address the worker
+// sandbox's egress opens for it. Calls are checked by the AI gateway as
+// run_as (CAN_QUERY, SELECT on an index); prompts and answers stay in the
+// data plane (M2).
+message AiAccess {
+  // A data token of run_as for workspace_id (createDataToken's claims),
+  // living as long as the job token, at most 6 hours. Never logged.
+  string data_token = 1;
+  // The workspace's AI function defaults as JSON: openapi
+  // AiFunctionSettings' chat_endpoint, embedding_endpoint and
+  // task_endpoints (endpoint names, M1).
+  string defaults_json = 2;
+}
+
+// AI function counts of one job attempt so far (M1: counts only, never a
+// prompt, an answer or a row value).
+message AiUsage {
+  uint64 rows = 1;         // rows sent to AI functions
+  uint64 failed_rows = 2;  // rows that ended with an error (fail_on_error false)
+  uint64 calls = 3;        // calls made to the AI gateway, retries included
+  uint64 tokens = 4;       // tokens the gateway reported for those calls
 }
 
 // ADR-039 (business-spec platform_operations, account purge): remove one
@@ -293,12 +329,19 @@ message JobProgress {
   string message = 2;
   double fraction = 3;        // 0..1, or negative when unknown
   uint32 attempt = 4;         // the claim's attempt (ClaimResult.attempt); 0 = sent by an older agent
+  // Phase 14: a sql job's AI function counts so far (the worker's
+  // ai_progress lines, and its final ai_usage line before CompleteJob or
+  // FailJob). The control plane keeps the latest of the current attempt
+  // as the job's ai_usage (openapi Job.ai_usage).
+  AiUsage ai = 5;
 }
 
 // running -> succeeded
 message CompleteJob {
   string job_id = 1;
   string result_json = 2;     // small summary only; never table data (P-BOUNDARY-01)
+  // (A sql job that called AI functions adds "ai": its AiUsage fields as
+  // JSON numbers; the control plane keeps them as the job's ai_usage.)
   // The claim's attempt. The control plane ignores a result whose attempt is not the
   // job's current one (a stale result of an earlier claim by the same agent); 0 = an
   // older agent, accepted while it holds the lease.

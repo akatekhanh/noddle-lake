@@ -1,16 +1,20 @@
 "use client";
 
-import { Folder } from "lucide-react";
-import Link from "next/link";
 import { PageHeader, Skeleton, TabPanel, Tabs } from "@/components/kit";
 import { PermissionsPanel } from "@/features/permissions/permissions-panel";
+import { useAccess } from "@/features/permissions/use-access";
+import { CopyButton, PrincipalChip, RelativeTime } from "@/components/patterns";
 import { formatTimestamp } from "@/lib/format";
 import { fullName } from "../paths";
 import { useCatalogHref } from "../use-catalog-href";
 import { useSchema } from "../queries";
 import { SYSTEM_GRANTABLE, SystemCatalogNote, SystemChip, useIsSystemCatalog } from "../system/system-catalog";
 import { DetailsList } from "../shared/details-list";
+import { ObjectTitle } from "../shared/object-title";
+import { useTablePages } from "../paging";
+import { useFunctions, useModels, useVolumes } from "../objects/queries";
 import { QueryFailure } from "../shared/query-state";
+import { YourAccessFact } from "../shared/your-access";
 import { useDetailTab } from "../shared/use-detail-tab";
 import { FunctionsList, ModelsList, VolumesList } from "../objects/object-lists";
 import { TablesList } from "./tables-list";
@@ -23,20 +27,22 @@ export function SchemaDetail({ catalog, schema }: { catalog: string; schema: str
   const name = fullName(catalog, schema);
   const catalogHref = useCatalogHref();
   const system = useIsSystemCatalog(catalog);
-  const eyebrow = (
-    <>
-      Schema in{" "}
-      <Link href={catalogHref(catalog)} className="underline decoration-border underline-offset-2 hover:decoration-accent">
-        {catalog}
-      </Link>
-    </>
-  );
+  const crumbs = [{ label: "Catalog", href: catalogHref() }, { label: catalog, href: catalogHref(catalog) }, { label: schema }];
+  const access = useAccess("schema", name, { owner: info.data?.owner, browseOnly: info.data?.browse_only });
+  // Tab counts from the listings the tabs use (cached, so no extra calls once a tab was seen).
+  const tables = useTablePages(catalog, schema);
+  const counts = {
+    tables: tables.rows && !tables.hasMore ? tables.rows.length : undefined,
+    volumes: useVolumes(catalog, schema).data?.length,
+    functions: useFunctions(catalog, schema).data?.length,
+    models: useModels(catalog, schema).data?.length,
+  };
 
   if (info.isError) {
     return (
       <>
-        <PageHeader title={schema} icon={Folder} eyebrow={eyebrow} />
-        <QueryFailure error={info.error} onRetry={() => void info.refetch()} what="schema" privilege="USE SCHEMA and USE CATALOG" />
+        <PageHeader title={<ObjectTitle kind="schema" name={schema} />} breadcrumbs={crumbs} />
+        <QueryFailure error={info.error} onRetry={() => void info.refetch()} what="schema" privilege="USE SCHEMA and USE CATALOG" securable={name} type="schema" />
       </>
     );
   }
@@ -45,17 +51,21 @@ export function SchemaDetail({ catalog, schema }: { catalog: string; schema: str
   return (
     <>
       <PageHeader
-        title={schema}
-        icon={Folder}
-        eyebrow={eyebrow}
+        title={<ObjectTitle kind="schema" name={schema} browseOnly={data?.browse_only} />}
+        breadcrumbs={crumbs}
+        badges={<CopyButton value={name} label="Copy full name" />}
         description={data?.comment}
         facts={
           data ? (
             <>
+              <span className="inline-flex items-center gap-1">
+                Owner <PrincipalChip name={data.owner} />
+              </span>
               <span>
-                Owner <span className="font-medium text-ink">{data.owner}</span>
+                Updated <RelativeTime ms={data.updated_at ?? data.created_at} />
               </span>
               {system ? <SystemChip /> : null}
+              <YourAccessFact access={access} />
             </>
           ) : (
             <Skeleton className="h-4 w-32" />
@@ -68,10 +78,10 @@ export function SchemaDetail({ catalog, schema }: { catalog: string; schema: str
         value={tab}
         onValueChange={setTab}
         items={[
-          { value: "tables", label: "Tables" },
-          { value: "volumes", label: "Volumes" },
-          { value: "functions", label: "Functions" },
-          { value: "models", label: "Models" },
+          { value: "tables", label: "Tables", count: counts.tables },
+          { value: "volumes", label: "Volumes", count: counts.volumes },
+          { value: "functions", label: "Functions", count: counts.functions },
+          { value: "models", label: "Models", count: counts.models },
           { value: "details", label: "Details" },
           { value: "permissions", label: "Permissions" },
         ]}

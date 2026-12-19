@@ -4,7 +4,7 @@ description: Planned - declarative quality rules, scheduled scans and a history 
 ---
 
 :::caution[Planned]
-Data quality is designed but not built, and no rollout phase schedules it yet (`architecture.yaml#rollout` covers phases 1 to 3).
+Declarative quality rules are designed but not built. To profile a table and track drift today, use a [quality monitor](/guides/data-engineering/quality-monitors/).
 :::
 
 ## Intended design
@@ -17,6 +17,7 @@ You can express a check as a `sql` job and read its outcome from the job's statu
 
 ## Next steps
 
+- [Quality monitors](/guides/data-engineering/quality-monitors/) - profile and drift metrics on a schedule.
 - [Jobs and schedules](/guides/data-engineering/jobs-and-schedules/) - run checks as SQL jobs.
 - [Transform with SQL](/guides/data-engineering/transform-with-sql/) - what SQL jobs can do.
 - [Phase 2 release notes](/release-notes/phase-2/) - what is built now.

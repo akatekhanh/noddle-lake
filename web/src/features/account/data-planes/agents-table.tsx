@@ -1,8 +1,12 @@
 "use client";
 
 import { Chip, DataTable, EmptyState, type Column } from "@/components/kit";
-import { formatCount, formatRelative, formatTimestamp } from "@/lib/format";
+import { CopyButton, RelativeTime } from "@/components/patterns";
+import { formatCount } from "@/lib/format";
 import type { ConnectedAgent } from "@/lib/api/types";
+
+/** A heartbeat older than this is flagged (agents beat every few seconds). */
+const STALE_MS = 60_000;
 
 type Props = { agents: ConnectedAgent[] | undefined; error: unknown; onRetry: () => void; now: number };
 
@@ -14,7 +18,10 @@ export function AgentsTable({ agents, error, onRetry, now }: Props) {
       header: "Agent",
       cell: (row) => (
         <div className="flex flex-col">
-          <span className="font-mono text-xs font-medium text-ink">{row.agent_id}</span>
+          <span className="inline-flex items-center gap-0.5">
+            <span className="font-mono text-xs font-medium text-ink">{row.agent_id}</span>
+            <CopyButton value={row.agent_id} label={`Copy agent id ${row.agent_id}`} />
+          </span>
           <span className="text-[11px] text-muted">v{row.version}</span>
         </div>
       ),
@@ -38,16 +45,15 @@ export function AgentsTable({ agents, error, onRetry, now }: Props) {
     {
       id: "connected",
       header: "Connected",
-      cell: (row) => <span title={formatTimestamp(row.connected_at)}>{formatRelative(row.connected_at, now)}</span>,
+      cell: (row) => <RelativeTime ms={row.connected_at} now={now} />,
       sortValue: (row) => row.connected_at,
       hideBelow: "md",
     },
     {
       id: "heartbeat",
       header: "Heartbeat",
-      cell: (row) => (
-        <span title={formatTimestamp(row.last_heartbeat_at)}>{formatRelative(row.last_heartbeat_at, now)}</span>
-      ),
+      cell: (row) => <RelativeTime ms={row.last_heartbeat_at} now={now} fallback="never" />,
+      flags: (row) => (row.last_heartbeat_at && now - row.last_heartbeat_at > STALE_MS ? ["stale"] : []),
       sortValue: (row) => row.last_heartbeat_at ?? 0,
     },
     { id: "free", header: "Free slots", numeric: true, cell: (row) => formatCount(row.free_slots), sortValue: (row) => row.free_slots },

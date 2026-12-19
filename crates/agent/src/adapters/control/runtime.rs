@@ -16,6 +16,7 @@ use super::tls::{TlsMaterial, connect};
 use crate::application::dispatcher::{Action, Dispatcher};
 use crate::application::executor::JobExecutor;
 use crate::application::protocol::Outbound;
+use crate::domain::ai::AiUsage;
 use crate::domain::backoff::{Redial, STABLE_SESSION, SessionEnd};
 use crate::domain::job::{ClaimedJob, JobOutcome};
 use crate::ports::{MetadataFiles, ProgressSink};
@@ -81,6 +82,17 @@ impl ProgressSink for ChannelProgress {
             attempt: self.attempt,
             message: message.to_string(),
             fraction,
+            ai: None,
+        });
+    }
+
+    fn ai_usage(&self, job_id: &str, usage: AiUsage) {
+        let _ = self.tx.send(Outbound::Progress {
+            job_id: job_id.to_string(),
+            attempt: self.attempt,
+            message: "ai_functions".to_string(),
+            fraction: -1.0,
+            ai: Some(usage),
         });
     }
 }
@@ -173,14 +185,17 @@ impl AgentRuntime {
             heartbeat: None,
         };
         loop {
+            // Biased: a job's last progress (its final AI counts) was
+            // sent before its result, so it goes out before the result.
             let event = tokio::select! {
+                biased;
                 message = inbound.message() => match message {
                     Ok(m) => Event::Control(m.map(Box::new)),
                     Err(status) => Event::StreamError(status),
                 },
                 () = tick(&mut session.heartbeat) => Event::Heartbeat,
-                Some(done) = self.finished_rx.recv() => Event::Finished(done),
                 Some(p) = self.progress_rx.recv() => Event::Progress(p),
+                Some(done) = self.finished_rx.recv() => Event::Finished(done),
             };
             if let Some(stop) = self.handle(event, &mut session).await? {
                 return Ok(stop);

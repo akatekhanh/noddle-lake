@@ -5,7 +5,8 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { Button, Card, DataTable, EmptyState, PageBody, PageHeader, Toolbar, type Column } from "@/components/kit";
 import { useWorkspaceRoute } from "@/consoles/workspace/workspace-context";
-import { formatTimestamp, includesText } from "@/lib/format";
+import { NameCell, RelativeTime, useListShortcuts } from "@/components/patterns";
+import { includesText } from "@/lib/format";
 import type { Mart } from "@/lib/api/types";
 import { useUrlState } from "@/lib/url-state";
 import { CreateMartDialog } from "./create-mart-dialog";
@@ -24,39 +25,36 @@ export function MartsPage() {
   const { root } = useWorkspaceRoute();
   const { get, patch } = useUrlState();
   const [creating, setCreating] = useState(false);
+  useListShortcuts({ onNew: () => setCreating(true) });
   const filter = get("q") ?? "";
   const rows = marts.data?.filter((m) => includesText(m.name, filter) || includesText(m.source_table, filter));
   const selected = marts.data?.find((m) => m.name === get("drawer")) ?? null;
   const query = (mart: Mart) => router.push(martQueryHref(root, mart));
 
   const columns: Column<Mart>[] = [
-    { id: "name", header: "Name", flex: true, cell: (row) => <span className="font-medium break-words text-ink">{row.name}</span>, sortValue: (row) => row.name },
-    { id: "source", header: "Source table", cell: (row) => <span className="font-mono text-xs break-all">{row.source_table}</span>, sortValue: (row) => row.source_table, hideBelow: "sm" },
+    {
+      id: "name",
+      header: "Name",
+      flex: true,
+      cell: (row) => <NameCell name={row.name} secondary={<span className="font-mono break-all">from {row.source_table}</span>} />,
+      sortValue: (row) => row.name,
+    },
     { id: "snapshot", header: "Served snapshot", cell: (row) => <ServedSnapshot mart={row} />, hideBelow: "md" },
     { id: "copy", header: "Last copy", cell: (row) => <CopyState mart={row} /> },
-    { id: "refreshed", header: "Refreshed", numeric: true, cell: (row) => formatTimestamp(row.refreshed_at ?? row.created_at), sortValue: (row) => row.refreshed_at ?? row.created_at, hideBelow: "md" },
     {
-      id: "actions",
-      header: "",
-      cell: (row) => (
-        <span className="flex justify-end gap-1">
-          <Button
-            size="sm"
-            variant="ghost"
-            iconOnly
-            icon={Play}
-            aria-label={`Query ${row.name} in SQL editor`}
-            title="Query in SQL editor"
-            onClick={(event) => {
-              event.stopPropagation();
-              query(row);
-            }}
-          />
-          <RefreshMartButton mart={row} iconOnly />
-        </span>
-      ),
+      id: "refreshed",
+      header: "Refreshed",
+      cell: (row) => <RelativeTime ms={row.refreshed_at ?? row.created_at} />,
+      sortValue: (row) => row.refreshed_at ?? row.created_at,
+      hideBelow: "md",
     },
   ];
+  const actions = (row: Mart) => (
+    <>
+      <Button size="sm" variant="ghost" iconOnly icon={Play} aria-label={`Query ${row.name} in SQL editor`} title="Query in SQL editor" onClick={() => query(row)} />
+      <RefreshMartButton mart={row} iconOnly />
+    </>
+  );
 
   return (
     <PageBody>
@@ -65,7 +63,7 @@ export function MartsPage() {
         icon={Store}
         description="Serving copies of lake tables, pinned to a snapshot, for dashboards and fast SQL. The lake stays the source of truth; access follows the source table's grants."
         actions={
-          <Button variant="primary" icon={Plus} onClick={() => setCreating(true)}>
+          <Button variant="primary" icon={Plus} onClick={() => setCreating(true)} aria-keyshortcuts="n">
             Create mart
           </Button>
         }
@@ -80,6 +78,8 @@ export function MartsPage() {
           error={marts.error}
           onRetry={() => void marts.refetch()}
           onRowClick={(row) => patch({ drawer: row.name }, "push")}
+          activeKey={selected?.id ?? null}
+          rowActions={actions}
           defaultSort={{ id: "name", desc: false }}
           empty={
             filter ? (

@@ -1,5 +1,4 @@
 import { entityNames, evenSplit, fromConfig, initialDraft, newEntity, toConfig, trafficTotal, validate, hasErrors } from "./form";
-import { gatewayDraft, gatewaySummary, parseKeywords, validateGateway, withGateway } from "./gateway-form";
 
 describe("serving endpoint form", () => {
   it("requires a name, a complete entity and traffic that sums to 100", () => {
@@ -51,39 +50,17 @@ describe("serving endpoint form", () => {
     ]);
   });
 
+  it("keeps the fallback list and inference table, dropping fallback entries whose entity is gone", () => {
+    const draft = { name: "churn", entities: [newEntity("model_version", { model: "main.ml.churn", version: "2", percentage: "100" })] };
+    const inference = { enabled: true, catalog: "main", schema: "ai", table_prefix: "churn" };
+    const config = toConfig(draft, { served_entities: [], fallback: ["churn-2", "old-one"], inference_table: inference });
+    expect(config.fallback).toEqual(["churn-2"]);
+    expect(config.inference_table).toEqual(inference);
+    expect(toConfig(draft)).not.toHaveProperty("fallback");
+  });
+
   it("keeps served entity names unique", () => {
     const one = newEntity("model_version", { model: "a.b.m", version: "1" });
     expect(entityNames([one, { ...one, key: "x" }])).toEqual(["m-1", "m-1-2"]);
-  });
-});
-
-describe("gateway settings form", () => {
-  const base = { served_entities: [{ name: "e" }], traffic: [{ served_entity: "e", percentage: 100 }] };
-
-  it("turns limits, keywords and PII into the config and keeps entities", () => {
-    const draft = gatewayDraft(base);
-    draft.limits.principal.calls = "60";
-    draft.limits.endpoint.tokens = "100000";
-    draft.keywords = "secret project\n\nSecret Project\npassword";
-    draft.pii = "block";
-    draft.payloadLogging = true;
-    const config = withGateway(base, draft);
-    expect(config.served_entities).toEqual(base.served_entities);
-    expect(config.rate_limits).toEqual([
-      { key: "endpoint", renewal_period: "minute", tokens: 100000 },
-      { key: "principal", renewal_period: "minute", calls: 60 },
-    ]);
-    expect(config.guardrails).toEqual({ blocked_keywords: ["secret project", "password"], pii: "block" });
-    expect(config.payload_logging).toBe(true);
-    expect(gatewaySummary(config)).toEqual(["100000 tokens a minute per endpoint", "60 calls a minute per caller", "2 blocked keywords", "PII blocked"]);
-  });
-
-  it("sends no guardrails when none are set and refuses limits that are not positive whole numbers", () => {
-    const draft = gatewayDraft(base);
-    expect(withGateway(base, draft).guardrails).toBeNull();
-    draft.limits.endpoint.calls = "0";
-    draft.limits.principal.tokens = "ten";
-    expect(Object.keys(validateGateway(draft))).toEqual(["endpoint.calls", "principal.tokens"]);
-    expect(parseKeywords(" a \nA\nb")).toEqual(["a", "b"]);
   });
 });

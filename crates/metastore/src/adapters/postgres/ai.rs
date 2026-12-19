@@ -88,7 +88,8 @@ impl AiRepository for PgUnitOfWork {
     async fn insert_endpoint(&mut self, e: &ServingEndpoint) -> AppResult<()> {
         sqlx::query(
             "INSERT INTO serving_endpoints (id, account_id, workspace_id, name, state, config, \
-             creator, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+             creator, created_at, updated_at, payload_table_id, traces_table_id) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
         )
         .bind(e.id)
         .bind(self.tenant.account_id)
@@ -99,6 +100,8 @@ impl AiRepository for PgUnitOfWork {
         .bind(&e.creator)
         .bind(e.created_at)
         .bind(e.updated_at)
+        .bind(e.tables.payload)
+        .bind(e.tables.traces)
         .execute(&mut *self.tx)
         .await
         .map_err(db_err)?;
@@ -126,12 +129,15 @@ impl AiRepository for PgUnitOfWork {
 
     async fn update_endpoint(&mut self, e: &ServingEndpoint) -> AppResult<()> {
         sqlx::query(
-            "UPDATE serving_endpoints SET state = $2, config = $3, updated_at = $4 WHERE id = $1",
+            "UPDATE serving_endpoints SET state = $2, config = $3, updated_at = $4, \
+             payload_table_id = $5, traces_table_id = $6 WHERE id = $1",
         )
         .bind(e.id)
         .bind(e.state.as_str())
         .bind(Json(&e.config))
         .bind(e.updated_at)
+        .bind(e.tables.payload)
+        .bind(e.tables.traces)
         .execute(&mut *self.tx)
         .await
         .map_err(db_err)?;

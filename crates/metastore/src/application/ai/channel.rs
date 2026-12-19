@@ -10,16 +10,18 @@
 //! - an index session: the index table and its columns, and a short-lived
 //!   catalog token for the caller, after SELECT is checked again (loading
 //!   the table through the catalog checks it once more);
-//! - usage: one M1 event per call (counts and latency, never a payload).
+//! - usage: one M1 event per call (counts and latency, never a payload);
+//! - a catalog session (phase 16): a short-lived catalog token for the
+//!   caller, to read catalog metadata as the caller.
 //!
 //! None of these carries a prompt, a completion, a row or a secret.
 
-use chrono::Duration;
 use uuid::Uuid;
 
+use super::inference::InferenceWriter;
 use super::{AiConnection, AiService, ai_connection, load_endpoint, privilege_relation};
 use crate::application::gateway::TokenCaller;
-use crate::domain::JobTokenClaims;
+use crate::domain::ai::config::LimitKey;
 use crate::domain::ai::{EmbeddingSource, ServingConfig, ServingLevel, UsageEvent};
 use crate::ports::UnitOfWork;
 use lake_kernel::application::{AppError, AppResult};
@@ -36,6 +38,50 @@ pub struct EndpointSession {
     pub config: ServingConfig,
     /// Every connection the configuration serves.
     pub connections: Vec<AiConnection>,
+    /// The groups named by group rate limits the caller belongs to (phase 13).
+    pub groups: Vec<String>,
+    /// Where the gateway writes inference and trace rows, when enabled.
+    pub inference: Option<InferenceWriter>,
+    /// Phase 17: the agent versions the endpoint serves, with their
+    /// definitions (the gateway runs them).
+    pub agents: Vec<super::agents::ServedAgent>,
+}
+
+/// What the AI gateway needs to read an endpoint's traces as the caller:
+/// the traces table and a catalog token for the caller (secret), so the
+/// catalog decides SELECT.
+#[derive(Clone, PartialEq, Eq)]
+pub struct TraceSession {
+    pub principal: String,
+    pub endpoint_id: Uuid,
+    pub traces_table: String,
+    /// Its catalog id (the gateway's own SELECT check).
+    pub traces_table_id: Uuid,
+    pub catalog_token: String,
+}
+
+impl std::fmt::Debug for TraceSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TraceSession")
+            .field("principal", &self.principal)
+            .field("traces_table", &self.traces_table)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A catalog token for the caller (phase 16). `catalog_token` is secret.
+#[derive(Clone, PartialEq, Eq)]
+pub struct CatalogSession {
+    pub principal: String,
+    pub catalog_token: String,
+}
+
+impl std::fmt::Debug for CatalogSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CatalogSession")
+            .field("principal", &self.principal)
+            .finish_non_exhaustive()
+    }
 }
 
 /// What the AI gateway needs to query an index. `catalog_token` is secret.
@@ -65,10 +111,44 @@ impl std::fmt::Debug for IndexSession {
 
 const NO_QUERY: &str = "PERMISSION_DENIED: you do not have CAN_QUERY on this serving_endpoint.";
 const NO_SELECT: &str = "PERMISSION_DENIED: you do not have SELECT on this table.";
+const NO_VIEW: &str = "PERMISSION_DENIED: you do not have CAN_VIEW on this serving_endpoint.";
+const NO_TRACES: &str =
+    "FAILED_PRECONDITION: this serving endpoint has no traces table; enable its inference table.";
+
+/// The groups that group rate limits name and `principal` belongs to
+/// (directly or nested); nothing else of the directory is read.
+async fn limited_groups(
+    uow: &mut dyn UnitOfWork,
+    config: &ServingConfig,
+    principal: &str,
+) -> AppResult<Vec<String>> {
+    let mut out = Vec::new();
+    for limit in &config.rate_limits {
+        let Some(group) = limit
+            .principal
+            .as_deref()
+            .filter(|_| limit.key == LimitKey::Group)
+        else {
+            continue;
+        };
+        if out.iter().any(|g| g == group) {
+            continue;
+        }
+        if let Some(id) = uow.directory().id_by_name(group).await?
+            && uow.directory().is_member(principal, id).await?
+        {
+            out.push(group.to_string());
+        }
+    }
+    Ok(out)
+}
 
 impl AiService {
     /// The token's principal name: recorded when its data token was minted.
-    async fn token_principal(uow: &mut dyn UnitOfWork, caller: &TokenCaller) -> AppResult<String> {
+    pub(super) async fn token_principal(
+        uow: &mut dyn UnitOfWork,
+        caller: &TokenCaller,
+    ) -> AppResult<String> {
         uow.principals()
             .name_of(caller.principal_id)
             .await?
@@ -77,7 +157,7 @@ impl AiService {
             })
     }
 
-    async fn holds(
+    pub(super) async fn holds(
         &self,
         tenant: Tenant,
         name: &str,
@@ -123,12 +203,67 @@ impl AiService {
         for c in e.config.connections() {
             connections.push(ai_connection(uow.as_mut(), c).await?);
         }
+        let groups = limited_groups(uow.as_mut(), &e.config, &principal).await?;
+        let inference = self
+            .inference_writer(uow.as_mut(), caller.tenant, &e, caller.expires_at)
+            .await?;
+        let agents = super::agents::served_agents(uow.as_mut(), &e.config).await?;
         Ok(EndpointSession {
             principal,
             endpoint_id: e.id,
             name: e.name,
             config: e.config,
             connections,
+            groups,
+            inference,
+            agents,
+        })
+    }
+
+    /// The traces table of endpoint `name` and a catalog token for the
+    /// caller, who needs CAN_VIEW on the endpoint (SELECT is the catalog's).
+    pub async fn trace_session(&self, caller: TokenCaller, name: &str) -> AppResult<TraceSession> {
+        let mut uow = self.core.begin(caller.tenant).await?;
+        let principal = Self::token_principal(uow.as_mut(), &caller).await?;
+        let e = load_endpoint(uow.as_mut(), name).await?;
+        let relation = ServingLevel::CanView.check_relation();
+        if !self
+            .holds(
+                caller.tenant,
+                &principal,
+                relation,
+                (AuthzKind::ServingEndpoint, e.id),
+            )
+            .await?
+        {
+            return Err(AppError::PermissionDenied(NO_VIEW.into()));
+        }
+        let no_traces = || AppError::FailedPrecondition(NO_TRACES.into());
+        let traces_table_id = e.tables.traces.ok_or_else(no_traces)?;
+        let traces_table = super::inference::table_name(uow.as_mut(), Some(traces_table_id))
+            .await?
+            .ok_or_else(no_traces)?;
+        let catalog_token = self.catalog_token(&principal, caller.tenant, caller.expires_at)?;
+        Ok(TraceSession {
+            principal,
+            endpoint_id: e.id,
+            traces_table,
+            traces_table_id,
+            catalog_token,
+        })
+    }
+
+    /// A catalog token for the data token's principal and workspace, expiring
+    /// no later than the data token (phase 16, AC-AI16-05): the AI gateway
+    /// reads catalog metadata with it as the caller (the SQL assistant's and
+    /// Q&A spaces' grounding), so the catalog's browse rule decides.
+    pub async fn catalog_session(&self, caller: TokenCaller) -> AppResult<CatalogSession> {
+        let mut uow = self.core.begin(caller.tenant).await?;
+        let principal = Self::token_principal(uow.as_mut(), &caller).await?;
+        let catalog_token = self.catalog_token(&principal, caller.tenant, caller.expires_at)?;
+        Ok(CatalogSession {
+            principal,
+            catalog_token,
         })
     }
 
@@ -171,10 +306,7 @@ impl AiService {
             .await?
             .ok_or_else(|| AppError::FailedPrecondition("the index table was dropped".into()))?
             .full_name();
-        let ttl = Duration::seconds(self.core.deps.settings.job_token_ttl_secs.max(60));
-        let exp = (self.core.now() + ttl).timestamp().min(caller.expires_at);
-        let claims = JobTokenClaims::new(&principal, caller.tenant, self.core.new_id(), exp);
-        let catalog_token = format!("job:{}", self.core.deps.tokens.sign_job(&claims)?);
+        let catalog_token = self.catalog_token(&principal, caller.tenant, caller.expires_at)?;
         let (embedding_endpoint, embedding_dimension) = match &index.embedding {
             EmbeddingSource::Endpoint(e) => (Some(e.clone()), None),
             EmbeddingSource::Vectors(d) => (None, Some(*d)),

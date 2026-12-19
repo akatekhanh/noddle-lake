@@ -79,6 +79,7 @@ pub fn status_code(status: &str) -> u16 {
         "guardrail_blocked" => 403,
         "rate_limited" => 429,
         "stream_failed" => 502,
+        "provider_unavailable" => 503,
         other => other
             .strip_prefix("provider_")
             .and_then(|c| c.parse().ok())

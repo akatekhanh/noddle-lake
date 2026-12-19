@@ -55,7 +55,7 @@ describe("ComputePage", () => {
 
     await user.click(screen.getByRole("combobox", { name: "State" }));
     await user.click(await screen.findByRole("option", { name: "Stopped" }));
-    expect(await screen.findByText("No compute matches these filters.")).toBeInTheDocument();
+    expect(await screen.findByText("No computes match the current search and filters.")).toBeInTheDocument();
   });
 
   it("starts and stops a managed compute from its row", async () => {
@@ -86,6 +86,6 @@ describe("ComputePage", () => {
 
   it("offers to create compute when there is none", async () => {
     renderWithProviders(<ComputePage />, { url: "/w/default/compute" });
-    expect(await screen.findByText("No compute")).toBeInTheDocument();
+    expect(await screen.findByText("No computes yet")).toBeInTheDocument();
   });
 });

@@ -21,7 +21,7 @@ export function ConnectionTab({ compute, isOwner }: { compute: Compute; isOwner:
   const connection = useConnection(compute.id, true);
   const [rotating, setRotating] = useState(false);
   if (connection.error && !connection.data) {
-    return <QueryFailure error={connection.error} onRetry={() => void connection.refetch()} what="connection" privilege="CAN_MANAGE on the compute" />;
+    return <QueryFailure error={connection.error} onRetry={() => void connection.refetch()} what="connection" privilege="CAN_MANAGE" securable="this compute" />;
   }
   const data = connection.data;
   if (!data) return <Skeleton className="h-40 w-full" />;

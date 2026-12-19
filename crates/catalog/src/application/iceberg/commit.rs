@@ -8,7 +8,7 @@ use std::str::FromStr;
 use iceberg::MetadataLocation;
 use iceberg::spec::TableMetadata;
 
-use lake_kernel::application::{AppError, AppResult};
+use lake_kernel::application::{AppError, AppResult, Guard};
 use lake_kernel::domain::Principal;
 
 use super::tables::parse_metadata;
@@ -98,11 +98,22 @@ impl IcebergService {
         changes: Vec<TableChange>,
     ) -> AppResult<Vec<Committed>> {
         let g = self.core.guard(op, p).await?;
+        self.commit_with(&g, catalog, changes).await
+    }
+
+    /// commit_many after the guard (updateTable makes its own).
+    pub(super) async fn commit_with(
+        &self,
+        g: &Guard<'_>,
+        catalog: &str,
+        changes: Vec<TableChange>,
+    ) -> AppResult<Vec<Committed>> {
+        let p = g.principal();
         system::ensure_writable(catalog, p)?;
         let tables = self.tables_of(p, catalog, &changes).await?;
         for t in &tables {
             let target = Target::of(SecurableKind::Table, t.id);
-            access::require(&g, AccessPath::WriteTable, target).await?;
+            access::require(g, AccessPath::WriteTable, target).await?;
         }
         let mut results = Vec::with_capacity(changes.len());
         for (t, c) in tables.iter().zip(&changes) {
@@ -153,6 +164,7 @@ impl IcebergService {
                 metadata_location: &done.metadata_location,
                 metadata: &metadata,
                 updated_by: &p.name,
+                comment: comment_change(t, &done.metadata),
             };
             if !uow.tables().compare_and_swap(&swap).await? {
                 return Err(AppError::CommitConflict(format!(
@@ -163,4 +175,16 @@ impl IcebergService {
         }
         self.core.commit(uow, p.tenant).await
     }
+}
+
+/// The table comment a commit sets: the Iceberg `comment` property when the
+/// commit changed it (the table's comment is that property, as at create).
+fn comment_change<'a>(t: &Table, next: &'a TableMetadata) -> Option<Option<&'a str>> {
+    let before = t
+        .metadata
+        .as_ref()
+        .and_then(|m| m.pointer("/properties/comment"))
+        .and_then(serde_json::Value::as_str);
+    let after = next.properties().get("comment").map(String::as_str);
+    (before != after).then_some(after)
 }

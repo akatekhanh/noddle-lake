@@ -111,6 +111,20 @@ fn to_proto(spec: JobSpec) -> proto::JobSpec {
         vector_sync: spec.vector_sync.map(vector_sync),
         stream_ingest: spec.stream_ingest.map(stream_ingest),
         workspace_purge: spec.workspace_purge.map(workspace_purge),
+        ai: spec.ai.map(|a| proto::AiAccess {
+            data_token: a.data_token,
+            defaults_json: a.defaults_json,
+        }),
+    }
+}
+
+/// agent.proto AiUsage as the scheduler keeps it (counts only).
+pub(super) fn ai_usage(u: proto::AiUsage) -> crate::domain::job_ai::AiUsage {
+    crate::domain::job_ai::AiUsage {
+        rows: u.rows,
+        failed_rows: u.failed_rows,
+        calls: u.calls,
+        tokens: u.tokens,
     }
 }
 
@@ -131,6 +145,7 @@ pub(super) fn kinds_for(capabilities: &[String]) -> Vec<JobKind> {
                         | JobKind::VectorSync
                         | JobKind::StreamIngest
                         | JobKind::WorkspacePurge
+                        | JobKind::Evaluation
                 )
             })
             .collect();
@@ -151,6 +166,7 @@ pub(super) fn kinds_for(capabilities: &[String]) -> Vec<JobKind> {
         JobKind::VectorSync,
         JobKind::StreamIngest,
         JobKind::WorkspacePurge,
+        JobKind::Evaluation,
     ] {
         if has(&[kind.as_str()]) {
             kinds.push(kind);
@@ -175,7 +191,8 @@ mod tests {
 
     #[test]
     fn capabilities_map_to_agent_kinds() {
-        assert_eq!(kinds_for(&[]).len(), JobKind::AGENT_KINDS.len() - 4);
+        assert_eq!(kinds_for(&[]).len(), JobKind::AGENT_KINDS.len() - 5);
+        assert!(!kinds_for(&[]).contains(&JobKind::Evaluation));
         assert!(!kinds_for(&[]).contains(&JobKind::StreamIngest));
         assert!(!kinds_for(&[]).contains(&JobKind::WorkspacePurge));
         assert_eq!(

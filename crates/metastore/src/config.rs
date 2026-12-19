@@ -194,6 +194,8 @@ pub struct Config {
     /// candidate is one OpenFGA check, so it bounds a list request's cost
     /// whatever the number of objects; default DEFAULT_LIST_SCAN_BUDGET.
     pub list_scan_budget: usize,
+    /// Sign-in (ADR-016): platform token keys, the identity provider.
+    pub auth: crate::adapters::identity_provider::AuthConfig,
 }
 
 fn var(name: &str) -> Result<String> {
@@ -339,6 +341,8 @@ impl Config {
         let list_scan_budget = var_or("LAKE_LIST_SCAN_BUDGET", DEFAULT_LIST_SCAN_BUDGET)
             .parse()
             .context("LAKE_LIST_SCAN_BUDGET")?;
+        let public_url = var_or("LAKE_PUBLIC_URL", &format!("http://{listen}"));
+        let auth = crate::adapters::identity_provider::AuthConfig::from_env(&public_url)?;
         let cfg = Config {
             database: crate::adapters::postgres::DatabaseConfig::from_env()?,
             openfga_url,
@@ -352,9 +356,10 @@ impl Config {
             dev_auth,
             metastore_admins,
             account_admins,
-            public_url: var_or("LAKE_PUBLIC_URL", &format!("http://{listen}")),
+            public_url,
             listen,
             list_scan_budget,
+            auth,
             scheduler: scheduler_from_env()?,
             tenancy: tenancy_from_env(mode)?,
         };
@@ -362,8 +367,9 @@ impl Config {
         Ok(cfg)
     }
 
-    /// ADR-016 default: static development tokens are never deployable, so
-    /// they are refused on anything but a loopback listener.
+    /// ADR-016: platform tokens from exchangeToken (LAKE_AUTH_SIGNING_KEY);
+    /// static development tokens are never deployable, so they are refused
+    /// on anything but a loopback listener.
     pub fn validate(&self) -> Result<()> {
         if self.dev_auth && !self.listen.ip().is_loopback() {
             bail!(
@@ -371,9 +377,10 @@ impl Config {
                 self.listen
             );
         }
-        if !self.dev_auth {
+        self.auth.validate()?;
+        if !self.dev_auth && !self.auth.signs_tokens() {
             bail!(
-                "no authentication is configured: set LAKE_DEV_AUTH=1 for local development (ADR-016 is open)"
+                "no authentication is configured: set LAKE_AUTH_SIGNING_KEY and LAKE_AUTH_OIDC_ISSUER (ADR-016), or LAKE_DEV_AUTH=1 on a loopback listener for local development"
             );
         }
         if self.mode == DeploymentMode::Hybrid && self.scheduler.agent.is_none() {

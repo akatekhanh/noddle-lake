@@ -77,7 +77,8 @@ fn executor(config: &AgentConfig, catalog_base: &str) -> anyhow::Result<JobExecu
         config.worker_bin.clone(),
         Metastore::iceberg_endpoint(catalog_base),
         config.worker_extension_dir.clone(),
-    );
+    )
+    .with_ai_gateway(&config.ai_gateway_url);
     let serving = Arc::new(ClickHouse::new(
         http.clone(),
         config.clickhouse.clone(),

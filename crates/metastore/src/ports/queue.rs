@@ -9,6 +9,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::domain::compute::lifecycle::ComputeAdmission;
+use crate::domain::job_ai::AiUsage;
 use crate::domain::{Job, JobKind, JobStatus};
 use lake_kernel::application::AppResult;
 
@@ -96,6 +97,16 @@ pub trait JobQueue: Send + Sync {
     async fn statuses(&self, ids: &[Uuid]) -> AppResult<Vec<(Uuid, JobStatus)>>;
     /// Running jobs whose lease ended before `now`.
     async fn expired(&self, now: DateTime<Utc>) -> AppResult<Vec<Uuid>>;
+    /// Keep `usage` as the AI function counts of job `id` while `agent`
+    /// holds it running at `attempt` (0: any attempt, an older agent);
+    /// false when it no longer does (agent.proto JobProgress.ai).
+    async fn record_ai_usage(
+        &self,
+        agent: &str,
+        id: Uuid,
+        attempt: u32,
+        usage: AiUsage,
+    ) -> AppResult<bool>;
 }
 
 /// A locked job row. Dropping it releases the lock without changes.

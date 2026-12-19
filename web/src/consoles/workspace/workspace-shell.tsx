@@ -2,18 +2,20 @@
 
 import { QueryClientProvider } from "@tanstack/react-query";
 import { usePathname, useRouter } from "next/navigation";
+import { House } from "lucide-react";
 import { useState, type ReactNode } from "react";
-import { ConsoleFrame, EmptyState, ErrorBanner, navItems, PageBody, Skeleton } from "@/components/kit";
+import { CommandSearchContext, ConsoleFrame, EmptyState, ErrorBanner, navItems, PageBody, Skeleton, type CommandItem, type NavItem } from "@/components/kit";
 import { NoticeBanner } from "@/features/billing/notice-banner";
+import { useObjectSearchSource } from "@/features/search/command-source";
 import { makeQueryClient } from "@/lib/api/query-client";
 import { useCurrentPrincipal } from "@/lib/api/queries";
 import type { ProductId } from "@/lib/api/types";
 import { workspaceRoot } from "./areas";
 import { ProductSwitcher } from "./product-switcher";
-import { areaOfPath, enabledProducts, PRODUCT_LABEL, productAreaIds, productAreas, productsOfPath } from "./products";
+import { areaOfPath, enabledProducts, PRODUCT_ICON, PRODUCT_LABEL, productAreaIds, productAreas, productsOfPath } from "./products";
 import { useSelectedProduct, useWorkspaceProducts } from "./use-product";
-import { WorkspaceFooter } from "./workspace-footer";
-import { WorkspaceRouteProvider } from "./workspace-context";
+import { useWorkspaceChrome } from "./workspace-chrome";
+import { WorkspaceProductProvider, WorkspaceRouteProvider } from "./workspace-context";
 
 /**
  * The workspace console. It owns a query cache per workspace (mount it with
@@ -47,8 +49,12 @@ function WorkspaceGate({ workspace, children }: { workspace: string; children: R
   const [product, selectProduct] = useSelectedProduct(workspace, enabled, products.isSuccess);
   const router = useRouter();
   const root = workspaceRoot(workspace);
-  const items = navItems(productAreas(product), root);
-  const footer = (collapsed: boolean) => <WorkspaceFooter current={workspace} collapsed={collapsed} />;
+  // Home (the workspace's start page) leads the nav; it has no group caption.
+  const home: NavItem = { id: "home", label: "Home", href: root, icon: House, group: "" };
+  const items = [home, ...navItems(productAreas(product), root)];
+  const chrome = useWorkspaceChrome(workspace);
+  // Phase 14: the palette's Objects section (searchObjects), for members only.
+  const objectSearch = useObjectSearchSource(root);
 
   const switchTo = (next: ProductId) => {
     selectProduct(next);
@@ -58,6 +64,12 @@ function WorkspaceGate({ workspace, children }: { workspace: string; children: R
     const home = productAreas(next)[0];
     if (home) router.push(`${root}/${home.path}`);
   };
+  const productCommands: CommandItem[] =
+    enabled.length > 1
+      ? enabled
+          .filter((p) => p !== product)
+          .map((p) => ({ id: `product:${p}`, label: `${PRODUCT_LABEL[p]} platform`, group: "Switch to", icon: PRODUCT_ICON[p], onSelect: () => switchTo(p) }))
+      : [];
   const header =
     enabled.length > 1 ? (collapsed: boolean) => <ProductSwitcher products={enabled} selected={product} onSelect={switchTo} collapsed={collapsed} /> : undefined;
 
@@ -70,8 +82,10 @@ function WorkspaceGate({ workspace, children }: { workspace: string; children: R
   else if (found)
     body = (
       <WorkspaceRouteProvider workspace={found}>
-        <NoticeBanner />
-        {children}
+        <WorkspaceProductProvider value={{ product, enabled, select: switchTo, known: !products.isPending }}>
+          <NoticeBanner />
+          {children}
+        </WorkspaceProductProvider>
       </WorkspaceRouteProvider>
     );
   else if (me.isPending) body = <PageBody><Skeleton className="h-8 w-64" /></PageBody>;
@@ -88,9 +102,20 @@ function WorkspaceGate({ workspace, children }: { workspace: string; children: R
     );
 
   return (
-    <ConsoleFrame consoleName={workspace} items={items} footer={footer} header={header}>
-      {body}
-    </ConsoleFrame>
+    <CommandSearchContext.Provider value={found ? objectSearch : null}>
+      <ConsoleFrame
+        consoleName={workspace}
+        items={items}
+        header={header}
+        switcher={chrome.switcher}
+        user={chrome.user}
+        commands={[...productCommands, ...chrome.commands]}
+        recentScope={chrome.recentScope}
+        homeHref={root}
+      >
+        {body}
+      </ConsoleFrame>
+    </CommandSearchContext.Provider>
   );
 }
 

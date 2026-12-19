@@ -6,13 +6,14 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::{PgUnitOfWork, db_err};
+use crate::domain::job_ai::AiUsage;
 use crate::domain::{AclLevel, Job, JobKind, JobQuery, JobStatus};
 use crate::ports::JobRepository;
 use lake_kernel::application::{AppError, AppResult};
 use lake_kernel::ports::StoredSubject;
 
 pub(super) const JOB_COLS: &str = "id, workspace_id, kind, status, owner, run_as, payload, attempt, max_attempts, \
-     claimed_by, lease_expires_at, error, result, created_at, finished_at";
+     claimed_by, lease_expires_at, error, result, created_at, finished_at, ai_usage";
 
 #[derive(sqlx::FromRow)]
 pub(super) struct JobRow {
@@ -31,6 +32,7 @@ pub(super) struct JobRow {
     result: Option<Value>,
     created_at: DateTime<Utc>,
     finished_at: Option<DateTime<Utc>>,
+    ai_usage: Option<Value>,
 }
 
 impl TryFrom<JobRow> for Job {
@@ -52,6 +54,7 @@ impl TryFrom<JobRow> for Job {
             result: r.result,
             created_at: r.created_at,
             finished_at: r.finished_at,
+            ai_usage: AiUsage::from_stored(r.ai_usage),
         })
     }
 }
@@ -60,7 +63,7 @@ impl TryFrom<JobRow> for Job {
 pub(super) async fn update_job(conn: &mut sqlx::PgConnection, j: &Job) -> AppResult<()> {
     sqlx::query(
         "UPDATE jobs SET status = $2, attempt = $3, claimed_by = $4, lease_expires_at = $5, error = $6, \
-         finished_at = $7, result = $8 WHERE id = $1",
+         finished_at = $7, result = $8, ai_usage = $9 WHERE id = $1",
     )
     .bind(j.id)
     .bind(j.status.as_str())
@@ -70,6 +73,7 @@ pub(super) async fn update_job(conn: &mut sqlx::PgConnection, j: &Job) -> AppRes
     .bind(&j.error)
     .bind(j.finished_at)
     .bind(&j.result)
+    .bind(j.ai_usage.and_then(|u| serde_json::to_value(u).ok()))
     .execute(conn)
     .await
     .map_err(db_err)?;

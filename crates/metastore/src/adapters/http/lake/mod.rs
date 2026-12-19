@@ -3,9 +3,11 @@
 
 pub mod account;
 pub mod ai;
+pub mod ai_functions;
 pub mod audit;
 pub mod compute;
 pub mod daily;
+pub mod feature_serving;
 pub mod oltp;
 pub mod policies;
 pub mod serving;
@@ -70,6 +72,8 @@ pub struct JobDto {
     pub finished_at: Option<i64>,
     pub payload: Value,
     pub caller_level: Option<&'static str>,
+    /// A sql job's AI function counts (phase 14; openapi JobAiUsage).
+    pub ai_usage: Option<crate::domain::job_ai::AiUsage>,
 }
 
 impl From<JobView> for JobDto {
@@ -94,6 +98,7 @@ impl From<JobView> for JobDto {
             finished_at: j.finished_at.map(|t| t.timestamp_millis()),
             payload,
             caller_level,
+            ai_usage: j.ai_usage,
         }
     }
 }

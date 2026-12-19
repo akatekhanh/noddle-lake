@@ -110,7 +110,7 @@ test("creates an index from a catalog table and queries it through the AI gatewa
     await expect(page.getByText("Online").first()).toBeVisible({ timeout: 60_000 });
 
     await page.getByLabel("Query text").fill("refunds");
-    await page.getByRole("button", { name: "Search" }).click();
+    await page.getByRole("button", { name: "Search", exact: true }).click();
     const results = card(page, "Results");
     await expect(results).toContainText("0 rows, nearest first.", { timeout: 30_000 });
     await expect(results.getByText("No rows matched.")).toBeVisible();
@@ -143,10 +143,10 @@ test("a failing index query and a missing index show inline errors", async ({ pa
   await signIn(page, qaAdmin());
   await page.goto(`/w/${ws}/vector-search/indexes/${index}`);
   await expect(page.getByRole("heading", { name: index, level: 1 })).toBeVisible();
-  await page.getByRole("button", { name: "Search" }).click();
+  await page.getByRole("button", { name: "Search", exact: true }).click();
   await expect(page.getByText("Type what to search for.")).toBeVisible();
   await page.getByLabel("Query text").fill("refunds");
-  await page.getByRole("button", { name: "Search" }).click();
+  await page.getByRole("button", { name: "Search", exact: true }).click();
   // An unreachable embedding provider is a 503 TEMPORARILY_UNAVAILABLE with a fixed message.
   const alert = page.getByRole("alert").filter({ hasText: "Temporarily unavailable" });
   await expect(alert).toBeVisible({ timeout: 30_000 });

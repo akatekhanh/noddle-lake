@@ -5,8 +5,8 @@ services:
   # Control-plane Postgres. lake is the bootstrap superuser only (ADR-036
   # default): dev/postgres-init.sql (fresh volume; dev/db-roles.sh on an
   # existing one) creates lake_owner, the service logins lake_migrator,
-  # lake_app, lake_scheduler, lake_platform and openfga_owner, with LOGIN
-  # when their LAKE_PG_*_PASSWORD is set.
+  # lake_app, lake_scheduler, lake_platform, openfga_owner and
+  # keycloak_owner, with LOGIN when their LAKE_PG_*_PASSWORD is set.
   postgres:
     image: postgres:17
     environment:
@@ -18,6 +18,7 @@ services:
       LAKE_PG_SCHEDULER_PASSWORD: ${LAKE_PG_SCHEDULER_PASSWORD:-}
       LAKE_PG_PLATFORM_PASSWORD: ${LAKE_PG_PLATFORM_PASSWORD:-}
       LAKE_PG_OPENFGA_PASSWORD: ${LAKE_PG_OPENFGA_PASSWORD:-}
+      LAKE_PG_KEYCLOAK_PASSWORD: ${LAKE_PG_KEYCLOAK_PASSWORD:-}
     ports: ["127.0.0.1:${LAKE_PG_PORT:-5442}:5432"]
     volumes:
       - pg:/var/lib/postgresql/data
@@ -155,6 +156,44 @@ services:
       test: ["CMD-SHELL", "rpk cluster health | grep -E 'Healthy:.+true'"]
       interval: 2s
       retries: 30
+
+  # Identity provider (ADR-016): Keycloak 26 on the control-plane Postgres
+  # (database keycloak, owner keycloak_owner; dev/postgres-init.sql or
+  # dev/db-roles.sh). Imports the realms accounts (Organizations on; clients
+  # lake-console and lake-metastore) and staff (client lake-platform-console)
+  # once, when they do not exist yet; their client secrets come from .env
+  # through the ${...} placeholders of dev/keycloak/*.json. Issuers are
+  # http://localhost:<port>/realms/<realm> for the browser, the web server
+  # and the metastore alike (KC_HOSTNAME). Dev mode: plain HTTP, loopback only.
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.4.0
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
+      KC_DB_USERNAME: keycloak_owner
+      KC_DB_PASSWORD: ${LAKE_PG_KEYCLOAK_PASSWORD:-}
+      KC_HOSTNAME: http://localhost:${LAKE_KEYCLOAK_PORT:-8470}
+      KC_HEALTH_ENABLED: "true"
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${LAKE_KEYCLOAK_ADMIN_PASSWORD:-}
+      LAKE_WEB_OIDC_CLIENT_SECRET: ${LAKE_WEB_OIDC_CLIENT_SECRET:-}
+      LAKE_WEB_STAFF_OIDC_CLIENT_SECRET: ${LAKE_WEB_STAFF_OIDC_CLIENT_SECRET:-}
+      LAKE_KEYCLOAK_ADMIN_CLIENT_SECRET: ${LAKE_KEYCLOAK_ADMIN_CLIENT_SECRET:-}
+    ports: ["127.0.0.1:${LAKE_KEYCLOAK_PORT:-8470}:8080"]
+    volumes:
+      - ./keycloak/accounts-realm.json:/opt/keycloak/data/import/accounts-realm.json:ro
+      - ./keycloak/staff-realm.json:/opt/keycloak/data/import/staff-realm.json:ro
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  # Invitation and password mail of the dev Keycloak (realm SMTP mailpit:1025).
+  # UI http://localhost:8471; nothing leaves the machine.
+  mailpit:
+    image: axllent/mailpit:v1.27
+    ports:
+      - "127.0.0.1:${LAKE_MAILPIT_UI_PORT:-8471}:8025"
+      - "127.0.0.1:${LAKE_MAILPIT_SMTP_PORT:-8472}:1025"
 
 volumes:
   pg:

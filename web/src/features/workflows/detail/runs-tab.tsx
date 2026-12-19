@@ -2,10 +2,12 @@
 
 import { useRouter } from "next/navigation";
 import { Card, DataTable, EmptyState, ErrorBanner, Skeleton, StatusPill, type Column } from "@/components/kit";
+import { CopyId, FilterChips, ListEmpty, RelativeTime } from "@/components/patterns";
 import { useWorkspaceRoute } from "@/consoles/workspace/workspace-context";
-import type { Workflow, WorkflowRun } from "@/lib/api/endpoints/workflows";
-import { formatDuration, formatTimestamp } from "@/lib/format";
-import { runDuration, shortRunId, statusProps, TRIGGER_LABEL } from "../model";
+import type { Workflow, WorkflowRun, WorkflowRunState } from "@/lib/api/endpoints/workflows";
+import { countBy, formatDuration } from "@/lib/format";
+import { useUrlState } from "@/lib/url-state";
+import { RUN_STATES, runDuration, stateLabel, statusProps, TRIGGER_LABEL } from "../model";
 import { useWorkflowRuns } from "../queries";
 import { RunsMatrix } from "./runs-matrix";
 
@@ -14,6 +16,8 @@ export function RunsTab({ workflow }: { workflow: Workflow }) {
   const { root } = useWorkspaceRoute();
   const router = useRouter();
   const runs = useWorkflowRuns(workflow.id);
+  const { get, patch } = useUrlState();
+  const stateFilter = RUN_STATES.find((s) => s === get("runstate")) ?? null;
   const now = runs.dataUpdatedAt;
   const href = (run: WorkflowRun, task?: string) => `${root}/workflows/${workflow.id}/runs/${run.run_id}${task ? `?task=${encodeURIComponent(task)}` : ""}`;
 
@@ -32,7 +36,7 @@ export function RunsTab({ workflow }: { workflow: Workflow }) {
       id: "started",
       header: "Started",
       sortValue: (r) => r.created_at,
-      cell: (r) => <span className="text-ink">{formatTimestamp(r.started_at ?? r.created_at)}</span>,
+      cell: (r) => <RelativeTime ms={r.started_at ?? r.created_at} className="text-ink tabular-nums" />,
       flags: (r) => (r.attempt > 1 ? [`repair attempt ${r.attempt}`] : []),
     },
     { id: "state", header: "State", cell: (r) => <StatusPill {...statusProps(r.state)} /> },
@@ -43,33 +47,45 @@ export function RunsTab({ workflow }: { workflow: Workflow }) {
       header: "Run",
       flex: true,
       cell: (r) => (
-        <span className="font-mono text-xs text-muted">
-          {shortRunId(r.run_id)}
-          {r.parameters && Object.keys(r.parameters).length > 0
-            ? `  ${Object.entries(r.parameters)
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+          <CopyId value={r.run_id} short={8} label="Copy run id" />
+          {r.run_as ? <span className="text-[11px] text-muted">as {r.run_as}</span> : null}
+          {r.parameters && Object.keys(r.parameters).length > 0 ? (
+            <span className="font-mono text-[11px] break-all text-muted">
+              {Object.entries(r.parameters)
                 .map(([k, v]) => `${k}=${v}`)
-                .join(", ")}`
-            : ""}
-        </span>
+                .join(", ")}
+            </span>
+          ) : null}
+        </div>
       ),
     },
   ];
 
+  const counts = countBy(runs.data, (r) => r.state);
+  const rows = stateFilter ? runs.data.filter((r) => r.state === stateFilter) : runs.data;
   return (
     <div className="flex flex-col gap-4">
       <Card title="Run matrix" description="Newest runs on the right; each cell is one task run. A bar's height is the run's duration.">
         <RunsMatrix tasks={workflow.tasks} runs={runs.data} runHref={href} now={now} />
       </Card>
+      <FilterChips<WorkflowRunState>
+        aria-label="Run state"
+        value={stateFilter}
+        onChange={(next) => patch({ runstate: next, runs_page: null })}
+        options={RUN_STATES.filter((s) => counts[s]).map((s) => ({ value: s, label: stateLabel(s), count: counts[s] }))}
+      />
       <Card flush>
         <DataTable
           aria-label="Runs"
+          density="compact"
           urlPrefix="runs_"
           columns={columns}
-          rows={runs.data}
+          rows={rows}
           rowKey={(r) => r.run_id}
           onRowClick={(r) => router.push(href(r))}
           defaultSort={{ id: "started", desc: true }}
-          empty={null}
+          empty={<ListEmpty filtered noun="runs" onClear={() => patch({ runstate: null })} />}
         />
       </Card>
     </div>

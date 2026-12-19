@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use lake_kernel::application::{AppError, AppResult, Missing, PageCursor, PageRequest};
+use lake_kernel::application::{AppError, AppResult, Guard, Missing, PageCursor, PageRequest};
 use lake_kernel::domain::tuple::user;
 use lake_kernel::domain::{AuthzKind, Name, Principal, RelationTuple, TupleOp};
 
@@ -15,6 +15,7 @@ use crate::domain::{
     AccessPath, Catalog, IsolationMode, Metastore, Schema, SchemaFullName, SecurableKind, Table,
     TableFullName,
 };
+use crate::ports::CatalogUnitOfWork;
 
 pub const MAX_CATALOGS: usize = 1000;
 pub const MAX_SCHEMAS: usize = 1000;
@@ -59,6 +60,28 @@ impl Surface {
         }
     }
 
+    /// Make the container check: on the UC surface a container of catalog
+    /// `c` the caller may not even browse answers `unbrowsable`; Iceberg
+    /// REST keeps PERMISSION_DENIED.
+    async fn container_access(
+        self,
+        g: &Guard<'_>,
+        uow: &mut dyn CatalogUnitOfWork,
+        (c, target): (&Catalog, Target),
+        hidden: AppError,
+    ) -> AppResult<()> {
+        match self {
+            Surface::UnityCatalog => {
+                if access::permits(g, self.container(), target).await? {
+                    Ok(())
+                } else {
+                    Err(unbrowsable(uow, g.principal(), c, hidden).await?)
+                }
+            }
+            Surface::IcebergRest => access::require(g, self.container(), target).await.map(drop),
+        }
+    }
+
     /// The path each listed schema is filtered by.
     fn schema_filter(self) -> AccessPath {
         self.container()
@@ -71,6 +94,31 @@ impl Surface {
             Surface::IcebergRest => AccessPath::ReadTable,
         }
     }
+}
+
+/// What a caller who may not even browse a securable of catalog `c` is
+/// told (business-spec errors): PERMISSION_DENIED when `c` is isolated and
+/// the calling workspace is not bound to it (AC-PERM-06), else `hidden`
+/// (NOT_FOUND, so the answer does not reveal that it exists).
+pub(super) async fn unbrowsable(
+    uow: &mut dyn CatalogUnitOfWork,
+    p: &Principal,
+    c: &Catalog,
+    hidden: AppError,
+) -> AppResult<AppError> {
+    if c.isolation_mode == IsolationMode::Isolated {
+        let bound = uow.catalogs().bindings(c.id).await?;
+        if !bound
+            .iter()
+            .any(|b| b.workspace_id == p.tenant.workspace_id)
+        {
+            return Ok(AppError::PermissionDenied(format!(
+                "PERMISSION_DENIED: catalog {} is not bound to this workspace.",
+                c.name
+            )));
+        }
+    }
+    Ok(hidden)
 }
 
 /// One page of schemas of a catalog, as listSchemas and icebergListNamespaces ask for it.
@@ -118,6 +166,16 @@ impl CatalogService {
         page: PageRequest,
     ) -> AppResult<(Vec<Catalog>, Option<String>)> {
         let g = self.core.guard("listCatalogs", p).await?;
+        self.catalogs_in(&g, page).await
+    }
+
+    /// listCatalogs after the guard.
+    pub(super) async fn catalogs_in(
+        &self,
+        g: &Guard<'_>,
+        page: PageRequest,
+    ) -> AppResult<(Vec<Catalog>, Option<String>)> {
+        let p = g.principal();
         let mut uow = self.core.begin(p.tenant).await?;
         let ms = resolve::metastore(uow.as_mut()).await?;
         let mut cur = PageCursor::new(
@@ -129,7 +187,7 @@ impl CatalogService {
         while let Some(n) = cur.next_fetch() {
             let batch = uow.catalogs().list_catalogs(ms.id, cur.after(), n).await?;
             let ids: Vec<_> = batch.iter().map(|c| c.id).collect();
-            let ok = access::visible(&g, AccessPath::BrowseMetadata, SecurableKind::Catalog, &ids)
+            let ok = access::visible(g, AccessPath::BrowseMetadata, SecurableKind::Catalog, &ids)
                 .await?;
             cur.absorb(batch, ok, n, |c| c.name.clone());
         }
@@ -195,10 +253,15 @@ impl CatalogService {
     /// business-spec errors: a catalog the caller may not even browse is NOT_FOUND.
     pub async fn get_catalog(&self, p: &Principal, name: &str) -> AppResult<Catalog> {
         let g = self.core.guard("getCatalog", p).await?;
-        let mut uow = self.core.begin(p.tenant).await?;
+        self.catalog_in(&g, name).await
+    }
+
+    /// getCatalog after the guard.
+    pub(super) async fn catalog_in(&self, g: &Guard<'_>, name: &str) -> AppResult<Catalog> {
+        let mut uow = self.core.begin(g.principal().tenant).await?;
         let c = resolve::catalog(uow.as_mut(), name).await?;
         let target = Target::of(SecurableKind::Catalog, c.id);
-        if !access::permits(&g, AccessPath::BrowseMetadata, target).await? {
+        if !access::permits(g, AccessPath::BrowseMetadata, target).await? {
             return Err(AppError::not_found(Missing::Catalog, name));
         }
         Ok(c)
@@ -226,17 +289,30 @@ impl CatalogService {
         p: &Principal,
         req: SchemasPage<'_>,
     ) -> AppResult<(Vec<Schema>, Option<String>)> {
+        let g = self.core.guard(req.op, p).await?;
+        self.schemas_in(&g, req).await
+    }
+
+    /// One page of schemas after the guard. On the UC surface a catalog
+    /// the caller may not even browse is NOT_FOUND (business-spec errors).
+    pub(super) async fn schemas_in(
+        &self,
+        g: &Guard<'_>,
+        req: SchemasPage<'_>,
+    ) -> AppResult<(Vec<Schema>, Option<String>)> {
         let SchemasPage {
-            op,
+            op: _,
             surface,
             catalog,
             page,
         } = req;
-        let g = self.core.guard(op, p).await?;
-        let mut uow = self.core.begin(p.tenant).await?;
+        let mut uow = self.core.begin(g.principal().tenant).await?;
         let c = resolve::catalog(uow.as_mut(), catalog).await?;
         let target = Target::of(SecurableKind::Catalog, c.id);
-        access::require(&g, surface.container(), target).await?;
+        let hidden = AppError::not_found(Missing::Catalog, catalog);
+        surface
+            .container_access(g, uow.as_mut(), (&c, target), hidden)
+            .await?;
         let mut cur = PageCursor::new(
             page.page_token.as_deref(),
             page.max_results,
@@ -247,7 +323,7 @@ impl CatalogService {
             let batch = uow.catalogs().list_schemas(c.id, cur.after(), n).await?;
             let ids: Vec<_> = batch.iter().map(|s| s.id).collect();
             let ok =
-                access::visible(&g, surface.schema_filter(), SecurableKind::Schema, &ids).await?;
+                access::visible(g, surface.schema_filter(), SecurableKind::Schema, &ids).await?;
             cur.absorb(batch, ok, n, |s| s.name.clone());
         }
         Ok(cur.finish())
@@ -255,14 +331,23 @@ impl CatalogService {
 
     /// One schema, by READ METADATA on it (browse_metadata: granted,
     /// inherited, implied by BROWSE on its catalog or by USE SCHEMA); no
-    /// usage on the catalog is needed.
+    /// usage on the catalog is needed. A schema the caller may not even
+    /// browse is NOT_FOUND (business-spec errors), like getCatalog.
     pub async fn get_schema(&self, p: &Principal, full_name: &str) -> AppResult<Schema> {
         let g = self.core.guard("getSchema", p).await?;
+        self.schema_in(&g, full_name).await
+    }
+
+    /// getSchema after the guard.
+    pub(super) async fn schema_in(&self, g: &Guard<'_>, full_name: &str) -> AppResult<Schema> {
         let n = SchemaFullName::parse(full_name)?;
-        let mut uow = self.core.begin(p.tenant).await?;
-        let (_, s) = resolve::schema(uow.as_mut(), n.catalog.as_str(), n.schema.as_str()).await?;
+        let mut uow = self.core.begin(g.principal().tenant).await?;
+        let (c, s) = resolve::schema(uow.as_mut(), n.catalog.as_str(), n.schema.as_str()).await?;
         let target = Target::of(SecurableKind::Schema, s.id);
-        access::require(&g, AccessPath::BrowseMetadata, target).await?;
+        if !access::permits(g, AccessPath::BrowseMetadata, target).await? {
+            let hidden = AppError::not_found(Missing::Schema, full_name);
+            return Err(unbrowsable(uow.as_mut(), g.principal(), &c, hidden).await?);
+        }
         Ok(s)
     }
 
@@ -336,19 +421,32 @@ impl CatalogService {
         p: &Principal,
         req: TablesPage<'_>,
     ) -> AppResult<(Vec<Table>, Option<String>)> {
+        let g = self.core.guard(req.op, p).await?;
+        self.tables_in(&g, req).await
+    }
+
+    /// One page of tables after the guard. On the UC surface a schema the
+    /// caller may not even browse is NOT_FOUND (business-spec errors).
+    pub(super) async fn tables_in(
+        &self,
+        g: &Guard<'_>,
+        req: TablesPage<'_>,
+    ) -> AppResult<(Vec<Table>, Option<String>)> {
         let TablesPage {
-            op,
+            op: _,
             surface,
             catalog,
             schema,
             page,
             server_max,
         } = req;
-        let g = self.core.guard(op, p).await?;
-        let mut uow = self.core.begin(p.tenant).await?;
-        let (_, s) = resolve::schema(uow.as_mut(), catalog, schema).await?;
+        let mut uow = self.core.begin(g.principal().tenant).await?;
+        let (c, s) = resolve::schema(uow.as_mut(), catalog, schema).await?;
         let target = Target::of(SecurableKind::Schema, s.id);
-        access::require(&g, surface.container(), target).await?;
+        let hidden = AppError::not_found(Missing::Schema, format!("{catalog}.{schema}"));
+        surface
+            .container_access(g, uow.as_mut(), (&c, target), hidden)
+            .await?;
         let mut cur = PageCursor::new(
             page.page_token.as_deref(),
             page.max_results,
@@ -358,18 +456,24 @@ impl CatalogService {
         while let Some(n) = cur.next_fetch() {
             let batch = uow.tables().list_tables(s.id, cur.after(), n).await?;
             let ids: Vec<_> = batch.iter().map(|t| t.id).collect();
-            let ok =
-                access::visible(&g, surface.table_filter(), SecurableKind::Table, &ids).await?;
+            let ok = access::visible(g, surface.table_filter(), SecurableKind::Table, &ids).await?;
             cur.absorb(batch, ok, n, |t| t.name.clone());
         }
         Ok(cur.finish())
     }
 
+    /// One table, by READ METADATA on it; a table the caller may not even
+    /// browse is NOT_FOUND (business-spec errors), like getCatalog.
     pub async fn get_table(&self, p: &Principal, full_name: &str) -> AppResult<Table> {
         let g = self.core.guard("getTable", p).await?;
+        self.table_in(&g, full_name).await
+    }
+
+    /// getTable after the guard.
+    pub(super) async fn table_in(&self, g: &Guard<'_>, full_name: &str) -> AppResult<Table> {
         let n = TableFullName::parse(full_name)?;
-        let mut uow = self.core.begin(p.tenant).await?;
-        let (_, _, t) = resolve::table(
+        let mut uow = self.core.begin(g.principal().tenant).await?;
+        let (c, _, t) = resolve::table(
             uow.as_mut(),
             n.catalog.as_str(),
             n.schema.as_str(),
@@ -378,7 +482,10 @@ impl CatalogService {
         )
         .await?;
         let target = Target::of(SecurableKind::Table, t.id);
-        access::require(&g, AccessPath::BrowseMetadata, target).await?;
+        if !access::permits(g, AccessPath::BrowseMetadata, target).await? {
+            let hidden = AppError::not_found(Missing::Table, full_name);
+            return Err(unbrowsable(uow.as_mut(), g.principal(), &c, hidden).await?);
+        }
         Ok(t)
     }
 }

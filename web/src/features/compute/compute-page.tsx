@@ -3,14 +3,15 @@
 import { Cpu, Plus } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { Button, Card, DataTable, EmptyState, PageBody, PageHeader, Select, TabPanel, Tabs, Toolbar } from "@/components/kit";
+import { Button, Card, DataTable, PageBody, PageHeader, Select, TabPanel, Tabs, Toolbar } from "@/components/kit";
+import { FilterTiles, ListEmpty, useListShortcuts } from "@/components/patterns";
 import { useWorkspaceRoute } from "@/consoles/workspace/workspace-context";
 import type { Compute, ComputeKind, ComputeState, EngineName } from "@/lib/api/endpoints/compute";
 import { includesText } from "@/lib/format";
 import { useSession } from "@/lib/session/session-context";
 import { useUrlState } from "@/lib/url-state";
 import { CreateComputeDialog } from "./create/create-compute-dialog";
-import { computeColumns } from "./list/compute-columns";
+import { computeActions, computeColumns } from "./list/compute-columns";
 import { ENGINE_LABEL, ENGINE_NAMES, KIND_PLURAL, KINDS, STATE_STYLE, STATES } from "./model";
 import { useComputes } from "./queries";
 
@@ -43,6 +44,7 @@ export function ComputePage() {
   const router = useRouter();
   const { get, patch } = useUrlState();
   const [creating, setCreating] = useState(false);
+  useListShortcuts({ onNew: () => setCreating(true) });
   const filters: Filters = {
     kind: pick(KINDS, get("kind")),
     engine: pick(ENGINE_NAMES, get("engine")),
@@ -55,6 +57,11 @@ export function ComputePage() {
   const filtered = filters.engine !== null || filters.state !== null || filters.q !== "";
   const tab = filters.kind ?? ALL;
   const count = (kind: ComputeKind | null) => inScope?.filter((c) => !kind || c.kind === kind).length;
+  // Tiles count the current kind tab, ignoring the state filter they set.
+  const tileScope = computes.data?.filter((c) => matches(c, { ...filters, state: null }));
+  const inState = (state: ComputeState) => tileScope?.filter((c) => c.state === state).length;
+  const running = tileScope?.reduce((sum, c) => sum + (c.running_jobs ?? 0), 0);
+  const queued = tileScope?.reduce((sum, c) => sum + (c.queued_jobs ?? 0), 0);
 
   const table = (
     <Card flush>
@@ -66,21 +73,20 @@ export function ComputePage() {
         error={computes.error}
         onRetry={() => void computes.refetch()}
         defaultSort={{ id: "name", desc: false }}
+        rowActions={computeActions}
+        fetching={computes.isFetching && !computes.isPending}
         empty={
-          filtered ? (
-            <EmptyState kind="no-matches" description="No compute matches these filters." />
-          ) : (
-            <EmptyState
-              kind="no-data"
-              title={filters.kind ? `No ${KIND_PLURAL[filters.kind].toLowerCase()}` : "No compute"}
-              description="Create a job pool or SQL warehouse. You see the computes you hold CAN_USE on; workspace admins see all."
-              action={
-                <Button variant="primary" icon={Plus} onClick={() => setCreating(true)}>
-                  Create compute
-                </Button>
-              }
-            />
-          )
+          <ListEmpty
+            filtered={filtered}
+            noun={filters.kind ? KIND_PLURAL[filters.kind].toLowerCase() : "computes"}
+            onClear={() => patch({ engine: null, state: null, q: null, page: null })}
+            description="Create a job pool or SQL warehouse. You see the computes you hold CAN_USE on; workspace admins see all."
+            action={
+              <Button variant="primary" icon={Plus} onClick={() => setCreating(true)}>
+                Create compute
+              </Button>
+            }
+          />
         }
       />
     </Card>
@@ -93,10 +99,22 @@ export function ComputePage() {
         icon={Cpu}
         description="Job pools and SQL warehouses that run this workspace's jobs and queries. Every engine reaches tables only through the catalog."
         actions={
-          <Button variant="primary" icon={Plus} onClick={() => setCreating(true)}>
+          <Button variant="primary" icon={Plus} onClick={() => setCreating(true)} aria-keyshortcuts="n">
             Create compute
           </Button>
         }
+      />
+      <FilterTiles<ComputeState>
+        aria-label="Computes by state"
+        value={filters.state}
+        onChange={(state) => patch({ state, page: null })}
+        tiles={[
+          { value: null, label: "All", count: tileScope?.length, hint: running === undefined ? undefined : `${running} jobs running, ${queued} queued` },
+          { value: "running", label: "Running", count: inState("running") },
+          { value: "starting", label: "Starting", count: inState("starting") },
+          { value: "stopped", label: "Stopped", count: inState("stopped") },
+          { value: "error", label: "Error", count: inState("error"), alert: true },
+        ]}
       />
       <Tabs
         aria-label="Compute kinds"

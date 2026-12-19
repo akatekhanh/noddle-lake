@@ -100,3 +100,136 @@ async fn the_channel_rechecks_can_query_and_select() {
         .unwrap_err();
     assert!(matches!(err, AppError::PermissionDenied(_)));
 }
+
+fn with_inference(prefix: &str) -> crate::domain::ai::ServingConfig {
+    let mut config = super::ai::external("openai", crate::domain::ai::Task::Chat);
+    config.inference_table = Some(crate::domain::ai::gateway::InferenceTableConfig {
+        enabled: true,
+        catalog: "c".into(),
+        schema: "s".into(),
+        table_prefix: prefix.into(),
+    });
+    config
+}
+
+fn table_owner(h: &Harness, name: &str) -> Option<String> {
+    let mem = h.mem.lock().unwrap();
+    mem.tables
+        .iter()
+        .find(|t| t.name == name)
+        .map(|t| t.audit.owner.clone())
+}
+
+// covers("AC-AI13-03")
+#[tokio::test]
+async fn enabling_an_inference_table_needs_create_table_and_the_creator_owns_it() {
+    let h = seeded().await;
+    record_principal(&h, "carol");
+    let s = &h.services.ai;
+    deny(&h, "can_create_table");
+    let err = s
+        .update_endpoint(&ext("bob"), "chat", with_inference("chat"))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, AppError::PermissionDenied(m) if m.contains("CREATE TABLE")),
+        "{err:?}"
+    );
+    assert!(table_owner(&h, "chat_payload").is_none());
+    h.authz.denied.lock().unwrap().clear();
+    let view = s
+        .update_endpoint(&ext("bob"), "chat", with_inference("chat"))
+        .await
+        .unwrap();
+    assert_eq!(view.tables.payload.as_deref(), Some("c.s.chat_payload"));
+    assert_eq!(view.tables.traces.as_deref(), Some("c.s.chat_traces"));
+    // Owned by the endpoint's creator (admin), not the caller.
+    assert_eq!(table_owner(&h, "chat_payload").as_deref(), Some("admin"));
+    assert_eq!(table_owner(&h, "chat_traces").as_deref(), Some("admin"));
+    // The gateway's session names the tables and a write token for the creator.
+    let session = s.endpoint_session(caller("carol"), "chat").await.unwrap();
+    let writer = session.inference.expect("an inference writer");
+    assert_eq!(writer.payload_table.as_deref(), Some("c.s.chat_payload"));
+    assert!(writer.catalog_token.starts_with("job:"));
+    // Saving again keeps the tables without asking for CREATE TABLE.
+    deny(&h, "can_create_table");
+    s.update_endpoint(&ext("bob"), "chat", with_inference("chat"))
+        .await
+        .unwrap();
+    let count = h.mem.lock().unwrap().tables.len();
+    // Disabled: no writer, the tables stay and the traces stay readable.
+    let mut off = with_inference("chat");
+    off.inference_table.as_mut().unwrap().enabled = false;
+    s.update_endpoint(&ext("bob"), "chat", off).await.unwrap();
+    assert_eq!(h.mem.lock().unwrap().tables.len(), count);
+    let session = s.endpoint_session(caller("carol"), "chat").await.unwrap();
+    assert!(session.inference.is_none());
+    let traces = s.trace_session(caller("carol"), "chat").await.unwrap();
+    assert_eq!(traces.traces_table, "c.s.chat_traces");
+    assert!(traces.catalog_token.starts_with("job:"));
+}
+
+#[tokio::test]
+async fn a_foreign_table_of_the_name_is_refused_and_traces_need_a_table() {
+    let h = seeded().await;
+    record_principal(&h, "carol");
+    let s = &h.services.ai;
+    let err = s.trace_session(caller("carol"), "chat").await.unwrap_err();
+    assert!(matches!(err, AppError::FailedPrecondition(_)), "{err:?}");
+    s.create_endpoint(&super::int("admin"), "other", with_inference("shared"))
+        .await
+        .unwrap();
+    let err = s
+        .update_endpoint(&ext("bob"), "chat", with_inference("shared"))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AppError::AlreadyExists(_)), "{err:?}");
+    deny(&h, "can_view");
+    let err = s.trace_session(caller("carol"), "other").await.unwrap_err();
+    assert!(matches!(err, AppError::PermissionDenied(_)), "{err:?}");
+}
+
+// covers("AC-AI13-01")
+#[tokio::test]
+async fn the_session_names_only_the_limited_groups_the_caller_is_in() {
+    use crate::domain::Group;
+    use crate::domain::ai::config::{LimitKey, RateLimit};
+    let h = seeded().await;
+    record_principal(&h, "carol");
+    {
+        let mut mem = h.mem.lock().unwrap();
+        for (name, members) in [
+            ("analysts", vec!["carol"]),
+            ("ops", vec!["dave"]),
+            ("all", vec!["carol"]),
+        ] {
+            mem.groups.push(Group {
+                id: Uuid::new_v4(),
+                display_name: name.into(),
+                members: members.into_iter().map(String::from).collect(),
+                created_at: Utc::now(),
+            });
+        }
+    }
+    let mut config = super::ai::external("openai", crate::domain::ai::Task::Chat);
+    for (key, who) in [
+        (LimitKey::Group, Some("analysts")),
+        (LimitKey::Group, Some("ops")),
+        (LimitKey::User, Some("carol")),
+        (LimitKey::Endpoint, None),
+    ] {
+        config.rate_limits.push(RateLimit {
+            key,
+            principal: who.map(String::from),
+            calls: Some(5),
+            tokens: None,
+            renewal_period: "minute".into(),
+        });
+    }
+    let s = &h.services.ai;
+    s.update_endpoint(&ext("bob"), "chat", config)
+        .await
+        .unwrap();
+    let session = s.endpoint_session(caller("carol"), "chat").await.unwrap();
+    assert_eq!(session.groups, vec!["analysts".to_string()]);
+}

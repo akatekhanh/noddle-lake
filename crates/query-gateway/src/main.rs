@@ -28,6 +28,7 @@ use lake_query_gateway::config::GatewayConfig;
 use lake_query_gateway::ports::secrets::{SecretDataKeys, SecretStore};
 use lake_query_gateway::ports::warehouse::{ControlPlane, LoginIssuer};
 use lake_query_gateway::ports::{Authorizer, PolicySource};
+use lake_worker::ai_sql::HttpTransport;
 use std::sync::Arc;
 
 fn clock() -> Clock {
@@ -56,6 +57,28 @@ fn oltp_logins(config: &GatewayConfig) -> (Arc<OltpLogins>, Option<Arc<InstanceR
     (logins, reads)
 }
 
+/// The warehouse engine, with the AI functions when an AI gateway is set.
+fn warehouse_engine(s: &lake_query_gateway::config::statements::StatementConfig) -> DuckDbEngine {
+    let engine = DuckDbEngine::new(
+        &s.catalog_url,
+        &s.storage_prefix,
+        s.extension_dir.clone(),
+        s.scratch_dir.clone(),
+    );
+    let transport = s
+        .ai_url
+        .as_deref()
+        .ok_or_else(|| "LAKE_GATEWAY_AI_URL=off".to_string())
+        .and_then(HttpTransport::new);
+    match transport {
+        Ok(t) => engine.with_ai(Arc::new(t), s.ai_limits),
+        Err(why) => {
+            tracing::warn!("AI functions are off: {why}");
+            engine
+        }
+    }
+}
+
 /// The statement and credential services.
 fn warehouse_services(
     config: &GatewayConfig,
@@ -73,12 +96,7 @@ fn warehouse_services(
         &config.metastore_url,
         config.data_token_key.clone(),
     ));
-    let engine = DuckDbEngine::new(
-        &s.catalog_url,
-        &s.storage_prefix,
-        s.extension_dir.clone(),
-        s.scratch_dir.clone(),
-    );
+    let engine = warehouse_engine(s);
     let statements = StatementService::new(StatementDeps {
         gate: gate.clone(),
         authorizer: authorizer.clone(),

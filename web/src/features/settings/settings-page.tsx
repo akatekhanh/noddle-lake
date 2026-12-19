@@ -7,6 +7,7 @@ import { AuditLog } from "@/features/audit/audit-log";
 import { MembersPanel } from "@/features/members/members-panel";
 import { useIsAccountAdmin } from "@/lib/api/queries";
 import { useUrlState } from "@/lib/url-state";
+import { AiFunctionsPanel } from "./ai-functions/ai-functions-panel";
 import { AssignmentsPanel } from "./assignments/assignments-panel";
 import { ComputePoliciesPanel } from "./compute-policies/compute-policies-panel";
 import { SecretScopesPanel } from "./secret-scopes/secret-scopes-panel";
@@ -22,6 +23,7 @@ const TABS: Tab[] = [
   { value: "compute-policies", label: "Compute policies", adminOnly: false },
   { value: "secret-scopes", label: "Secret scopes", adminOnly: false },
   { value: "tokens", label: "Tokens", adminOnly: false },
+  { value: "ai-functions", label: "AI functions", adminOnly: false },
   { value: AUDIT_TAB, label: "Audit log", adminOnly: true },
 ];
 
@@ -48,7 +50,7 @@ export function SettingsPage() {
         eyebrow={workspace.name}
         description={
           editable
-            ? "Members, assignments and entitlements, compute policies, secret scopes, tokens and the audit log of this workspace. Workspace admins manage members and every job here, with no data access."
+            ? "Members, assignments and entitlements, compute policies, secret scopes, tokens, AI function defaults and the audit log of this workspace. Workspace admins manage members and every job here, with no data access."
             : "Members of this workspace. Only workspace admins can change them. Compute policies you may use, secret scopes and your own tokens are in the other tabs."
         }
         facts={
@@ -79,6 +81,9 @@ export function SettingsPage() {
         </TabPanel>
         <TabPanel value="tokens">
           <TokensPanel workspaceId={workspace.id} workspaceName={workspace.name} admin={editable} />
+        </TabPanel>
+        <TabPanel value="ai-functions">
+          {tab === "ai-functions" ? <AiFunctionsPanel workspaceId={workspace.id} workspaceName={workspace.name} admin={editable} /> : null}
         </TabPanel>
         {editable ? (
           <TabPanel value={AUDIT_TAB}>

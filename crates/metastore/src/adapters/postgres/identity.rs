@@ -13,19 +13,27 @@ use crate::ports::IdentityRepository;
 use lake_kernel::application::{AppError, AppResult};
 use lake_kernel::domain::AdminLevel;
 
-type UserRow = (Uuid, String, Option<String>, bool, DateTime<Utc>);
+type UserRow = (
+    Uuid,
+    String,
+    Option<String>,
+    Option<String>,
+    bool,
+    DateTime<Utc>,
+);
 type SpRow = (Uuid, Uuid, String, bool, DateTime<Utc>, String);
 type SecretRow = (Uuid, Uuid, String, String, DateTime<Utc>, DateTime<Utc>);
 
-const USERS: &str = "SELECT id, user_name, display_name, active, created_at FROM scim_users";
+const USERS: &str = "SELECT id, user_name, display_name, email, active, created_at FROM scim_users";
 const SPS: &str = "SELECT id, application_id, display_name, active, created_at, created_by \
      FROM service_principals";
 
-fn user((id, user_name, display_name, active, created_at): UserRow) -> ScimUser {
+fn user((id, user_name, display_name, email, active, created_at): UserRow) -> ScimUser {
     ScimUser {
         id,
         user_name,
         display_name,
+        email,
         active,
         created_at,
     }
@@ -78,8 +86,8 @@ impl IdentityRepository for PgUnitOfWork {
 
     async fn insert_user(&mut self, u: &ScimUser) -> AppResult<()> {
         sqlx::query(
-            "INSERT INTO scim_users (id, account_id, user_name, display_name, active, created_at) \
-             VALUES ($1, $2, $3, $4, $5, $6)",
+            "INSERT INTO scim_users (id, account_id, user_name, display_name, active, created_at, \
+             email) VALUES ($1, $2, $3, $4, $5, $6, $7)",
         )
         .bind(u.id)
         .bind(self.tenant.account_id)
@@ -87,6 +95,7 @@ impl IdentityRepository for PgUnitOfWork {
         .bind(&u.display_name)
         .bind(u.active)
         .bind(u.created_at)
+        .bind(&u.email)
         .execute(&mut *self.tx)
         .await
         .map_err(db_err)?;
@@ -94,13 +103,16 @@ impl IdentityRepository for PgUnitOfWork {
     }
 
     async fn update_user(&mut self, u: &ScimUser) -> AppResult<()> {
-        sqlx::query("UPDATE scim_users SET display_name = $2, active = $3 WHERE id = $1")
-            .bind(u.id)
-            .bind(&u.display_name)
-            .bind(u.active)
-            .execute(&mut *self.tx)
-            .await
-            .map_err(db_err)?;
+        sqlx::query(
+            "UPDATE scim_users SET display_name = $2, active = $3, email = $4 WHERE id = $1",
+        )
+        .bind(u.id)
+        .bind(&u.display_name)
+        .bind(u.active)
+        .bind(&u.email)
+        .execute(&mut *self.tx)
+        .await
+        .map_err(db_err)?;
         Ok(())
     }
 

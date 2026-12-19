@@ -5,6 +5,7 @@ import { Trash2 } from "lucide-react";
 import { Button, Field, Input, Select } from "@/components/kit";
 import { listModelVersions } from "@/lib/api/endpoints/uc-objects";
 import type { RegisteredModel } from "@/lib/api/types";
+import { FeatureSpecEntityFields } from "../feature-tables/feature-spec-entity";
 import { Check } from "../shared/check";
 import { useProviderConnections } from "../queries";
 import type { EntityDraft, EntityErrors, EntityKind } from "./form";
@@ -22,6 +23,7 @@ type Props = {
 const KIND_OPTIONS: { value: EntityKind; label: string }[] = [
   { value: "model_version", label: "Catalog model version" },
   { value: "external_model", label: "External model (provider connection)" },
+  { value: "feature_spec", label: "Feature spec (online features)" },
 ];
 
 function useVersions(model: string) {
@@ -43,6 +45,8 @@ export function EntityFields({ index, entity, errors, models, onChange, onRemove
       </Field>
       {entity.kind === "model_version" ? (
         <ModelFields id={id} label={label} entity={entity} errors={errors} models={models} onChange={onChange} />
+      ) : entity.kind === "feature_spec" ? (
+        <FeatureSpecEntityFields id={id} label={label} value={entity.featureSpec} error={errors.featureSpec} onChange={(featureSpec) => onChange({ featureSpec })} />
       ) : (
         <ExternalFields id={id} label={label} entity={entity} errors={errors} onChange={onChange} />
       )}

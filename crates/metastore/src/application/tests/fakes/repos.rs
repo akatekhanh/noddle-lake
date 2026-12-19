@@ -233,6 +233,9 @@ impl TableRepository for MemUow {
         t.metadata = Some(swap.metadata.clone());
         t.version += 1;
         t.state = TableState::Active;
+        if let Some(comment) = swap.comment {
+            t.comment = comment.map(String::from);
+        }
         Ok(true)
     }
     async fn delete_table(&mut self, id: Uuid) -> AppResult<()> {

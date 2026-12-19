@@ -58,3 +58,16 @@ fn phase_five_token_shapes() {
     assert!(parse_token(Some("Bearer devplatform:system")).is_err());
     assert!(parse_token(Some("Bearer deployment:")).is_err());
 }
+
+/// ADR-016: a compact JWS is a platform token; a data token (two
+/// segments) and anything else are not.
+#[test]
+fn platform_tokens_parse_as_signed() {
+    let jwt = "eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJ4In0.c2ln";
+    assert_eq!(
+        parse_token(Some(&format!("Bearer {jwt}"))),
+        Ok(Token::Signed(jwt.into()))
+    );
+    assert!(parse_token(Some("Bearer eyJzdWIiOiJ4In0.c2ln")).is_err());
+    assert!(parse_token(Some("Bearer a.b.c")).is_err());
+}

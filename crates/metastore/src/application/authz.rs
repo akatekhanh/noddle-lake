@@ -169,6 +169,40 @@ pub const OPERATION_CHECKS: OperationChecks = &[
     ("syncVectorIndex", &["check table MANAGE"]),
     ("listFeatureTables", &["filter table SELECT"]),
     ("createFeatureTable", &["check schema CREATE TABLE"]),
+    // Phase 17 (P17c): online feature serving.
+    ("listOnlineTables", &["filter table SELECT"]),
+    (
+        "createOnlineTable",
+        &["check table MANAGE", "check database_instance CAN_MANAGE"],
+    ),
+    ("listFeatureSpecs", &["filter function READ METADATA"]),
+    (
+        "createFeatureSpec",
+        &[
+            "check schema CREATE FUNCTION",
+            "check table SELECT",
+            "check function EXECUTE",
+        ],
+    ),
+    ("getFeatureSpec", &["check function READ METADATA"]),
+    (
+        "searchObjects",
+        &[
+            "filter catalog BROWSE",
+            "filter schema READ METADATA",
+            "filter table READ METADATA",
+            "filter volume READ METADATA",
+            "filter function READ METADATA",
+            "filter registered_model READ METADATA",
+            "filter serving_endpoint CAN_VIEW",
+            "filter table SELECT",
+        ],
+    ),
+    ("getAiFunctionSettings", &["check workspace MEMBER"]),
+    (
+        "updateAiFunctionSettings",
+        &["check workspace WORKSPACE_ADMIN"],
+    ),
 ];
 
 /// Phase 9: identities, workspace assignments, tokens, compute policies,
@@ -201,6 +235,8 @@ pub const IDENTITY_OPERATION_CHECKS: OperationChecks = &[
         &["check service_principal SERVICE_PRINCIPAL_MANAGER"],
     ),
     ("issueOAuthToken", &["authenticated"]),
+    ("exchangeToken", &["authenticated"]),
+    ("listSignInAccounts", &["authenticated"]),
     ("getRuleSet", &["authenticated"]),
     ("updateRuleSet", &["authenticated"]),
     (
@@ -267,6 +303,16 @@ pub fn relation_of(object_type: Option<AuthzKind>, permission: &str) -> Option<S
         Some(AuthzKind::VectorSearchEndpoint) => {
             Some(VectorLevel::parse(permission).ok()?.check_relation())
         }
+        Some(AuthzKind::Dashboard) => Some(
+            crate::domain::dashboards::DashboardLevel::parse(permission)
+                .ok()?
+                .check_relation(),
+        ),
+        Some(AuthzKind::QaSpace) => Some(
+            crate::domain::qa_spaces::QaSpaceLevel::parse(permission)
+                .ok()?
+                .check_relation(),
+        ),
         // Never asked of a store: the staff lists answer it.
         Some(AuthzKind::Platform) => {
             let role = crate::domain::platform_ops::staff::StaffRole::parse(permission).ok()?;
@@ -283,8 +329,20 @@ pub fn relation_of(object_type: Option<AuthzKind>, permission: &str) -> Option<S
 pub fn declaration(op: &'static str) -> AppResult<Declaration> {
     let account_ops = super::platform::ACCOUNT_OPERATION_CHECKS;
     let billing_ops = super::platform::billing::BILLING_ACCOUNT_OPERATION_CHECKS;
+    let dashboard_ops = super::dashboards::DASHBOARD_OPERATION_CHECKS;
+    let qa_ops = super::qa_spaces::QA_SPACE_OPERATION_CHECKS;
+    let eval_ops = super::ai::evaluation::EVALUATION_OPERATION_CHECKS;
+    let quality_ops = super::quality::QUALITY_OPERATION_CHECKS;
     let table = if IDENTITY_OPERATION_CHECKS.iter().any(|(o, _)| *o == op) {
         IDENTITY_OPERATION_CHECKS
+    } else if dashboard_ops.iter().any(|(o, _)| *o == op) {
+        dashboard_ops
+    } else if qa_ops.iter().any(|(o, _)| *o == op) {
+        qa_ops
+    } else if eval_ops.iter().any(|(o, _)| *o == op) {
+        eval_ops
+    } else if quality_ops.iter().any(|(o, _)| *o == op) {
+        quality_ops
     } else if account_ops.iter().any(|(o, _)| *o == op) {
         account_ops
     } else if billing_ops.iter().any(|(o, _)| *o == op) {
@@ -314,8 +372,13 @@ pub fn is_platform_operation(op: &str) -> bool {
 pub fn all_operations() -> impl Iterator<Item = &'static (&'static str, &'static [&'static str])> {
     access::OPERATION_CHECKS
         .iter()
+        .chain(lake_catalog::application::metric_views::OPERATION_CHECKS)
         .chain(OPERATION_CHECKS)
         .chain(IDENTITY_OPERATION_CHECKS)
+        .chain(super::dashboards::DASHBOARD_OPERATION_CHECKS)
+        .chain(super::qa_spaces::QA_SPACE_OPERATION_CHECKS)
+        .chain(super::quality::QUALITY_OPERATION_CHECKS)
+        .chain(super::ai::evaluation::EVALUATION_OPERATION_CHECKS)
         .chain(super::platform::ACCOUNT_OPERATION_CHECKS)
         .chain(super::platform::billing::BILLING_ACCOUNT_OPERATION_CHECKS)
         .chain(platform_operations())

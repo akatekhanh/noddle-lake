@@ -1,7 +1,7 @@
 import { undo } from "@codemirror/commands";
 import { foldable } from "@codemirror/language";
 import { EditorState } from "@codemirror/state";
-import { act, screen, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import { seedCatalog, seedSchema, seedTable } from "@/test/msw/fake-db";
 import { seedWarehouse, warehouseState } from "@/test/msw/fake-warehouse";
 import { renderWithProviders } from "@/test/render";
@@ -121,5 +121,35 @@ describe("SQL editor", () => {
     await typeSql("SELECT 1", view);
     await user.keyboard("{Control>}f{/Control}");
     expect(await screen.findByRole("textbox", { name: /find/i })).toBeInTheDocument();
+  });
+
+  it("marks a statement that calls AI functions and helps with their arguments", async () => {
+    seedWarehouse();
+    const { user } = renderWithProviders(<SqlWorkbench />, { url: PATH });
+    await ready();
+    const view = await typeSql("SELECT 'ai_gen(x)' -- ai_query(a)\n");
+    expect(screen.queryByText("Calls AI functions")).not.toBeInTheDocument();
+
+    // An AI function option reads its kind once: "ai_gen AI function", not "... AI function function".
+    clearSql(view);
+    await typeSql("SELECT ai_ge", view);
+    // (jsdom joins the inline label and detail without the space a browser puts between them.)
+    expect(await screen.findByRole("option", { name: /^ai_gen ?AI function$/ })).toBeInTheDocument();
+
+    clearSql(view);
+    await typeSql("SELECT ai_gen(", view);
+    const badge = await screen.findByText("Calls AI functions");
+    await user.hover(badge);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(/stops past 1,000 AI rows/);
+    // Signature help above the call, the current argument marked.
+    await waitFor(() => expect(view.dom.querySelector(".cm-sql-signature-current")).toHaveTextContent("prompt VARCHAR"));
+
+    clearSql(view);
+    await typeSql("SELECT * FROM vector_search(", view);
+    expect(await screen.findByText("Calls vector search")).toBeInTheDocument();
+    expect(await screen.findByRole("option", { name: /index =>/ })).toBeInTheDocument();
+    await afterListOpens();
+    await user.keyboard("{Enter}");
+    expect(sqlText(view)).toBe("SELECT * FROM vector_search(index => ");
   });
 });

@@ -10,6 +10,9 @@ use serde::{Deserialize, Serialize};
 
 use lake_kernel::domain::DomainError;
 
+pub use super::gateway::InferenceTableConfig;
+use super::gateway::{check_fallback, check_limits};
+
 /// Most served entities one endpoint may have.
 pub const MAX_ENTITIES: usize = 10;
 /// Most blocked keywords one endpoint may have.
@@ -60,6 +63,17 @@ pub struct ServedEntity {
     pub compute_size: Option<String>,
     #[serde(default)]
     pub scale_to_zero: bool,
+    /// Phase 17 (P17c): `feature_spec` when `entity_name` names a feature
+    /// spec; absent for a model version or an external model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entity_type: Option<EntityType>,
+}
+
+/// openapi ServedEntity.entity_type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EntityType {
+    FeatureSpec,
 }
 
 /// What a served entity resolves to.
@@ -69,11 +83,16 @@ pub enum EntityTarget<'a> {
     External { connection: &'a str },
     /// A version of a catalog registered model (`catalog.schema.model`).
     ModelVersion { model: &'a str },
+    /// A feature spec (`catalog.schema.spec`), phase 17 (P17c).
+    FeatureSpec { spec: &'a str },
 }
 
 impl ServedEntity {
     /// The connection or the registered model this entity serves.
     pub fn target(&self) -> Result<EntityTarget<'_>, DomainError> {
+        if self.entity_type == Some(EntityType::FeatureSpec) {
+            return self.feature_spec_target();
+        }
         match &self.external_model {
             Some(m) => {
                 let connection = m
@@ -113,18 +132,39 @@ pub struct TrafficRoute {
     pub percentage: u8,
 }
 
-/// What a rate limit counts against.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// What a rate limit counts against (phase 13 adds the named keys).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LimitKey {
+    /// One bucket for every caller.
     Endpoint,
+    /// One bucket per caller.
     Principal,
+    /// The named user's own bucket.
+    User,
+    /// One bucket shared by the named group's members.
+    Group,
+    /// The named service principal's own bucket.
+    ServicePrincipal,
+}
+
+impl LimitKey {
+    /// Whether the limit names a user, group or service principal.
+    pub fn is_named(self) -> bool {
+        matches!(
+            self,
+            LimitKey::User | LimitKey::Group | LimitKey::ServicePrincipal
+        )
+    }
 }
 
 /// Requests and/or tokens per renewal period (only `minute` exists).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RateLimit {
     pub key: LimitKey,
+    /// The user, group or service principal a named key limits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub principal: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub calls: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -170,6 +210,12 @@ pub struct ServingConfig {
     pub payload_logging: bool,
     #[serde(default)]
     pub guardrails: Option<Guardrails>,
+    /// Served entities tried in order when the picked one fails (phase 13).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fallback: Vec<String>,
+    /// Where the AI gateway writes payload and trace rows (phase 13).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inference_table: Option<InferenceTableConfig>,
 }
 
 fn yes() -> bool {
@@ -201,7 +247,11 @@ impl ServingConfig {
             }];
         }
         self.check_traffic()?;
-        self.check_limits()?;
+        check_limits(&self.rate_limits)?;
+        check_fallback(&self.fallback, &self.served_entities)?;
+        if let Some(t) = &self.inference_table {
+            t.check()?;
+        }
         if let Some(g) = &self.guardrails {
             check_guardrails(g)?;
         }
@@ -263,24 +313,6 @@ impl ServingConfig {
             return Err(invalid(format!(
                 "traffic must split 100 percent across served entities, not {total}"
             )));
-        }
-        Ok(())
-    }
-
-    fn check_limits(&self) -> Result<(), DomainError> {
-        let mut keys = BTreeSet::new();
-        for limit in &self.rate_limits {
-            if limit.renewal_period != "minute" {
-                return Err(invalid("rate limits renew per minute only"));
-            }
-            let calls = limit.calls.unwrap_or(0);
-            let tokens = limit.tokens.unwrap_or(0);
-            if calls == 0 && tokens == 0 {
-                return Err(invalid("a rate limit needs calls or tokens above 0"));
-            }
-            if !keys.insert(format!("{:?}", limit.key)) {
-                return Err(invalid("one rate limit per key"));
-            }
         }
         Ok(())
     }

@@ -19,7 +19,7 @@
 
 use super::federation::{Federation, Prepared};
 use super::gate::TokenGate;
-use super::query::QueryError;
+use super::query::{DetailedError, QueryError};
 use super::run::Runner;
 use crate::domain::profile::Operator;
 use crate::domain::statement::{self, CheckedStatement, Defaults, Parameter};
@@ -195,29 +195,57 @@ impl StatementService {
             .await?)
     }
 
-    /// Accept one statement, start it, and wait up to wait_seconds.
-    pub async fn execute(&self, req: ExecuteRequest) -> Result<StatementRecord, QueryError> {
-        let claims = &self.verify(&req.token)?;
-        let store = self.deps().gate.store(claims)?;
-        let (row_limit, wait) = limits(&req)?;
+    /// The statement checked and rewritten for the engine, with the metric
+    /// views it reads. Metric views are expanded first (phase 15), so what
+    /// is checked and run reads only their sources, as the caller.
+    async fn checked(
+        &self,
+        req: &ExecuteRequest,
+    ) -> Result<(CheckedStatement, Vec<String>), DetailedError> {
         let defaults = Defaults {
             catalog: req.catalog.clone().filter(|c| !c.is_empty()),
             schema: req.schema.clone().filter(|s| !s.is_empty()),
         };
-        let checked = statement::check(&req.statement, &defaults, &req.parameters)
+        let expanded = super::metric_views::expand(
+            self.deps().control.as_ref(),
+            &req.token,
+            &req.statement,
+            &defaults,
+        )
+        .await?;
+        let checked = statement::check(&expanded.sql, &defaults, &req.parameters)
             .map_err(|e| QueryError::Invalid(e.to_string()))?;
+        Ok((checked, expanded.views))
+    }
+
+    /// Accept one statement, start it, and wait up to wait_seconds.
+    pub async fn execute(&self, req: ExecuteRequest) -> Result<StatementRecord, QueryError> {
+        self.execute_detailed(req).await.map_err(|e| e.error)
+    }
+
+    /// execute, with the securables a refusal was about (G1): what the
+    /// HTTP adapter answers as ErrorResponse.details.
+    pub async fn execute_detailed(
+        &self,
+        req: ExecuteRequest,
+    ) -> Result<StatementRecord, DetailedError> {
+        let claims = &self.verify(&req.token)?;
+        let store = self.deps().gate.store(claims)?;
+        let (row_limit, wait) = limits(&req)?;
+        let (checked, views) = self.checked(&req).await?;
         if !self
             .holds(store, claims, "can_use", req.warehouse_id)
             .await?
         {
-            return Err(QueryError::PermissionDenied(NO_USE.into()));
+            return Err(QueryError::PermissionDenied(NO_USE.into()).into());
         }
         let id = Uuid::new_v4();
         let session = self
             .deps()
             .control
             .warehouse_session(&req.token, req.warehouse_id, id)
-            .await?;
+            .await
+            .map_err(QueryError::from)?;
         check_warehouse(&session.warehouse)?;
         let origin = Origin {
             account_id: claims.acc,
@@ -230,7 +258,7 @@ impl StatementService {
         let what = Submitted {
             text: req.statement.clone(),
             kind: checked.kind.to_string(),
-            tables: checked.tables.iter().cloned().collect(),
+            tables: checked.tables.iter().cloned().chain(views).collect(),
         };
         let prepared = self.prepare(&req.token, checked).await?;
         let record = StatementRecord::accepted(id, origin, what, (self.deps().clock)());
@@ -251,7 +279,7 @@ impl StatementService {
             let _ = tokio::time::timeout(wait, done.wait_for(|finished| *finished)).await;
         }
         self.snapshot(id)
-            .ok_or_else(|| QueryError::Unavailable("the statement was lost".into()))
+            .ok_or_else(|| QueryError::Unavailable("the statement was lost".into()).into())
     }
 
     /// The engine's SQL and catalogs: foreign tables checked, governed and
@@ -260,7 +288,7 @@ impl StatementService {
         &self,
         token: &str,
         checked: CheckedStatement,
-    ) -> Result<Prepared, QueryError> {
+    ) -> Result<Prepared, DetailedError> {
         match &self.federation {
             Some(f) => {
                 f.prepare(self.deps().control.as_ref(), token, checked)

@@ -338,7 +338,7 @@ components:
     holds: [M1]
     placement: { saas: ours, hybrid: ours, byoc: customer }
     hybrid_option: customer, together with the metastore
-    config: Check-query and iterator caches on with a TTL below the metastore's 10 s freshness window (dev 8 s), cache controller on; callers send HIGHER_CONSISTENCY right after a change (R-09). List filtering batch-checks in chunks of 25 under one process-wide permit (LAKE_LIST_SCAN_BUDGET 200 candidates per request, a wait past 15 s is TEMPORARILY_UNAVAILABLE); single checks and write checks bypass that budget; an unanswered check is TEMPORARILY_UNAVAILABLE, never an allow or a deny.
+    config: Check-query and iterator caches on with a TTL below the metastore's 10 s freshness window (dev 8 s), cache controller on; callers send HIGHER_CONSISTENCY for 10 s after a change that applied tuples, only on the checks those tuples can affect in that account (R-09); a check from a just-created workspace first makes one uncached refresh of the metastore's acting relation. List filtering batch-checks in chunks of 25 under one process-wide permit (LAKE_LIST_SCAN_BUDGET 200 candidates per request, a wait past 15 s is TEMPORARILY_UNAVAILABLE); single checks and write checks bypass that budget; an unanswered check is TEMPORARILY_UNAVAILABLE, never an allow or a deny.
   - id: policy_layer
     plane: control
     tech: Rust
@@ -435,8 +435,34 @@ data_paths:
     - browser gets a short-lived data token from the control plane
     - browser calls query_gateway in the data plane directly
     - query_gateway checks OpenFGA and applies the policy layer's rewrite
-    - query_gateway runs the query on ClickHouse as the workspace's read-only user
+    - query_gateway runs the query as the caller - a dashboard dataset or SQL editor statement on the chosen SQL warehouse (DuckDB), a served mart on ClickHouse as the workspace's read-only user
     - rows go back to the browser without passing through the control plane
+  mcp_tool_call:
+    # Phase 16 (P16b) - an external AI client calls a tool of a managed MCP server (business-spec ai.mcp).
+    - client posts JSON-RPC to the ai_gateway in the workspace's data plane with its own token (data token, personal access token, OAuth or platform token)
+    - ai_gateway exchanges a non-data token for a data token of the same principal at the metastore (createDataToken as that token) and asks the AI channel for a catalog session; only tokens go to the control plane
+    - ai_gateway lists functions, indexes, warehouses or the Q&A space with the catalog token (the catalog's and control plane's own trimming) and checks EXECUTE on a function itself
+    - ai_gateway runs a function's SQL body or a read-only statement through the query_gateway's executeStatement as the caller, queries an index with its vector service as the caller, or asks the Q&A space through its own askQaSpace as the caller
+    - with a governing endpoint, ai_gateway applies its CAN_QUERY, rate limits and guardrails and writes usage counts to the control plane and the call's payload summary and span to the endpoint's lake tables
+    - results go back to the client; arguments and results never reach the control plane
+  quality_refresh:
+    # Phase 17 (P17b) - a quality monitor's refresh (business-spec quality_monitors).
+    - a MANAGE holder of the table asks for a refresh, or the metastore's scheduler loop finds the monitor's cron slot due
+    - the metastore renders the profile and drift SQL from the monitor's definition and the table's current schema (no row values) and queues two sql jobs in the monitor's workspace that run as the monitor's owner
+    - an agent of the workspace's data plane claims each and runs it in a DuckDB worker, which reads the table and the baseline through the Iceberg REST catalog as the owner and merges the recomputed windows into the metric tables
+    - the scheduler loop settles the refresh's state from its jobs' states (M1)
+    - the browser reads the metric tables on a SQL warehouse through the query gateway as the viewer (SELECT), as a dashboard dataset; metric rows never pass through the control plane
+  qa_space_answer:
+    # Phase 16 (P16a) - a question to a Q&A space (business-spec ai.qa_spaces).
+    - browser gets a short-lived data token from the control plane and posts the question to the ai_gateway in the data plane
+    - ai_gateway asks the metastore's AI channel for the space (qa-space-session - definition and the asker's level, M1) and a catalog token for the asker (catalog-session); nothing of the question goes with them
+    - ai_gateway answers with a trusted query, or grounds the prompt in the assets' catalog metadata read as the asker and calls the endpoint as the asker; the conversation is kept in the data plane
+    - browser runs the answer's SQL on the space's SQL warehouse through the query_gateway as the asker (dashboard_query's path); rows go back to the browser only
+  feature_lookup:
+    # Phase 17 (P17c) - a call to a feature serving endpoint (business-spec ai.feature_serving).
+    - a client posts dataframe_records with a data token to the ai_gateway in the data plane (queryServingEndpoint); CAN_QUERY, rate limits and input guardrails apply as for any call
+    - ai_gateway asks the metastore's AI channel for the feature session (feature-session - the spec, online table locations and function bodies, M1, after the creator's EXECUTE and SELECT are checked); no request field goes with it
+    - ai_gateway reads the online tables in the oltp_postgres of its data plane with the database's read-only role and evaluates on-demand functions in process; the feature vectors go back to the caller and, when enabled, to the endpoint's payload table in the workspace's lake
   grant_change:
     - caller PATCHes permissions on the metastore
     - metastore validates against business-spec privileges.applies_to
@@ -552,15 +578,47 @@ ui:
     ember: "#EA580C"
     tile: "#211E19"
     destructive: "#DC2626"
+    # Object-type tints (2026-12-19, at the user's request: "đẹp như
+    # Databricks / Snowflake, mix style"): one hue per securable kind, the
+    # glyph in the strong shade on a tile of the soft shade.
+    obj-catalog: "#7C3AED"
+    obj-catalog-soft: "#F4F0FF"
+    obj-database: "#0284C7"
+    obj-database-soft: "#F0F9FF"
+    obj-schema: "#2563EB"
+    obj-schema-soft: "#EFF6FF"
+    obj-table: "#059669"
+    obj-table-soft: "#ECFDF5"
+    obj-view: "#0891B2"
+    obj-view-soft: "#ECFEFF"
+    obj-volume: "#B45309"
+    obj-volume-soft: "#FFFBEB"
+    obj-function: "#DB2777"
+    obj-function-soft: "#FDF2F8"
+    obj-model: "#4F46E5"
+    obj-model-soft: "#EEF2FF"
+    # Chart series (2026-12-19, for dashboards; checked with the dataviz
+    # validator on light: worst colour-blind separation 11.8; slots 2, 3 and
+    # 5 sit below 3:1 on white, so charts always carry a legend and a table
+    # view). Series colours only - never text, fills of controls or status.
+    chart-1: "#7C3AED"
+    chart-2: "#00B894"
+    chart-3: "#F2A600"
+    chart-4: "#257DE0"
+    chart-5: "#EE7FAC"
+    chart-6: "#008A17"
   roles:
     neutral: [background, surface, subtle, border, muted, foreground]
     accent: [ink, accent, accent-strong, accent-soft, ember, tile]
     error: [destructive]
+    chart: [chart-1, chart-2, chart-3, chart-4, chart-5, chart-6]
+    object: [obj-catalog, obj-catalog-soft, obj-database, obj-database-soft, obj-schema, obj-schema-soft, obj-table, obj-table-soft, obj-view, obj-view-soft, obj-volume, obj-volume-soft, obj-function, obj-function-soft, obj-model, obj-model-soft]
   rules:
     - Pages sit on background, cards and tables on surface; borders use border; hover and code blocks use subtle. The only tinted background is accent-soft, for the active nav item and selected rows.
     - Primary buttons are accent fill with surface text (accent-strong on hover and press); links, focus rings, the active nav item, toggles, checkboxes and progress use accent. Text and headings stay foreground/ink; hierarchy comes from weight, size and spacing.
     - The app icon and product marks are a tile square with a surface glyph and an ember dot in the top-right corner (the Noddle family signature). Ember appears only there and as the small running/attention dot - never as a fill for buttons or text.
     - Other icons are ink or muted; status is told apart by icon and label first; destructive is for errors and destructive actions only.
+    - Securable icons (catalog tree, lists, headers, search results, SQL schema browser) use their object tint - obj-<kind> glyph, optionally on an obj-<kind>-soft rounded tile - and only for the object's own icon, never for text, buttons or status. Kinds without a tint (foreign, system, connection, credential, location) stay muted. A browse-only object keeps its tint at reduced opacity with the lock cue.
   web_roots: [web, site]
 
 web_app:
@@ -587,7 +645,9 @@ web_app:
       Organization (kc_idp_hint / organization); on the bare domain the user
       signs in first and then picks among the accounts whose directory holds
       that verified email (account picker), never listing accounts before
-      sign-in.
+      sign-in. Known gap: a workspace host does not name its account, so its
+      login carries no Organization hint; after sign-in the web picks the
+      account (listSignInAccounts) whose directory holds that workspace.
     session: >-
       The callback exchanges the IdP token at exchangeToken for a platform
       token of the chosen account (and workspace on a workspace host). The
@@ -611,9 +671,12 @@ web_app:
       mail. dev/seed-personas.sh creates each persona as a Keycloak user
       (email <persona>@<account>.lake.example, password LAKE_DEV_PERSONA_PASSWORD
       from .env) and as a principal in its account's directory, and joins it
-      to the account's Organization. The sign-in page lists the personas;
-      choosing one starts the OIDC login with its email as login_hint. Static
-      dev tokens (`dev:`, `devplatform:` ...) stay for tests and scripts on a
+      to the account's Organization. Every console (platform, account,
+      workspace) signs in only through the identity provider's hosted login,
+      in dev as in production: the sign-in page shows a single "Continue with
+      SSO" action and no persona or role picker (2026-12-19, at the user's
+      request); the seeded personas are ordinary IdP users whose emails
+      dev/seed-personas.sh prints. Static dev tokens (`dev:`, `devplatform:` ...) stay for tests and scripts on a
       loopback metastore with LAKE_DEV_AUTH; the console offers the static
       form only with LAKE_WEB_DEV_SIGN_IN=1. Neither is ever deployable.
   hosts:
@@ -680,7 +743,53 @@ web_app:
       mode. Dashboard queries go from the browser straight to the query
       gateway of the workspace's data plane - ours in saas, the customer's in
       hybrid and byoc.
-  kit: [page header, card, stat tile, status pill, toolbar, empty state, slide-over, data table, button, input, select, tabs, dialog, toast]
+  access_cues:
+    # The console shows what the caller may do before they try (2026-12-19,
+    # at the user's request, after Databricks' Catalog Explorer and SQL
+    # editor). The API stays the authority; cues only mirror it.
+    visibility: >-
+      An object the caller may not even browse is never listed (the API
+      answers NOT_FOUND and leaves it out of lists). An object seen through
+      BROWSE only (browse_only) is listed muted with a lock cue and the
+      reason; its data actions (sample data, Query, insert into the SQL
+      editor) are disabled, never hidden.
+    actions: >-
+      An action the caller lacks the privilege for is shown disabled with a
+      tooltip naming the missing privilege and the securable, derived from
+      getEffectivePermissions of the caller (cached per securable); a
+      PERMISSION_DENIED answer is shown as that same cue, not as a raw error.
+    sql_editor: >-
+      The schema browser lists what the catalog tree lists, with the same
+      muted browse-only cue. The editor lints table references as the user
+      types: a table it cannot resolve for the caller and one without SELECT
+      are marked before the query runs, with the privilege to ask for.
+    refusals: >-
+      G1. A statement the gateway refused names the table and privilege in
+      the error's details (ErrorResponse.details, Statement.error.details);
+      the editor's refused-statement cue shows those and falls back to the
+      linter's guess only when there are none.
+    schema_objects: >-
+      G1. Volume, function and model pages show "Your access" from
+      getEffectivePermissions of the object (a model version through its
+      model) and gate their actions (delete, versions, aliases) with the
+      reason, like tables.
+    search: >-
+      Phase 14. The workspace console's command palette (Cmd/Ctrl+K) shows an
+      Objects section from searchObjects as the user types, each result with
+      its object icon and the browse-only cue; "See all results" opens the
+      search page (/w/<workspace>/search, not a nav area) with type facets.
+      Search returns only what the caller may browse (business-spec
+      catalog_search), so the console never filters for access itself.
+    drafted_comments: >-
+      Phase 14. "Draft descriptions" on a table page builds the prompt in the
+      browser from the table's M1 metadata (and, when ticked and SELECT is
+      held, a few sample values read by the caller's warehouse statement),
+      calls the AI gateway's chat completions with a data token on a
+      serving endpoint the caller can query, shows the answer as a diff per
+      column and saves only the accepted text with updateTable. The prompt
+      template lives in the console (web/src/features/catalog/table), not in
+      the gateway. Without MODIFY the action is disabled with the reason.
+  kit: [page header, card, stat tile, status pill, toolbar, empty state, slide-over, data table, button, input, select, combobox, tabs, dialog, toast]
   consoles:
     # Two consoles with separate shells, navigation and URL roots, like the
     # Databricks account console and workspace UI. One Next.js app for now;
@@ -734,8 +843,8 @@ web_app:
     - id: workspace
       route_root: /w/[workspace]
       products:
-        lakehouse: [catalog, compute, workflows, jobs, sql, marts, oltp, insights, settings]
-        ai: [catalog, models, serving, ai_gateway, vector_search, features, playground, compute, settings]
+        lakehouse: [catalog, compute, workflows, jobs, sql, dashboards, marts, oltp, insights, settings]
+        ai: [catalog, models, serving, ai_gateway, vector_search, features, playground, qa, mcp, agents, evaluation, review, compute, settings]
       who: MEMBERs of that workspace (AC-WS-01); the workspace in the URL is the calling workspace of every request
       does: Data work in one workspace; a switcher moves between the caller's workspaces and, for account admins, to /account.
       areas:
@@ -745,6 +854,8 @@ web_app:
           does: Jobs - submit a SQL job, list and filter runs, run detail in a slide-over (state, attempts, result summary), cancel, job permissions.
         - id: sql
           does: SQL editor - the catalog tree (catalogs only - managed, foreign and system), statements on a SQL warehouse or over serving marts through the query gateway, results in a data table. Marts are not shown in the catalog tree.
+        - id: dashboards
+          does: Dashboards - list, viewer of the published version with filters, editor (datasets, widgets on a 12-column grid, filters, refresh schedule), publish, share, Suggest a chart. Dataset rows come from the query gateway as the viewer (data_paths.dashboard_query).
         - id: marts
           does: Serving marts - list, create from a lake table, refresh, served snapshot, permissions. A mart is a serving copy, not a catalog object; the catalog governs it through its source table's grants and, once federation lands, as a table of the workspace's serving foreign catalog over the ClickHouse connection (ADR-004).
         - id: oltp
@@ -760,13 +871,23 @@ web_app:
         - id: serving
           does: Model serving endpoints - create, query, permissions (phase 10).
         - id: ai_gateway
-          does: The account's AI gateway - provider connections (BYOK), rate limits, usage (phase 10, ADR-026).
+          does: The data plane's AI gateway - provider connections (BYOK), rate limits, traffic split and fallback, inference tables, traces, usage (phase 10 and 13, ADR-026).
         - id: vector_search
           does: Vector search endpoints and indexes (phase 10).
         - id: features
-          does: Feature tables and serving (phase 10).
+          does: Feature tables, online tables and feature specs for feature serving endpoints (phase 10 and 17).
         - id: playground
           does: Chat playground over the AI gateway and serving endpoints (phase 10).
+        - id: qa
+          does: Q&A spaces (phase 16) - list, chat (question box, answers with their SQL, a result table and chart run as the asker through the query gateway, Trusted badge, feedback), curator tabs (data, instructions and trusted queries, sample questions, benchmarks with run and pass rate, feedback review), share. Conversations live in the AI gateway (data_paths.qa_space_answer).
+        - id: mcp
+          does: MCP servers (phase 16) - each scope's server URL (functions or vector indexes of a schema, read-only SQL, a Q&A space) with copy buttons and an optional governing endpoint, a generic client configuration snippet, where to get a personal access token, and a live tools preview (tools/list as the signed-in user, from the browser to the AI gateway).
+        - id: agents
+          does: Agents (phase 17) - agent endpoints with a playground-style test chat showing each model turn and tool call; the agent definition (system prompt, chat endpoint, tools, max steps) is shown and versioned on the model version page.
+        - id: evaluation
+          does: Evaluation (phase 17) - datasets (create empty, register a table, add examples from traces), runs (candidate endpoint, judge, scorers, state) and a comparison matrix of pass rate per scorer across runs.
+        - id: review
+          does: Review app (phase 17) - a queue of an agent endpoint's traces to label (thumbs, rationale, expected answer, optionally added to a dataset) and a chat with the agent whose answers can be labeled.
         - id: settings
           does: This workspace's members and its audit log, for WORKSPACE_ADMINs.
   gates: [npm run lint (max-warnings 0), npm run typecheck, npm run build, Playwright smoke per area against the dev stack]
@@ -783,21 +904,21 @@ docs_site:
   page_anatomy: [breadcrumbs, title, last_updated, body, on_this_page_toc, next_steps]
   nav:
     - section: Get started
-      pages: [What is Noddle Lake, Quickstart (local stack), Tour of the web console, Concepts, Tutorials]
+      pages: [What is Noddle Lake, Quickstart (local stack), Tour of the web console, Sign in and access cues, Concepts, Tutorials]
     - section: Guides
       groups:
         - title: Data engineering
-          pages: [Ingest data, Stream ingest, Transform with SQL, Jobs and schedules, Workflows, Data quality]
+          pages: [Ingest data, Stream ingest, Transform with SQL, Jobs and schedules, Workflows, Data quality, Quality monitors]
         - title: Compute
           pages: [Computes and engines]
         - title: Data warehousing
-          pages: [Query with SQL, SQL editor, Query insights, Dashboards and the query gateway, Serving marts]
+          pages: [Query with SQL, SQL editor, SQL assistant, Metric views, Dashboards, Query insights, Dashboards and the query gateway, Serving marts]
         - title: OLTP databases
           pages: [Operational Postgres, Synced tables]
         - title: AI
-          pages: [Serving endpoints, AI gateway, Vector search, Feature tables, Playground]
+          pages: [Serving endpoints, AI gateway, Vector search, AI functions, Feature tables, Online feature serving, Playground, Q&A spaces, MCP servers, Agents and evaluation]
         - title: Data governance with the catalog
-          pages: [Catalog model, Table formats, Privileges and ownership, Workspaces and bindings, "Volumes, functions and models", Storage credentials, Lineage]
+          pages: [Catalog model, Catalog search and descriptions, Table formats, Privileges and ownership, Workspaces and bindings, "Volumes, functions and models", Storage credentials, Lineage]
         - title: Administration
           pages: [Accounts and workspaces, "Users, groups and service principals", Workspace permissions, Deployment modes, System tables]
         - title: Security and compliance
@@ -807,7 +928,7 @@ docs_site:
     - section: Reference
       pages: [REST API, Privileges, Error codes, Deployment modes, Glossary]
     - section: Release notes
-      pages: [Phase 1, Phase 2, Phase 3, Web console, Phase 4, Phase 5, "2026-12-12"]
+      pages: [Phase 1, Phase 2, Phase 3, Web console, Phase 4, Phase 5, "2026-12-12", "2026-12-19"]
   generated:
     - page: Reference/REST API
       from: contracts/openapi.yaml
@@ -2234,5 +2355,123 @@ rollout:
     exit_criteria:
       - AC-AUTH-01 to 03 covered in saas, hybrid and byoc.
       - No console or API path accepts a static dev token unless LAKE_DEV_AUTH is set on a loopback listener.
-  phase_order: [phase_4, phase_4b, phase_5, phase_6, phase_7, phase_8, phase_9, phase_10, phase_11]
+  # Phases 13-17: AI parity with the leading lakehouse platforms (2026-12-19,
+  # at the user's request "bám sát AI feature của dbx"; research in the
+  # gitignored .local/research/2026-12-19-dbx-ai-parity.md). Our own names,
+  # never theirs. Prompts, completions, payloads, traces, result rows and
+  # conversation state are M2: they stay in the workspace's data plane
+  # (ai-gateway, query gateway, workers, data-plane storage); the control
+  # plane keeps only M1 definitions, grants and aggregated counts.
+  phase_13:
+    goal: >-
+      AI gateway hardening and observability: per-endpoint rate limits (per
+      endpoint, user, group or service principal; requests and tokens per
+      minute), weighted traffic split across served entities, provider
+      fallback on 429/5xx, inference tables (request/response payloads,
+      tokens, latency and guardrail outcomes written by the ai-gateway as a
+      lake table in a schema the endpoint owner chooses), and trace capture
+      (OpenTelemetry GenAI spans over OTLP/HTTP into a lake table) with a
+      span waterfall in the console.
+    exit_criteria:
+      - A rate-limited caller gets 429 with Retry-After; limits, split and fallback are visible and editable on the endpoint page by CAN_MANAGE holders only.
+      - With an inference table enabled, every request lands as one row readable by SELECT holders of that table; nothing of it reaches the control plane in hybrid and byoc.
+      - Traces sent to the OTLP endpoint appear in the console's Traces tab of the endpoint within a minute.
+    design:
+      - Rate limits stay in each AI gateway's memory (token buckets per endpoint, caller, named user / service principal and named group); the endpoint session names the caller's groups that limits mention, nothing else of the directory.
+      - Inference and trace rows are written by the AI gateway with the worker's table-writing path (lake-worker session plan and retrying runner, DuckDB Iceberg INSERT through the catalog) in batches, with a catalog token minted for the endpoint's creator by the endpoint session; the control plane creates and owns only the table definitions (M1).
+      - Traces are read back by the AI gateway's DuckDB engine with the caller's catalog token, so SELECT on the traces table is the catalog's decision.
+  phase_14:
+    goal: >-
+      AI functions in SQL on warehouses and jobs: ai_query(endpoint, prompt
+      [, options]) and the task functions (ai_gen, ai_classify, ai_extract,
+      ai_summarize, ai_translate, ai_mask, ai_similarity,
+      ai_analyze_sentiment, ai_fix_grammar) calling the data plane's
+      ai-gateway as the caller, vector_search() as a table function over
+      vector indexes, batch inference as a job over a table, AI-drafted
+      table and column comments (accepted by a human), and security-trimmed
+      search across the catalog from the command palette.
+    exit_criteria:
+      - ai_query on an endpoint without CAN_QUERY fails with PERMISSION_DENIED naming the endpoint; with fail_on_error => false it returns the error per row.
+      - vector_search() returns rows only for callers with SELECT on the index (business-spec ai.ai_functions, AC-AI14-04).
+      - Drafted comments are saved only by MODIFY holders or the owner, after review.
+    design:
+      # P14a, 2026-12-19 (AI functions in SQL).
+      - The functions are DuckDB scalar functions registered on every engine connection by lake-worker's ai_sql module (crates/worker), used by the query gateway's warehouse engine and by job workers alike; each call goes to the data plane's ai_gateway (chat completions, embeddings, vector index query) with the statement principal's data token, never through the control plane.
+      - Batching is DuckDB's own (one call per vector of up to 2048 rows); within a vector identical inputs are sent once, at most LAKE_AI_CONCURRENCY calls are in flight, 429 is retried after Retry-After (bounded), and a per-statement row guard (warehouse LAKE_GATEWAY_AI_MAX_ROWS, job LAKE_AI_MAX_ROWS) is checked before a vector is sent.
+      - ai_query's fail_on_error false and vector_search() are resolved before the engine runs - a constant options argument picks the STRUCT-returning variant, and vector_search is answered by the ai_gateway and inlined as a VALUES relation - so the engine never sees a table function.
+      - Task functions read the workspace's defaults (M1, metastore workspace_ai_function_settings, migration 0038) through the query gateway's /internal/gateway/v1/ai-functions call with the caller's data token; jobs get them from the agent at claim (planned with the job data token).
+      # P14c, 2026-12-19 (AI functions in jobs, batch inference).
+      - At claim the scheduler adds agent.proto JobSpec.ai to a sql job whose statement mentions an ai_ function or vector_search (a text check) when the account has the ai product - a data token of run_as for the job's workspace (the job token's TTL, at most 6 h) and the workspace's AI function defaults as JSON; the agent passes them to the worker process as LAKE_AI_TOKEN and LAKE_AI_DEFAULTS with its own plane's AI gateway as LAKE_AI_GATEWAY_URL, the one extra address the worker sandbox's egress opens (deploy/serverless networkpolicy; the job's DuckDB keeps enable_external_access off - the calls are the worker's own HTTP client).
+      - The worker's ai_progress lines (stderr) and its final ai_usage line (stdout) are counts only; the agent forwards them as JobProgress.ai and adds the final counts to a sql job's CompleteJob summary ("ai"); the scheduler keeps the latest counts of the current attempt and holder in jobs.ai_usage (migration 0042), served as Job.ai_usage and shown on the run detail.
+  phase_15:
+    goal: >-
+      Semantic layer and analyst surface: metric views (a view kind holding a
+      YAML definition of source, joins, dimensions and measures, queried with
+      MEASURE()), dashboards (datasets, charts, filters, draft and published,
+      a stored refresh schedule that runs once the data plane caches results; viewer's identity by default), and the SQL
+      assistant in the SQL editor (generate, explain, fix from the error,
+      optimize) grounded only in metadata the caller may browse.
+    exit_criteria:
+      - A metric view query enforces the row filters and column masks of its source tables.
+      - The assistant never runs SQL by itself and never sees a securable the caller may not browse.
+    design:
+      # P15a, 2026-12-19 (metric views).
+      - A metric view is a catalog table entry (table_type METRIC_VIEW, data_source_format YAML, OpenFGA type table) whose definition - the YAML, the parsed definition and its source list - is a metric_views row (migration 0041); lake-catalog parses and validates it (serde_yaml, sqlparser) and its operations (create, get, list, update, delete, validate) are catalog operations with x-authz like views.
+      - The query gateway expands metric views before statement::check - it asks the control plane's gateway channel (`POST /internal/gateway/v1/metric-views` with the caller's data token) which of the statement's tables are metric views, and whether the caller may SELECT each (resolvePolicies' rule); the expansion is sqlparser AST over the definition, so the expanded SQL then goes through the usual table checks, federation's policy rewrite and the engine as the caller (caller's rights; business-spec metric_views).
+      # P15c, 2026-12-19 (dashboards).
+      - Dashboards are workspace objects of the metastore (dashboards, dashboard_acl; migration 0040) with an OpenFGA type dashboard (CAN_VIEW < CAN_RUN < CAN_EDIT < CAN_MANAGE, owner and workspace admins manage); the ACL changes through the permissions API (object_type dashboards).
+      - The definition (datasets with SQL and typed parameters, pages of widgets on a 12-column grid, global filters, refresh schedule) is one JSONB document per version - draft and published - checked by the metastore on save; publish copies the draft.
+      - Dataset queries follow data_paths.dashboard_query on the warehouse statement path - the browser calls the query gateway's executeStatement on the dashboard's SQL warehouse with the viewer's data token; parameter and filter values go as executeStatement parameters, a field filter wraps the dataset as SELECT * FROM (<sql>) WHERE "<column>" = :<bound name>; the browser caches results per dataset and parameter values. The serve-copy (ClickHouse) route of data_paths.dashboard_query is not used yet.
+      - Charts are the console's own SVG components (no chart library); Suggest a chart calls the workspace's default chat endpoint (getAiFunctionSettings) through the AI gateway's chat completions as the caller, with column names and types only.
+      - The refresh schedule is validated (the workflows cron grammar and timezone database) and its next slot shown; nothing runs it until a data-plane result cache exists, so no schedule row is kept (seam - a scheduled refresh would warm that cache, never the control plane).
+      # P15b, 2026-12-19 (SQL assistant).
+      - The SQL assistant is an AI gateway operation (askSqlAssistant, SSE out) so prompts, answers and conversations stay in the data plane; the browser keeps the conversation and sends earlier turns with each chat request.
+      - Grounding reads the catalog as the caller - getTable, listTables and getMetricView with a short-lived catalog token for the data token's principal from the AI channel (`POST /internal/ai/v1/catalog-session`, minted like trace-session's) - so the catalog's browse rule (NOT_FOUND) decides what the prompt may name; the gateway keeps names, types, comments and metric view fields only. Without that route the assistant answers ungrounded (context event grounding unavailable).
+      - The endpoint is the request's, else the workspace's chat default from the query gateway channel's `POST ai-functions`; the call is admitted first (InvokeService::admit_call - CAN_QUERY and the rate limits, before any catalog read) and then sent with the built prompt (invoke_admitted - guardrails, fallback, usage, inference tables, traces as for any call). Prompt templates live in the gateway (domain::assistant::prompt); the gateway never runs SQL - Insert, Replace selection (after a diff preview) and Run are the user's clicks in the SQL editor.
+  phase_16:
+    goal: >-
+      Q&A spaces (natural-language questions over curated tables and metric
+      views, with instructions, trusted queries, sample questions,
+      benchmarks and feedback; generated SQL runs as the asker) and a
+      managed MCP server in the data plane exposing UC functions, vector
+      indexes, spaces and read-only SQL as tools under the caller's token.
+    exit_criteria:
+      - An answer that matches a trusted query is marked so; every answer shows its SQL.
+      - MCP tools/call runs every underlying check as the token's principal.
+    design:
+      # P16a, 2026-12-19 (Q&A spaces).
+      - The AI channel serves `POST /internal/ai/v1/catalog-session {}` -> {principal, catalog_token}, a job-style catalog token for the data token's principal and workspace expiring no later than the data token (as trace-session's), which grounds the SQL assistant and Q&A spaces; askSqlAssistant moved to paths.
+      - Q&A spaces are workspace objects of the metastore (qa_spaces, qa_space_acl; migration 0043) with an OpenFGA type qa_space on the dashboard ladder (CAN_VIEW < CAN_RUN < CAN_EDIT < CAN_MANAGE, owner and workspace admins manage); the ACL changes through the permissions API (object_type qa-spaces). The definition is one JSONB document checked on save.
+      - Conversations are AI gateway operations (x-served-by ai_gateway). Each call asks the AI channel for `POST qa-space-session {id}` - the definition and the asker's level (NOT_FOUND below CAN_VIEW) - and, to ground, catalog-session; the space's chat endpoint (else the workspace's chat default) is admitted as the asker (CAN_QUERY, rate limits) before any catalog read, as askSqlAssistant does.
+      - Conversation state (questions, answers with SQL, chart hints, feedback) is kept by the AI gateway as one JSON document per conversation under its data-plane state directory (LAKE_AI_GATEWAY_STATE_DIR, behind the ConversationStore port). Chosen over a lake table owned by the space (batched, seconds-late writes and a table to provision per space, wrong for read-after-write chat) and over the operational Postgres (it hosts customers' database instances; the gateway has no database of its own yet) - a Postgres adapter can replace the file store behind the port.
+      - The gateway never runs an answer's SQL - the browser runs it on the space's warehouse through the query gateway as the asker (data_paths.qa_space_answer), so rows stay out of the AI gateway, its conversation store and the control plane, and the query gateway's SELECT, row filter, column mask and CAN_USE checks apply unchanged. Benchmarks follow the same split - the gateway generates each answer, the console runs generated and expected SQL as the curator and scores result-set equality.
+      - A trusted query matches when the normalized question (lowercase words, stop words dropped) equals the asked one or their word sets overlap by at least 0.8 (Jaccard); a match answers without a model call.
+      # P16b, 2026-12-19 (managed MCP servers).
+      - The MCP servers are AI gateway routes (x-served-by ai_gateway; adapters/http_mcp, application/mcp, domain/mcp) speaking MCP over Streamable HTTP as a dual-era server - revision 2026-07-28 (stateless, per-request _meta, server/discover, header-to-body validation) and the handshake revisions 2025-11-25, 2025-06-18 and 2025-03-26 (initialize answered, no session id minted). Hand-written on axum and serde_json rather than an MCP SDK - the surface is four methods, and no new framework (no ADR).
+      - Identity - a data token is used as is; a personal access token, OAuth token or platform token is exchanged for a data token of the same principal and workspace with createDataToken as that token, cached by its SHA-256 until a minute before expiry. Listings use the AI channel's catalog-session token against the catalog API and the metastore (listFunctions, getFunction, listVectorIndexes, listComputes kind sql_warehouse, getQaSpace), so their trimming is the control plane's.
+      - EXECUTE is decided from the function's browse_only (EXECUTE, MANAGE or ownership - the catalog returns no function id and getEffectivePermissions is not served for functions); the query gateway has no catalog function resolution, so a call expands the SQL body as SELECT (<body>) FROM (SELECT :p AS <param> ...) with typed statement parameters and runs it through executeStatement as the caller (invoker's rights on what the body reads).
+      - Q&A spaces are reached only through the gateway's own askQaSpace over HTTP (LAKE_AI_GATEWAY_URL); the answer's SQL is returned, never run (AC-AI16-03).
+      - Governance - every request counts against an in-memory per-caller limit (LAKE_AI_GATEWAY_MCP_CALLS_PER_MINUTE, default 120); a server URL's ?endpoint= names the serving endpoint whose CAN_QUERY, rate limits (own buckets for tool calls), guardrails, usage (served entity mcp:<scope>/<tool>), payload table (arguments and a result summary, no row values) and traces table (span execute_tool <tool>, gen_ai.tool.name) govern tools/call; LAKE_AI_GATEWAY_MCP_REQUIRE_ENDPOINT makes it mandatory. SQL results are capped by LAKE_AI_GATEWAY_MCP_MAX_ROWS (default 1000) and 512 KiB.
+  phase_17:
+    goal: >-
+      Agents and quality: agents registered as models and served as
+      endpoints with tools (UC functions, MCP, vector search), evaluation
+      datasets and runs with LLM judges and assertions, a review app for
+      subject-matter experts, quality monitors (profile and drift) over
+      inference and other tables, and online feature serving from the
+      operational Postgres.
+    exit_criteria:
+      - An evaluation run compares two agent versions per scorer; judge prompts and labels stay in the data plane.
+    design:
+      # P17a, 2026-12-19 (agents, evaluation, review app).
+      - An agent is a model version of kind agent (uc_model_versions.kind and .agent, migration 0046) registered with createAgentVersion; lake-catalog validates the definition. The AI channel's endpoint session resolves each served entity that names an agent version (number, alias or the newest) and sends its definition with the session (agents), so the gateway reads definitions only from the control plane and nothing of a run goes back.
+      - The AI gateway runs agents in application/agents - the run is admitted as a call to the agent endpoint (InvokeService::admit_call - CAN_QUERY, rate limits, input guardrails), each model turn is a chat completion through the invoke service as the caller on the agent's chat endpoint with OpenAI-compatible tools, and each tool call goes through the gateway's managed MCP service (application/mcp - McpService::list_tools and call_tool with the agent endpoint as the governing endpoint) as the caller, so tools/list trimming decides which tools the model is offered and tools/call runs every check; vector indexes and Q&A spaces are reached through their MCP scopes. The run's gateway span (invoke_agent) is the trace's root; turn and tool spans are its children in the endpoint's traces table. Streaming answers send step events; a run ends after the definition's max_steps.
+      - Evaluation datasets and runs are metastore records (evaluation_datasets, evaluation_runs; migration 0046) holding names and scorer definitions only. A run is a job of kind evaluation (spec JSON in agent.proto JobSpec.sql, as vector_sync did, with JobSpec.ai for the run-as principal's data token); the worker's evaluation module reads the dataset through the catalog as the run-as principal, calls the AI gateway's scoreEvaluationExample per row (bounded concurrency) and writes <dataset>_eval_<run> with CREATE TABLE and batched INSERTs; its final line carries per-scorer counts, which the agent puts in the CompleteJob summary - the run's results come from the job's result.
+      - Judges live in the AI gateway (domain/eval) - one prompt template per judge asking for a JSON verdict and rationale, sent to the judge endpoint through the invoke service as the caller; assertions run there too, so the worker never builds a prompt.
+      - Review labels are rows of <table_prefix>_assessments next to the endpoint's traces table, created by the AI channel's review-session on the first label (owned by the endpoint's creator, like the inference tables) and written by the gateway's lake-table writer with the creator's catalog token; appending to a dataset uses dataset-session (MODIFY checked as the caller) and the caller's catalog token.
+      # P17c, 2026-12-19 (online feature serving).
+      - An online table is a synced table (OltpService's create path, sync_table jobs, refresh and delete unchanged) marked in online_tables (migration 0047, one per feature table and workspace, removed with its synced table); its state is derived from the synced table's snapshots. Continuous sync and a primary-key index on the Postgres copy are left for a later phase.
+      - A feature spec is a lake-catalog ObjectSpec::FeatureSpec of the function securable kind (uc_objects, no new OpenFGA type), so grants, ownership, listings, search and dropping are the function's; its JSON shows routine_body EXTERNAL without a routine_definition, so MCP function scopes and SQL never treat it as callable.
+      - The AI channel's feature-session (POST /internal/ai/v1/feature-session {endpoint, served_entity}) answers, after CAN_QUERY for the caller and EXECUTE and SELECT for the endpoint's creator, the spec with each lookup's database, Postgres table and primary keys and each on-demand function's parameters and SQL body (M1). The AI gateway's application/features serves the entity inside InvokeService's attempt loop (admission, guardrails and finish unchanged) - lookups through lake-oltp's OnlineReader (SET ROLE to the database's read-only role in a read-only transaction, keys as bound text arrays), on-demand functions in an in-memory DuckDB with external access disabled and its configuration locked.
+  phase_order: [phase_4, phase_4b, phase_5, phase_6, phase_7, phase_8, phase_9, phase_10, phase_11, phase_12, phase_13, phase_14, phase_15, phase_16, phase_17]
 

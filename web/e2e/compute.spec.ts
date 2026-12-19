@@ -31,7 +31,8 @@ test("an admin creates a SQL warehouse from the compute page", async ({ page, re
   await expect(header).toBeVisible();
   await expect(header.getByText("Stopped", { exact: true })).toBeVisible();
   await expect(header.getByText("SQL warehouse", { exact: true })).toBeVisible();
-  await expect(header.getByText(`Owner ${admin}`)).toBeVisible();
+  // The header facts: Owner, then the owner chip (with "you" for the caller).
+  await expect(header.getByRole("term").filter({ hasText: /^Owner$/ }).locator("xpath=following-sibling::*[1]")).toContainText(admin);
   await qaShot(page, testInfo, "compute-create", header);
 
   // It is listed under SQL warehouses.

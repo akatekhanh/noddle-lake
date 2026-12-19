@@ -24,6 +24,8 @@ export type RunPhase = "running" | "succeeded" | "failed" | "cancelled";
 export type TabRun = {
   kind: "warehouse" | "marts";
   sql: string;
+  /** The default catalog and schema the statement ran with (names short names in it). */
+  context?: { catalog: string; schema: string };
   phase: RunPhase;
   startedAt: number;
   /** Latest statement seen (warehouse runs). */
@@ -50,7 +52,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 export function statementError(statement: Statement): ApiError {
   const code = statement.error?.error_code ?? "INTERNAL_ERROR";
   const http = contract.errors.find((e) => e.code === code)?.http ?? 500;
-  return new ApiError(http, { error_code: code, message: statement.error?.message ?? code });
+  return new ApiError(http, { error_code: code, message: statement.error?.message ?? code, details: statement.error?.details });
 }
 
 function outcome(statement: Statement, startedAt: number): Partial<TabRun> {
@@ -115,7 +117,8 @@ export function useStatementRuns(workspace: string, onSubmitted?: () => void) {
   const runWarehouse = useCallback(
     async (tab: string, request: WarehouseRequest) => {
       const startedAt = Date.now();
-      const live = begin(tab, { kind: "warehouse", sql: request.statement, phase: "running", startedAt });
+      const context = { catalog: request.catalog ?? "", schema: request.schema ?? "" };
+      const live = begin(tab, { kind: "warehouse", sql: request.statement, context, phase: "running", startedAt });
       try {
         let statement = await executeStatement(workspace, { ...request, row_limit: ROW_LIMIT, wait_seconds: SUBMIT_WAIT_SECONDS });
         if (!live()) return;

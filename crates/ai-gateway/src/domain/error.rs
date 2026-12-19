@@ -17,6 +17,10 @@ pub enum AiError {
     /// A rate limit is used up (HTTP 429).
     #[error("{0}")]
     ResourceExhausted(String),
+    /// A rate limit is used up; the second field is the seconds until it
+    /// has room (HTTP 429 with Retry-After).
+    #[error("{0}")]
+    Limited(String, u64),
     /// A dependency (a model provider, the control plane, the query
     /// gateway) did not answer in time or is unreachable: 503
     /// TEMPORARILY_UNAVAILABLE. The text is for the log only.

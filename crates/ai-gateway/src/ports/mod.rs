@@ -1,7 +1,15 @@
 //! What the AI gateway's use cases need: the control plane's AI channel,
 //! the data plane's provider keys, OpenAI-compatible providers and the
 //! payload log. OpenFGA (`Authorizer`) and the DuckDB warehouse engine
-//! (`WarehouseEngine`) are the query gateway's ports, reused.
+//! (`WarehouseEngine`) are the query gateway's ports, reused. The SQL
+//! assistant's (phase 15) are in `assistant`, Q&A spaces' (phase 16) in
+//! `qa`, the MCP servers' (phase 16) in `mcp`.
+
+pub mod agents;
+pub mod assistant;
+pub mod features;
+pub mod mcp;
+pub mod qa;
 
 use serde_json::Value;
 use tokio::sync::mpsc;
@@ -30,6 +38,50 @@ pub struct EndpointSession {
     pub name: String,
     pub config: ServingConfig,
     pub connections: Vec<ConnectionInfo>,
+    /// The caller's groups that group rate limits name (phase 13).
+    pub groups: Vec<String>,
+    /// Where inference and trace rows go, when the endpoint keeps them.
+    pub inference: Option<InferenceTarget>,
+}
+
+/// An endpoint's inference tables (`catalog.schema.table`, None once
+/// dropped) and a catalog token acting for the endpoint's creator, who owns
+/// them. The token is secret.
+#[derive(Clone, PartialEq, Eq)]
+pub struct InferenceTarget {
+    pub payload_table: Option<String>,
+    pub traces_table: Option<String>,
+    pub catalog_token: String,
+}
+
+impl std::fmt::Debug for InferenceTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InferenceTarget")
+            .field("payload_table", &self.payload_table)
+            .field("traces_table", &self.traces_table)
+            .finish_non_exhaustive()
+    }
+}
+
+/// An endpoint's traces table and a catalog token for the caller (secret):
+/// reading it through the catalog checks SELECT.
+#[derive(Clone, PartialEq, Eq)]
+pub struct TraceSession {
+    pub principal: String,
+    pub endpoint_id: Uuid,
+    pub traces_table: String,
+    /// The traces table's catalog id (`table:<id>` in OpenFGA).
+    pub traces_table_id: Uuid,
+    pub catalog_token: String,
+}
+
+impl std::fmt::Debug for TraceSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TraceSession")
+            .field("principal", &self.principal)
+            .field("traces_table", &self.traces_table)
+            .finish_non_exhaustive()
+    }
 }
 
 /// One index as the control plane answers for a caller with SELECT on it.
@@ -88,6 +140,8 @@ pub trait ControlPlane: Send + Sync {
     async fn index_session(&self, data_token: &str, name: &str) -> Result<IndexSession, AiError>;
     /// Record one call's usage.
     async fn report_usage(&self, data_token: &str, report: &UsageReport) -> Result<(), AiError>;
+    /// The traces table of endpoint `name`, after CAN_VIEW (phase 13).
+    async fn trace_session(&self, data_token: &str, name: &str) -> Result<TraceSession, AiError>;
 }
 
 /// Provider keys of the data plane's secret store, by connection id. A key
@@ -168,4 +222,30 @@ pub struct PayloadRecord {
 pub trait PayloadLog: Send + Sync {
     /// Append one call.
     async fn append(&self, record: &PayloadRecord) -> Result<(), String>;
+}
+
+/// One row for an endpoint's inference table (phase 13).
+#[derive(Clone, PartialEq)]
+pub struct LakeRow {
+    /// `catalog.schema.table`.
+    pub table: String,
+    pub kind: crate::domain::rows::TableKind,
+    /// The writer's catalog token (secret).
+    pub token: String,
+    pub cells: crate::domain::rows::Row,
+}
+
+impl std::fmt::Debug for LakeRow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LakeRow")
+            .field("table", &self.table)
+            .field("kind", &self.kind)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Writes rows to lake tables in the background, in batches. `push` never
+/// blocks or fails the call that produced the row: a full queue drops it.
+pub trait LakeRows: Send + Sync {
+    fn push(&self, row: LakeRow);
 }

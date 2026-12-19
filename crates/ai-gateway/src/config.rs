@@ -43,9 +43,16 @@ pub struct AiGatewayConfig {
     pub secret_key_file: Option<PathBuf>,
     /// Payload log (`LAKE_AI_GATEWAY_PAYLOAD_DIR`).
     pub payload_dir: PathBuf,
+    /// Q&A space conversations, kept in the data plane
+    /// (`LAKE_AI_GATEWAY_STATE_DIR`; phase 16).
+    pub state_dir: PathBuf,
     /// Iceberg REST base index tables are read from
     /// (`LAKE_AI_GATEWAY_CATALOG_URL`, default the metastore's).
     pub catalog_url: String,
+    /// The catalog API the SQL assistant reads metadata from with a catalog
+    /// token for the caller (`LAKE_AI_GATEWAY_UC_URL`, default the
+    /// metastore's `/api/2.1/unity-catalog`; phase 15).
+    pub uc_url: String,
     /// `LAKE_AI_GATEWAY_STORAGE_PREFIX`, default `s3://`.
     pub storage_prefix: String,
     /// `LAKE_AI_GATEWAY_EXTENSION_DIR`, else `LAKE_WORKER_EXTENSION_DIR`.
@@ -64,6 +71,7 @@ impl std::fmt::Debug for AiGatewayConfig {
             .field("account_id", &self.account_id)
             .field("metastore_url", &self.metastore_url)
             .field("catalog_url", &self.catalog_url)
+            .field("uc_url", &self.uc_url)
             .field("secret_dir", &self.secret_dir)
             .field("secret_key_file", &self.secret_key_file.is_some())
             .finish_non_exhaustive()
@@ -79,6 +87,10 @@ impl AiGatewayConfig {
             "{}/api/2.1/unity-catalog/iceberg",
             metastore_url.trim_end_matches('/')
         );
+        let default_uc = format!(
+            "{}/api/2.1/unity-catalog",
+            metastore_url.trim_end_matches('/')
+        );
         Ok(Self {
             listen: or("LAKE_AI_GATEWAY_LISTEN", "127.0.0.1:8487"),
             data_token_key: data_token_key(get("LAKE_DATA_TOKEN_KEY"))?,
@@ -88,7 +100,9 @@ impl AiGatewayConfig {
             secret_dir: or("LAKE_SECRET_STORE_DIR", ".local/run/secrets").into(),
             secret_key_file: get("LAKE_SECRET_STORE_KEY_FILE").map(PathBuf::from),
             payload_dir: or("LAKE_AI_GATEWAY_PAYLOAD_DIR", ".local/run/ai-payloads").into(),
+            state_dir: or("LAKE_AI_GATEWAY_STATE_DIR", ".local/run/ai-state").into(),
             catalog_url: get("LAKE_AI_GATEWAY_CATALOG_URL").unwrap_or(default_catalog),
+            uc_url: get("LAKE_AI_GATEWAY_UC_URL").unwrap_or(default_uc),
             storage_prefix: or("LAKE_AI_GATEWAY_STORAGE_PREFIX", "s3://"),
             extension_dir: get("LAKE_AI_GATEWAY_EXTENSION_DIR")
                 .or_else(|| get("LAKE_WORKER_EXTENSION_DIR")),
@@ -135,6 +149,7 @@ mod tests {
             c.catalog_url,
             "http://127.0.0.1:8480/api/2.1/unity-catalog/iceberg"
         );
+        assert_eq!(c.uc_url, "http://127.0.0.1:8480/api/2.1/unity-catalog");
         assert!(!format!("{c:?}").contains("very-secret"));
         assert_eq!(
             AiGatewayConfig::from_env(&|_| None),

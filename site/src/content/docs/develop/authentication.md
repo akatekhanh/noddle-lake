@@ -1,12 +1,16 @@
 ---
 title: Authentication
-description: Development tokens, job tokens and data tokens today; OIDC token exchange once ADR-016 is decided.
+description: Platform tokens from single sign-on, development tokens for local scripts, job tokens and data tokens.
 ---
 
 Every call carries a bearer token. A token identifies a principal - and, for the API, the calling workspace - and nothing else: groups, roles and grants are looked up at check time (P-AUTHZ-03).
 
-:::caution[Development tokens only]
-ADR-016 (authentication) is open, so its default applies: static development tokens only, never deployable. The metastore refuses to start with `LAKE_DEV_AUTH=1` unless `LAKE_LISTEN` is a loopback address, and refuses to start without it.
+## Platform tokens
+
+People sign in through the identity provider (ADR-016, decided); the console exchanges the identity provider's token for a **platform token** of one account and workspace at `POST /api/1.0/unity-control/auth/tokens` and sends it as `Bearer <platform token>`. A platform token names the account and principal only, never groups or roles, and lives at most 30 minutes. Service principals get one with OAuth client credentials (`POST /api/1.0/lake/oauth/token`); scripts can also use a personal access token from **Settings, Tokens**. See [Sign in and access cues](/get-started/sign-in-and-access-cues/#through-the-api) for the exchange.
+
+:::caution[Development tokens are local only]
+The static tokens below work only against a metastore with `LAKE_DEV_AUTH=1`, which refuses to start unless `LAKE_LISTEN` is a loopback address. They are for tests and scripts on a local stack and are never deployable.
 :::
 
 ## Platform tokens in development
@@ -31,7 +35,7 @@ From phase 5 (ADR-024) a token names the account too. Until the multi-account me
 | `dev:<name>@<account>/` | `<name>` | `<account>` | the account's default workspace (the account console's calls) |
 | `dev:<name>@<account>/<workspace>` | `<name>` | `<account>` | `<workspace>` |
 
-The web console builds these from its sign-in. Platform staff use a separate token kind for the platform API only, and a BYOC deployment uses its own deployment token to pull its record and report health; neither is accepted anywhere else.
+The web console uses these only through its static dev sign-in form, offered with `LAKE_WEB_DEV_SIGN_IN=1`. Platform staff use a separate token kind for the platform API only, and a BYOC deployment uses its own deployment token to pull its record and report health; neither is accepted anywhere else.
 
 Names need no provisioning. `<workspace>` is a workspace name; an unknown one is `UNAUTHENTICATED`, as is a missing or malformed token. Admin rights come from `LAKE_METASTORE_ADMINS` and `LAKE_ACCOUNT_ADMINS`, not from the token.
 

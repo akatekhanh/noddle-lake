@@ -241,6 +241,8 @@ impl PlatformService {
                 metastore: vec![req.first_admin.clone()],
             };
             account = provision(&self.core, &account, &admins, caller).await?;
+            // identity.onboarding: its Organization and first admin's invitation.
+            super::signin::onboarding::onboard_account(&self.core, &account).await?;
         }
         let change = Change {
             account: Some(account.id),

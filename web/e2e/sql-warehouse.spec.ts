@@ -2,7 +2,7 @@ import { expect, test, type APIRequestContext, type Page, type TestInfo } from "
 import { signIn } from "./admin-setup";
 import { qaAdmin } from "./helpers";
 import { qa, qaShot } from "./qa";
-import { choose, createCompute, createWorkspace, runSqlJob, startCompute, uniqueSuffix, workspaceWithCatalog } from "./qa-workloads";
+import { createCompute, createWorkspace, runSqlJob, startCompute, uniqueSuffix, workspaceWithCatalog } from "./qa-workloads";
 
 // The SQL editor on a SQL warehouse over the real dev stack: statements go
 // from the browser to the query gateway with a data token, run on DuckDB as
@@ -46,8 +46,21 @@ test("a statement on a stopped warehouse starts it and fills the results grid", 
 
   const editor = await openEditor(page, workspace, warehouse.name);
   await expect(page.getByText("Stopped. Your first statement starts it")).toBeVisible();
-  await choose(page, page, "Catalog", catalog);
-  await choose(page, page, "Schema", "sales");
+  // The Catalog / Schema defaults through the searchable picker: the QA tenant holds more than one
+  // page (50) of fixture catalogs from earlier runs, so the search has to load further pages to find it.
+  const catalogPicker = page.getByRole("combobox", { name: "Catalog" });
+  await catalogPicker.click();
+  await catalogPicker.fill(catalog);
+  const found = page.getByRole("option", { name: catalog, exact: true });
+  await expect(found).toBeVisible({ timeout: 30_000 });
+  qa(testInfo, "sql-catalog-picker", "The Catalog default is a searchable picker that loads further catalog pages until the search finds one past the first 50");
+  await qaShot(page, testInfo, "sql-catalog-picker", [catalogPicker, page.getByRole("listbox", { name: "Catalog" })]);
+  await found.click();
+  await expect(catalogPicker).toHaveValue(catalog);
+  const schemaPicker = page.getByRole("combobox", { name: "Schema" });
+  await schemaPicker.click();
+  await page.getByRole("option", { name: "sales", exact: true }).click();
+  await expect(schemaPicker).toHaveValue("sales");
   await editor.fill("SELECT id, region FROM orders ORDER BY id");
   await page.getByRole("button", { name: "Run", exact: true }).click();
 
@@ -82,11 +95,11 @@ test("refusals and engine errors show inline in the results", async ({ page, req
 
   const editor = await openEditor(page, workspace, warehouse.name);
   await editor.fill("DELETE FROM lake.sales.orders");
-  await editor.press("Control+Enter");
+  await editor.press("ControlOrMeta+Enter");
   await expect(page.getByRole("alert").filter({ hasText: "read-only" })).toBeVisible({ timeout: 30_000 });
 
   await editor.fill("SELECT CAST('not a number' AS INTEGER) AS n");
-  await editor.press("Control+Enter");
+  await editor.press("ControlOrMeta+Enter");
   const alert = page.getByRole("alert").filter({ hasText: /not a number|Conversion|convert/i });
   await expect(alert).toBeVisible({ timeout: 30_000 });
   await expect(page.getByRole("table", { name: "Query results" })).toBeHidden();

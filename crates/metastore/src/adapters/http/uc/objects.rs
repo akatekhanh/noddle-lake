@@ -13,7 +13,9 @@ use super::super::auth::Caller;
 use super::super::error::UcError;
 use super::dto::PageQuery;
 use super::page;
+use lake_catalog::application::browse::Browsed;
 use lake_catalog::application::objects::{NewObject, NewVersion, ObjectUpdate, SpecRequest};
+use lake_catalog::domain::agent::AgentConfig;
 use lake_catalog::domain::objects::FunctionParam;
 use lake_catalog::domain::{ModelVersion, ObjectSpec, SecurableKind, UcObject};
 use lake_kernel::application::AppError;
@@ -100,11 +102,26 @@ fn spec_json(spec: &ObjectSpec) -> Value {
         ObjectSpec::ServiceCredential { role_arn } => {
             json!({ "purpose": "SERVICE", "role_arn": role_arn })
         }
+        // Phase 17 (P17c): no routine_definition, so nothing runs it as SQL.
+        ObjectSpec::FeatureSpec { lookups, functions } => json!({
+            "input_params": [],
+            "data_type": "FEATURE_SPEC",
+            "routine_body": "EXTERNAL",
+            "external_language": "FEATURE_SPEC",
+            "feature_spec": { "lookups": lookups, "functions": functions },
+        }),
     }
 }
 
-/// The openapi shape of an object (UcObjectBase plus its type's fields).
+/// The openapi shape of an object (UcObjectBase plus its type's fields)
+/// its creator or manager sees (create, update): never browse-only.
 pub fn object_json(o: &UcObject) -> Value {
+    browsed_json(o, false)
+}
+
+/// The openapi shape of an object read by a caller, with browse_only as the
+/// application layer computed it (lake_catalog::application::browse).
+fn browsed_json(o: &UcObject, browse_only: bool) -> Value {
     let mut v = json!({
         "name": o.name,
         "full_name": o.full_name(),
@@ -113,7 +130,7 @@ pub fn object_json(o: &UcObject) -> Value {
         "created_at": o.audit.created_at.timestamp_millis(),
         "created_by": o.audit.created_by,
         "updated_at": o.audit.updated_at.map(|t| t.timestamp_millis()),
-        "browse_only": false,
+        "browse_only": browse_only,
     });
     if let (Some(c), Some(s)) = (&o.parent.catalog_name, &o.parent.schema_name) {
         v["catalog_name"] = json!(c);
@@ -136,6 +153,8 @@ fn version_json(model: &str, v: &ModelVersion) -> Value {
         "comment": v.comment,
         "created_at": v.created_at.timestamp_millis(),
         "created_by": v.created_by,
+        "kind": v.kind(),
+        "agent": v.agent,
     })
 }
 
@@ -146,11 +165,14 @@ pub async fn list<const K: u8>(
 ) -> Res<Value> {
     let at = (q.catalog_name.as_deref(), q.schema_name.as_deref());
     let svc = &s.services.objects;
-    let (items, next) = svc.list(&p, kind(K), at, page(&q)).await?;
+    let (items, next) = svc.list_browsed(&p, kind(K), at, page(&q)).await?;
     let items = if K == CONNECTION {
         with_secret_options(&s, &p, &items).await?
     } else {
-        items.iter().map(object_json).collect()
+        items
+            .iter()
+            .map(|b| browsed_json(&b.item, b.browse_only))
+            .collect()
     };
     Ok(Json(json!({ list_key(K): items, "next_page_token": next })))
 }
@@ -160,12 +182,12 @@ pub async fn get<const K: u8>(
     Caller(p): Caller,
     Path(name): Path<String>,
 ) -> Res<Value> {
-    let o = s.services.objects.get(&p, kind(K), &name).await?;
+    let o = s.services.objects.get_browsed(&p, kind(K), &name).await?;
     if K == CONNECTION {
         let mut v = with_secret_options(&s, &p, std::slice::from_ref(&o)).await?;
         return Ok(Json(v.pop().unwrap_or_default()));
     }
-    Ok(Json(object_json(&o)))
+    Ok(Json(browsed_json(&o.item, o.browse_only)))
 }
 
 /// The connections as openapi Connection, with secret_options: names per
@@ -173,13 +195,14 @@ pub async fn get<const K: u8>(
 async fn with_secret_options(
     s: &AppState,
     p: &Principal,
-    connections: &[UcObject],
+    connections: &[Browsed<UcObject>],
 ) -> Result<Vec<Value>, UcError> {
-    let ids: Vec<Uuid> = connections.iter().map(|c| c.id).collect();
+    let ids: Vec<Uuid> = connections.iter().map(|c| c.item.id).collect();
     let svc = &s.services.workspace_objects;
     let options = svc.connection_secret_options(p, &ids).await?;
     let mut out = Vec::with_capacity(connections.len());
-    for c in connections {
+    for b in connections {
+        let c = &b.item;
         let mine: Vec<Value> = (options.iter())
             .filter(|o| o.connection_id == c.id)
             .map(|o| {
@@ -190,7 +213,7 @@ async fn with_secret_options(
                 })
             })
             .collect();
-        let mut item = object_json(c);
+        let mut item = browsed_json(c, b.browse_only);
         item["secret_options"] = json!(mine);
         out.push(item);
     }
@@ -376,6 +399,27 @@ pub async fn create_version(
         run_id: b.run_id,
     };
     let v = s.services.objects.create_version(&p, &model, req).await?;
+    Ok(Json(version_json(&model, &v)))
+}
+
+/// createAgentVersion's body (phase 17).
+#[derive(Deserialize)]
+pub struct AgentVersionBody {
+    agent: Value,
+    comment: Option<String>,
+}
+
+pub async fn create_agent_version(
+    State(s): State<AppState>,
+    Caller(p): Caller,
+    Path(model): Path<String>,
+    Json(b): Json<AgentVersionBody>,
+) -> Res<Value> {
+    let agent = AgentConfig::parse(b.agent).map_err(AppError::from)?;
+    let svc = &s.services.objects;
+    let v = svc
+        .create_agent_version(&p, &model, agent, b.comment)
+        .await?;
     Ok(Json(version_json(&model, &v)))
 }
 

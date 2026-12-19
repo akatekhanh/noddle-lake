@@ -69,13 +69,14 @@ export function OverviewTab({ endpoint, canManage, onEdit }: { endpoint: Serving
           <div className="flex flex-wrap gap-1.5">
             <Chip tone="outline">{endpoint.config.usage_tracking === false ? "usage tracking off" : "usage tracking"}</Chip>
             {endpoint.config.payload_logging ? <Chip tone="outline">payload logging</Chip> : null}
+            {endpoint.config.inference_table?.enabled ? <Chip tone="outline">inference table</Chip> : null}
             {gateway.map((line) => (
               <Chip key={line} tone="neutral">
                 {line}
               </Chip>
             ))}
           </div>
-          {gateway.length === 0 ? <p className="mt-2 text-xs text-muted">No rate limits or guardrails.</p> : null}
+          {gateway.length === 0 ? <p className="mt-2 text-xs text-muted">No rate limits, fallback or guardrails.</p> : null}
         </Card>
       </div>
     </div>

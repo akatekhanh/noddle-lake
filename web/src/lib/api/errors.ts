@@ -1,5 +1,5 @@
 import { contract } from "@/generated/contract";
-import type { ErrorCode } from "./types";
+import type { ErrorCode, RefusedSecurable } from "./types";
 
 // Every failed API call becomes an ApiError carrying the business-spec
 // error_code (contracts/business-spec.yaml#errors). `behaviour` is that
@@ -25,15 +25,26 @@ function codeForStatus(status: number): ErrorCode {
   return entry && CODES.has(entry.code) ? (entry.code as ErrorCode) : "INTERNAL_ERROR";
 }
 
+/** The well-formed entries of an error body's details (anything else is ignored). */
+function refusedSecurables(raw: unknown): RefusedSecurable[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (d): d is RefusedSecurable =>
+      typeof d === "object" && d !== null && ["securable_type", "full_name", "privilege"].every((k) => typeof (d as Record<string, unknown>)[k] === "string"),
+  );
+}
+
 export class ApiError extends Error {
   readonly status: number;
   readonly code: ErrorCode;
   readonly behaviour: ErrorBehaviour;
   /** Server message without the leading "CODE: " prefix. */
   readonly detail: string;
+  /** The securables a refusal was about (ErrorResponse.details), when the server named them. */
+  readonly details: RefusedSecurable[];
 
   constructor(status: number, body: unknown) {
-    const raw = (body ?? {}) as { error_code?: unknown; message?: unknown };
+    const raw = (body ?? {}) as { error_code?: unknown; message?: unknown; details?: unknown };
     const code =
       typeof raw.error_code === "string" && CODES.has(raw.error_code)
         ? (raw.error_code as ErrorCode)
@@ -45,6 +56,7 @@ export class ApiError extends Error {
     this.status = status;
     this.code = code;
     this.detail = detail;
+    this.details = refusedSecurables(raw.details);
     const entry = contract.errors.find((e) => e.code === code);
     this.behaviour = (entry?.behaviour as ErrorBehaviour | undefined) ?? "toast";
   }

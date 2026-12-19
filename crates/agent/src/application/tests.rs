@@ -33,6 +33,7 @@ pub(super) fn spec(kind: JobKind) -> JobSpec {
         vector_sync: None,
         stream_ingest: None,
         workspace_purge: None,
+        ai: None,
     }
 }
 

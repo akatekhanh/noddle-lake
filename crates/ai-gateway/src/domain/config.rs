@@ -40,9 +40,22 @@ pub struct ServedEntity {
     pub entity_name: Option<String>,
     #[serde(default)]
     pub external_model: Option<ExternalModel>,
+    /// Phase 17: the agent version this entity serves, filled in from the
+    /// endpoint session's agents (the AI gateway runs it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<crate::domain::agents::AgentSpec>,
+    /// Phase 17 (P17c): `feature_spec` when `entity_name` is a feature spec
+    /// (application::features answers it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entity_type: Option<String>,
 }
 
 impl ServedEntity {
+    /// Whether the entity serves a feature spec (phase 17, P17c).
+    pub fn is_feature_spec(&self) -> bool {
+        self.entity_type.as_deref() == Some("feature_spec")
+    }
+
     /// The connection an external model is called through.
     pub fn connection(&self) -> Option<&str> {
         let m = self.external_model.as_ref()?;
@@ -59,17 +72,29 @@ pub struct TrafficRoute {
     pub percentage: u8,
 }
 
+/// What a limit counts against (openapi ServingRateLimit.key).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LimitKey {
+    /// One bucket for every caller.
     Endpoint,
+    /// One bucket per caller.
     Principal,
+    /// The named user's own bucket (replaces its per-caller bucket).
+    User,
+    /// One bucket shared by the named group's members.
+    Group,
+    /// The named service principal's own bucket (replaces its per-caller bucket).
+    ServicePrincipal,
 }
 
 /// Calls and/or tokens per minute.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RateLimit {
     pub key: LimitKey,
+    /// The user, group or service principal a named key limits.
+    #[serde(default)]
+    pub principal: Option<String>,
     #[serde(default)]
     pub calls: Option<u32>,
     #[serde(default)]
@@ -106,6 +131,10 @@ pub struct ServingConfig {
     pub payload_logging: bool,
     #[serde(default)]
     pub guardrails: Option<Guardrails>,
+    /// Served entities tried in order when the picked one answers 429 or
+    /// 5xx or cannot be reached (phase 13).
+    #[serde(default)]
+    pub fallback: Vec<String>,
 }
 
 fn yes() -> bool {
@@ -123,7 +152,10 @@ mod tests {
                 "external_model": {"provider_model": "m", "task": "embeddings"},
                 "scale_to_zero": false}],
             "traffic": [{"served_entity": "a", "percentage": 100}],
-            "rate_limits": [{"key": "principal", "calls": 2, "renewal_period": "minute"}],
+            "rate_limits": [{"key": "principal", "calls": 2, "renewal_period": "minute"},
+                {"key": "group", "principal": "analysts", "tokens": 9}],
+            "fallback": ["a"],
+            "inference_table": {"enabled": true, "catalog": "c", "schema": "s", "table_prefix": "p"},
             "guardrails": {"blocked_keywords": ["x"], "pii": "mask"}
         }))
         .unwrap();
@@ -139,5 +171,7 @@ mod tests {
             "embeddings"
         );
         assert_eq!(c.rate_limits[0].key, LimitKey::Principal);
+        assert_eq!(c.rate_limits[1].principal.as_deref(), Some("analysts"));
+        assert_eq!(c.fallback, vec!["a".to_string()]);
     }
 }

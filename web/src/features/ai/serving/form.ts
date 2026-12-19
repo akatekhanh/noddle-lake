@@ -7,7 +7,7 @@ import { NAME_RULE } from "@/lib/session/rules";
 // sums to 100) and the request body. Gateway settings are edited on their
 // own tab; a save here keeps them as they are.
 
-export type EntityKind = "model_version" | "external_model";
+export type EntityKind = "model_version" | "external_model" | "feature_spec";
 
 export type EntityDraft = {
   /** Local key; the served entity's name is derived on save. */
@@ -23,6 +23,8 @@ export type EntityDraft = {
   connection: string;
   providerModel: string;
   task: ModelTask;
+  /** catalog.schema.spec (feature_spec, phase 17). */
+  featureSpec: string;
   /** Traffic share in percent, as typed. */
   percentage: string;
 };
@@ -43,6 +45,7 @@ export function newEntity(kind: EntityKind = "model_version", patch: Partial<Ent
     connection: "",
     providerModel: "",
     task: "chat",
+    featureSpec: "",
     percentage: "100",
     ...patch,
   };
@@ -64,7 +67,7 @@ export function evenSplit(count: number): number[] {
   return Array.from({ length: count }, (_, i) => (i === 0 ? 100 - share * (count - 1) : share));
 }
 
-export type EntityErrors = Partial<Record<"model" | "version" | "connection" | "providerModel" | "percentage", string>>;
+export type EntityErrors = Partial<Record<"model" | "version" | "connection" | "providerModel" | "featureSpec" | "percentage", string>>;
 export type DraftErrors = { name?: string; traffic?: string; entities: Record<string, EntityErrors> };
 
 export function hasErrors(errors: DraftErrors): boolean {
@@ -83,6 +86,8 @@ export function validate(draft: EndpointDraft, options: { editing?: boolean } = 
     if (entity.kind === "model_version") {
       if (entity.model.trim().split(".").length !== 3) e.model = "Pick a registered model (catalog.schema.model).";
       if (entity.version.trim() === "") e.version = "Pick a version or an alias.";
+    } else if (entity.kind === "feature_spec") {
+      if (entity.featureSpec.trim().split(".").length !== 3) e.featureSpec = "Pick a feature spec (catalog.schema.spec).";
     } else {
       if (entity.connection === "") e.connection = "Pick a provider connection.";
       if (entity.providerModel.trim() === "") e.providerModel = "Name the provider's model, e.g. gpt-4o-mini.";
@@ -111,7 +116,9 @@ export function entityNames(entities: EntityDraft[]): string[] {
     const base =
       e.kind === "model_version"
         ? slug(`${e.model.split(".").at(-1) ?? "model"}-${e.version.replace(/^@/, "")}`)
-        : slug(`${e.connection}-${e.providerModel}`);
+        : e.kind === "feature_spec"
+          ? slug(e.featureSpec.split(".").at(-1) ?? "features")
+          : slug(`${e.connection}-${e.providerModel}`);
     let name = base || "entity";
     for (let n = 2; used.has(name); n += 1) name = `${base}-${n}`;
     used.add(name);
@@ -120,6 +127,7 @@ export function entityNames(entities: EntityDraft[]): string[] {
 }
 
 function toEntity(draft: EntityDraft, name: string): ServedEntity {
+  if (draft.kind === "feature_spec") return { name, entity_name: draft.featureSpec.trim(), entity_type: "feature_spec" };
   if (draft.kind === "external_model") {
     return {
       name,
@@ -147,10 +155,18 @@ export const DEFAULT_GATEWAY: Omit<ServingEndpointConfig, "served_entities" | "t
 export function toConfig(draft: EndpointDraft, base?: ServingEndpointConfig): ServingEndpointConfig {
   const names = entityNames(draft.entities);
   const traffic: TrafficRoute[] = draft.entities.map((e, i) => ({ served_entity: names[i]!, percentage: Number(e.percentage) }));
-  return { ...DEFAULT_GATEWAY, ...gatewayOf(base), served_entities: draft.entities.map((e, i) => toEntity(e, names[i]!)), traffic };
+  const gateway = gatewayOf(base);
+  const kept = gateway.fallback?.filter((name) => names.includes(name));
+  return {
+    ...DEFAULT_GATEWAY,
+    ...gateway,
+    ...(kept ? { fallback: kept } : {}),
+    served_entities: draft.entities.map((e, i) => toEntity(e, names[i]!)),
+    traffic,
+  };
 }
 
-/** The gateway settings part of a config (everything but entities and traffic). */
+/** The gateway settings part of a config (everything but entities and traffic), with fallback and the inference table when set. */
 export function gatewayOf(config: ServingEndpointConfig | undefined): Omit<ServingEndpointConfig, "served_entities" | "traffic"> {
   if (!config) return { ...DEFAULT_GATEWAY };
   return {
@@ -158,6 +174,8 @@ export function gatewayOf(config: ServingEndpointConfig | undefined): Omit<Servi
     usage_tracking: config.usage_tracking ?? true,
     payload_logging: config.payload_logging ?? false,
     guardrails: config.guardrails ?? null,
+    ...(config.fallback ? { fallback: config.fallback } : {}),
+    ...(config.inference_table !== undefined ? { inference_table: config.inference_table } : {}),
   };
 }
 
@@ -170,6 +188,7 @@ export function fromConfig(name: string, config: ServingEndpointConfig): Endpoin
     entities: config.served_entities.map((entity) => {
       const share = single ? 100 : (routes.find((r) => r.served_entity === entity.name)?.percentage ?? 0);
       const external = entity.external_model;
+      if (entity.entity_type === "feature_spec") return newEntity("feature_spec", { featureSpec: entity.entity_name ?? "", percentage: String(share) });
       return newEntity(external ? "external_model" : "model_version", {
         model: external ? "" : (entity.entity_name ?? ""),
         version: external ? "" : (entity.entity_version ?? ""),

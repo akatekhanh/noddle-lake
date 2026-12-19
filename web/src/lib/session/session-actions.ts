@@ -1,6 +1,8 @@
-// Browser side of the dev sign-in routes (src/app/auth/session/route.ts for
-// the account session, src/app/auth/platform-session/route.ts for the
-// platform session).
+// Browser side of the session routes: sign-out of either console (which also
+// ends the session at the identity provider), the account picker's choice,
+// and the static dev-token forms (LAKE_WEB_DEV_SIGN_IN=1 only;
+// src/app/auth/session/route.ts and src/app/auth/platform-session/route.ts).
+// Signing in itself is a plain navigation to /auth/login.
 import { PLATFORM_SIGN_IN_PATH, SIGN_IN_PATH } from "./console-routing";
 
 async function post(path: string, body: unknown): Promise<{ redirect?: unknown }> {
@@ -20,9 +22,9 @@ async function post(path: string, body: unknown): Promise<{ redirect?: unknown }
 export type SignInHints = { workspace?: string; console?: "account"; next: string };
 
 /**
- * Account session; without an account the dev bootstrap account is used.
- * With `hints` (console hosts) the answer names where to go next: a path on
- * this host, or another host's one-time handoff URL.
+ * Dev account session; without an account the dev bootstrap account is
+ * used. With `hints` (console hosts) the answer names where to go next: a
+ * path on this host, or another host's one-time handoff URL.
  */
 export async function startSession(principal: string, account?: string, hints?: SignInHints): Promise<string | undefined> {
   const base = account ? { principal, account } : { principal };
@@ -34,18 +36,25 @@ export async function startPlatformSession(principal: string): Promise<void> {
   await post("/auth/platform-session", { principal });
 }
 
+/** The account picker's choice: where the browser goes next (that account's console). */
+export async function chooseAccount(account: string): Promise<string> {
+  const data = await post("/auth/choose-account", { account });
+  if (typeof data.redirect !== "string") throw new Error("Could not sign in.");
+  return data.redirect;
+}
+
 function reload(path: string) {
   // A full page load drops every cached query of the old identity.
   window.location.assign(path);
 }
 
-/** Clears the account cookie and reloads, which drops every cached query of the old identity. */
+/** Signs out of the account and workspace consoles on this host, and ends the identity-provider session. */
 export async function endSession(): Promise<void> {
   await fetch("/auth/session", { method: "DELETE" });
   reload(SIGN_IN_PATH);
 }
 
-/** Clears the platform cookie only; an account session in the same browser is untouched. */
+/** Signs out of the platform console only; an account session in the same browser is untouched. */
 export async function endPlatformSession(): Promise<void> {
   await fetch("/auth/platform-session", { method: "DELETE" });
   reload(PLATFORM_SIGN_IN_PATH);

@@ -10,6 +10,7 @@ mod account_admins;
 mod accounts;
 mod ai;
 mod ai_fleet;
+mod ai_functions;
 mod ai_rows;
 mod audit;
 mod backfill;
@@ -21,7 +22,9 @@ mod billing_store;
 mod catalogs;
 mod cleanups;
 mod computes;
+mod dashboards;
 mod data_planes;
+mod evaluations;
 mod fleet;
 mod foreign;
 mod grants;
@@ -32,10 +35,12 @@ mod jobs;
 mod logins;
 mod marts;
 mod metastores;
+mod metric_views;
 mod migrate;
 mod objects;
 mod oltp;
 mod oltp_daily;
+mod online_tables;
 mod outbox;
 mod outbox_retry;
 mod platform_fleet;
@@ -46,8 +51,12 @@ mod policies;
 mod purge;
 mod purge_journal;
 mod purge_records;
+mod qa_spaces;
+mod quality;
 mod queue;
+mod search;
 mod secret_tombstones;
+mod sign_in;
 mod system;
 mod system_prices;
 mod system_usage;
@@ -81,8 +90,10 @@ pub use platform_records::PgStaffRecords;
 pub use platform_usage::PgUsageLedger;
 pub use purge::{PgTenantRecords, open_purger};
 pub use purge_journal::PgPurgeJournal;
+pub use quality::PgQualitySchedule;
 pub use queue::PgJobQueue;
 pub use secret_tombstones::PgSecretTombstones;
+pub use sign_in::PgSignInIndex;
 pub use system::PgSystemTables;
 pub use workflow_schedule::PgWorkflowSchedule;
 
@@ -213,6 +224,9 @@ impl CatalogUnitOfWork for PgUnitOfWork {
     fn foreign(&mut self) -> &mut dyn lake_catalog::ports::ForeignRepository {
         self
     }
+    fn metric_views(&mut self) -> &mut dyn lake_catalog::ports::MetricViewRepository {
+        self
+    }
 }
 
 impl UnitOfWork for PgUnitOfWork {
@@ -255,7 +269,28 @@ impl UnitOfWork for PgUnitOfWork {
     fn ai(&mut self) -> &mut dyn crate::ports::AiRepository {
         self
     }
+    fn ai_functions(&mut self) -> &mut dyn crate::ports::AiFunctionRepository {
+        self
+    }
+    fn dashboards(&mut self) -> &mut dyn crate::ports::DashboardRepository {
+        self
+    }
+    fn qa_spaces(&mut self) -> &mut dyn crate::ports::QaSpaceRepository {
+        self
+    }
+    fn quality_monitors(&mut self) -> &mut dyn crate::ports::QualityMonitorRepository {
+        self
+    }
+    fn evaluations(&mut self) -> &mut dyn crate::ports::EvaluationRepository {
+        self
+    }
     fn account_admins(&mut self) -> &mut dyn crate::ports::AccountAdminRepository {
+        self
+    }
+    fn sign_in(&mut self) -> &mut dyn crate::ports::SignInRepository {
+        self
+    }
+    fn search(&mut self) -> &mut dyn crate::ports::SearchRepository {
         self
     }
 }

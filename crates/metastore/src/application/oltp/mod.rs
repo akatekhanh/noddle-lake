@@ -20,6 +20,7 @@ mod acl;
 pub mod claims;
 mod daily;
 mod feeds;
+pub mod online;
 mod synced;
 
 use std::sync::Arc;
@@ -44,6 +45,7 @@ use lake_kernel::domain::{AuthzKind, Principal, RelationTuple, TupleOp};
 
 pub use daily::{MAX_BACKUPS, SetInstanceState};
 pub use feeds::CreateChangeFeed;
+pub use online::{CreateOnlineTable, OnlineTableView};
 pub use synced::CreateSyncedTable;
 
 pub const MAX_OLTP_ITEMS: usize = 1000;

@@ -64,6 +64,7 @@ export function AuditLog({ scope, workspaces }: Props) {
         onOpen={(event) => patch({ event: event.event_id }, "push")}
         filtered={hasActiveFilters(filters)}
         workspaceName={workspaceName}
+        activeId={openId}
       />
       {cursor || next ? (
         <nav aria-label="Audit event pages" className="mt-2 flex items-center justify-end gap-2">

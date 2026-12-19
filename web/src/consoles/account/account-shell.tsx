@@ -1,10 +1,22 @@
 "use client";
 
 import { QueryClientProvider } from "@tanstack/react-query";
+import { Building2, LayoutDashboard, LogOut } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useState, type ReactNode } from "react";
-import { ConsoleFrame, ConsoleSwitcher, EmptyState, ErrorBanner, navItems, PageBody, Skeleton, UserMenu, type SwitchTarget } from "@/components/kit";
+import {
+  ConsoleFrame,
+  ConsoleSwitcher,
+  EmptyState,
+  ErrorBanner,
+  navItems,
+  PageBody,
+  Skeleton,
+  UserMenu,
+  type CommandItem,
+  type SwitchTarget,
+} from "@/components/kit";
 import { NoticeBanner } from "@/features/billing/notice-banner";
 import { BILLING_HREF, isSuspensionError, SuspendedArea, SuspensionBanner, useBillingSuspension } from "@/features/billing/suspension";
 import { makeQueryClient } from "@/lib/api/query-client";
@@ -13,7 +25,12 @@ import { endSession } from "@/lib/session/session-actions";
 import { useSession } from "@/lib/session/session-context";
 import { levelHint } from "../workspace/level-hint";
 import { workspaceRoot } from "../workspace/areas";
+import { ACCOUNT_HINTS } from "../start/area-hints";
+import { ConsoleStart } from "../start/console-start";
 import { ACCOUNT_AREAS, ACCOUNT_ROOT } from "./areas";
+
+/** The account console's landing page (its root redirects here); the start band shows above it. */
+const LANDING = `${ACCOUNT_ROOT}/workspaces`;
 
 /**
  * The account console: ACCOUNT_ADMIN only (business-spec admin_scopes).
@@ -36,9 +53,10 @@ function AccountGate({ children }: { children: ReactNode }) {
   const admin = useIsAccountAdmin();
   const suspension = useBillingSuspension(admin.data === true);
   const pathname = usePathname() ?? "";
-  const footer = (collapsed: boolean) => <AccountFooter collapsed={collapsed} />;
+  const chrome = useAccountChrome();
   const reason = suspension.reason;
   const areas = reason ? ACCOUNT_AREAS.filter((a) => a.id === "billing") : ACCOUNT_AREAS;
+  const items = navItems(areas, ACCOUNT_ROOT);
   let body: ReactNode;
   if (admin.data && suspension.pending) body = <PageBody><Skeleton className="h-8 w-64" /></PageBody>;
   else if (admin.data && reason)
@@ -53,6 +71,7 @@ function AccountGate({ children }: { children: ReactNode }) {
     body = (
       <>
         <NoticeBanner />
+        {pathname === LANDING ? <ConsoleStart items={items} hints={ACCOUNT_HINTS} skip={["workspaces"]} /> : null}
         {children}
       </>
     );
@@ -75,13 +94,22 @@ function AccountGate({ children }: { children: ReactNode }) {
       </PageBody>
     );
   return (
-    <ConsoleFrame consoleName="Account console" items={navItems(areas, ACCOUNT_ROOT)} footer={footer}>
+    <ConsoleFrame
+      consoleName="Account console"
+      items={items}
+      switcher={chrome.switcher}
+      user={chrome.user}
+      commands={chrome.commands}
+      recentScope={chrome.recentScope}
+      homeHref={ACCOUNT_ROOT}
+    >
       {body}
     </ConsoleFrame>
   );
 }
 
-function AccountFooter({ collapsed }: { collapsed: boolean }) {
+/** Top-bar chrome: console switcher (account console + the caller's workspaces), user menu, palette entries. */
+function useAccountChrome() {
   const { principal, account } = useSession();
   const me = useCurrentPrincipal();
   const targets: SwitchTarget[] = [
@@ -95,10 +123,16 @@ function AccountFooter({ collapsed }: { collapsed: boolean }) {
       group: "Your workspaces",
     })),
   ];
-  return (
-    <>
-      <ConsoleSwitcher caption="Console" current="Account" targets={targets} collapsed={collapsed} />
-      <UserMenu principal={principal} context={account ? `Account ${account}` : undefined} collapsed={collapsed} onSignOut={() => void endSession()} />
-    </>
-  );
+  const commands: CommandItem[] = [
+    ...targets
+      .filter((t) => !t.current)
+      .map((t) => ({ id: `switch:${t.id}`, label: `Workspace ${t.label}`, group: "Switch to", href: t.href, hint: t.hint, icon: Building2 })),
+    { id: "session:sign-out", label: "Sign out", group: "Actions", icon: LogOut, onSelect: () => void endSession() },
+  ];
+  return {
+    switcher: <ConsoleSwitcher variant="topbar" icon={LayoutDashboard} caption="Console" current="Account" targets={targets} />,
+    user: <UserMenu variant="topbar" principal={principal} context={account ? `Account ${account}` : undefined} onSignOut={() => void endSession()} />,
+    commands,
+    recentScope: `account.${account ?? "-"}.${principal}`,
+  };
 }

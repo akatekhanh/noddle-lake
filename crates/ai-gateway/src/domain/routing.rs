@@ -25,6 +25,26 @@ pub fn pick(config: &ServingConfig, roll: u8) -> Option<&ServedEntity> {
     None
 }
 
+/// The entities to try, in order: the one the roll picks, then the
+/// endpoint's fallback list (each once).
+pub fn candidates(config: &ServingConfig, roll: u8) -> Vec<&ServedEntity> {
+    let mut out: Vec<&ServedEntity> = pick(config, roll).into_iter().collect();
+    for name in &config.fallback {
+        if out.iter().any(|e| &e.name == name) {
+            continue;
+        }
+        if let Some(e) = config.served_entities.iter().find(|e| &e.name == name) {
+            out.push(e);
+        }
+    }
+    out
+}
+
+/// Whether a provider status lets the next candidate try (429 or 5xx).
+pub fn falls_back(status: u16) -> bool {
+    status == 429 || status >= 500
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -32,6 +52,8 @@ mod tests {
 
     fn config(split: &[(&str, u8)]) -> ServingConfig {
         let entity = |n: &str| ServedEntity {
+            agent: None,
+            entity_type: None,
             name: n.into(),
             entity_name: Some("c".into()),
             external_model: None,
@@ -49,6 +71,7 @@ mod tests {
             usage_tracking: true,
             payload_logging: false,
             guardrails: None,
+            fallback: vec![],
         }
     }
 
@@ -73,5 +96,21 @@ mod tests {
         assert!(pick(&one, 5).is_none(), "two entities need a split");
         one.served_entities.truncate(1);
         assert_eq!(pick(&one, 5).unwrap().name, "a");
+    }
+
+    // covers("AC-AI13-02")
+    #[test]
+    fn the_fallback_list_follows_the_pick_without_repeats() {
+        let mut c = config(&[("a", 30), ("b", 70)]);
+        c.fallback = vec!["a".into(), "b".into(), "z".into()];
+        let names = |roll| -> Vec<String> {
+            candidates(&c, roll)
+                .iter()
+                .map(|e| e.name.clone())
+                .collect()
+        };
+        assert_eq!(names(10), ["a", "b"]);
+        assert_eq!(names(50), ["b", "a"]);
+        assert!(falls_back(429) && falls_back(503) && !falls_back(400) && !falls_back(200));
     }
 }

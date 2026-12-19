@@ -115,8 +115,8 @@ impl PgOutboxRelay {
     /// One background attempt for `account`, with its backoff.
     async fn retry(&self, account: Uuid) {
         let failure = match self.drain_account(account).await {
-            Ok(None) => return self.retries.succeeded(account),
-            Ok(Some(e)) => e,
+            Ok((_, None)) => return self.retries.succeeded(account),
+            Ok((_, Some(e))) => e,
             Err(e) => anyhow::anyhow!("{e}"),
         };
         let (failures, wait) = self.retries.failed(account, Instant::now());
@@ -179,8 +179,12 @@ impl PgOutboxRelay {
         Ok(tx)
     }
 
-    /// Apply what is pending; the error that stopped the flush, if any.
-    async fn drain_account(&self, account_id: Uuid) -> AppResult<Option<anyhow::Error>> {
+    /// Apply what is pending: the operations applied, and the error that
+    /// stopped the flush, if any.
+    async fn drain_account(
+        &self,
+        account_id: Uuid,
+    ) -> AppResult<(Vec<TupleOp>, Option<anyhow::Error>)> {
         let mut tx = self.locked_tx(account_id).await?;
         let entries: Vec<Entry> = sqlx::query_as(
             "SELECT id, batch_id, op, fga_user, relation, object FROM fga_outbox WHERE applied_at IS NULL ORDER BY id",
@@ -191,7 +195,7 @@ impl PgOutboxRelay {
         let drained = self.drain(account_id, &entries).await;
         mark(&mut tx, &drained).await?;
         tx.commit().await.map_err(db_err)?;
-        Ok(drained.failure)
+        Ok((drained.ops, drained.failure))
     }
 }
 
@@ -232,6 +236,8 @@ fn ops_of(batch: &[Entry]) -> Vec<TupleOp> {
 #[derive(Default)]
 struct Drained {
     applied: Vec<i64>,
+    /// The net operations of the applied batches.
+    ops: Vec<TupleOp>,
     /// Entry ids of refused batches, with the store's reason.
     dead: Vec<(Vec<i64>, String)>,
     /// The error that stopped the flush (retried later).
@@ -246,6 +252,8 @@ impl PgOutboxRelay {
             let (writes, deletes) = net_effect(&ops_of(batch));
             let Err(e) = self.writer.apply(account_id, &writes, &deletes).await else {
                 out.applied.extend(ids);
+                out.ops.extend(writes.into_iter().map(TupleOp::Write));
+                out.ops.extend(deletes.into_iter().map(TupleOp::Delete));
                 continue;
             };
             let Some(rejected) = e.downcast_ref::<TuplesRejected>() else {
@@ -291,12 +299,12 @@ async fn mark(
 
 #[async_trait]
 impl OutboxRelay for PgOutboxRelay {
-    async fn flush(&self, account_id: Uuid) -> AppResult<()> {
+    async fn flush(&self, account_id: Uuid) -> AppResult<Vec<TupleOp>> {
         match self.drain_account(account_id).await? {
-            Some(e) => Err(e.context("applying outbox tuples").into()),
-            None => {
+            (_, Some(e)) => Err(e.context("applying outbox tuples").into()),
+            (ops, None) => {
                 self.retries.succeeded(account_id);
-                Ok(())
+                Ok(ops)
             }
         }
     }

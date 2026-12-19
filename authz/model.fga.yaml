@@ -794,6 +794,104 @@ tests:
         object: serving_endpoint:e2
         assertions: { can_manage: false, can_query: false, can_view: false }
 
+  - name: dashboard ladder CAN_VIEW < CAN_RUN < CAN_EDIT < CAN_MANAGE, owner and workspace admins manage, own workspace only (workspace_objects dashboard)
+    tuples:
+      - { user: workspace:wdash, relation: workspace, object: dashboard:d }
+      - { user: user:downer, relation: owner, object: dashboard:d }
+      - { user: user:dmanage, relation: g_can_manage, object: dashboard:d }
+      - { user: user:dedit, relation: g_can_edit, object: dashboard:d }
+      - { user: user:drun, relation: g_can_run, object: dashboard:d }
+      - { user: group:dviewers#member, relation: g_can_view, object: dashboard:d }
+      - { user: user:dviewer, relation: member, object: group:dviewers }
+      - { user: user:dadmin, relation: admin, object: workspace:wdash }
+      - { user: user:downer, relation: member, object: workspace:wdash }
+      - { user: user:dmanage, relation: member, object: workspace:wdash }
+      - { user: user:dedit, relation: member, object: workspace:wdash }
+      - { user: user:drun, relation: member, object: workspace:wdash }
+      - { user: user:dviewer, relation: member, object: workspace:wdash }
+      - { user: user:dplain, relation: member, object: workspace:wdash }
+      - { user: user:downer, relation: caller, object: workspace:wdash }
+      - { user: user:dmanage, relation: caller, object: workspace:wdash }
+      - { user: user:dedit, relation: caller, object: workspace:wdash }
+      - { user: user:drun, relation: caller, object: workspace:wdash }
+      - { user: user:dviewer, relation: caller, object: workspace:wdash }
+      - { user: user:dadmin, relation: caller, object: workspace:wdash }
+      - { user: user:dplain, relation: caller, object: workspace:wdash }
+      # A dashboard of another workspace: owning it is not enough from wdash.
+      - { user: workspace:wother, relation: workspace, object: dashboard:d2 }
+      - { user: user:downer, relation: owner, object: dashboard:d2 }
+    check:
+      - user: user:downer
+        object: dashboard:d
+        assertions: { can_manage: true, can_edit: true, can_run: true, can_view: true }
+      - user: user:dmanage
+        object: dashboard:d
+        assertions: { can_manage: true, can_edit: true, can_run: true, can_view: true }
+      - user: user:dedit
+        object: dashboard:d
+        assertions: { can_manage: false, can_edit: true, can_run: true, can_view: true }
+      - user: user:drun
+        object: dashboard:d
+        assertions: { can_manage: false, can_edit: false, can_run: true, can_view: true }
+      - user: user:dviewer
+        object: dashboard:d
+        assertions: { can_manage: false, can_edit: false, can_run: false, can_view: true }
+      - user: user:dadmin
+        object: dashboard:d
+        assertions: { can_manage: true, can_view: true }
+      - user: user:dplain
+        object: dashboard:d
+        assertions: { can_manage: false, can_edit: false, can_run: false, can_view: false }
+      - user: user:downer
+        object: dashboard:d2
+        assertions: { can_manage: false, can_view: false }
+
+  - name: qa space ladder CAN_VIEW < CAN_RUN < CAN_EDIT < CAN_MANAGE, owner and workspace admins manage, own workspace only (workspace_objects qa_space)
+    tuples:
+      - { user: workspace:wqa, relation: workspace, object: qa_space:q }
+      - { user: user:qowner, relation: owner, object: qa_space:q }
+      - { user: user:qedit, relation: g_can_edit, object: qa_space:q }
+      - { user: user:qrun, relation: g_can_run, object: qa_space:q }
+      - { user: group:qviewers#member, relation: g_can_view, object: qa_space:q }
+      - { user: user:qviewer, relation: member, object: group:qviewers }
+      - { user: user:qadmin, relation: admin, object: workspace:wqa }
+      - { user: user:qowner, relation: member, object: workspace:wqa }
+      - { user: user:qedit, relation: member, object: workspace:wqa }
+      - { user: user:qrun, relation: member, object: workspace:wqa }
+      - { user: user:qviewer, relation: member, object: workspace:wqa }
+      - { user: user:qplain, relation: member, object: workspace:wqa }
+      - { user: user:qowner, relation: caller, object: workspace:wqa }
+      - { user: user:qedit, relation: caller, object: workspace:wqa }
+      - { user: user:qrun, relation: caller, object: workspace:wqa }
+      - { user: user:qviewer, relation: caller, object: workspace:wqa }
+      - { user: user:qadmin, relation: caller, object: workspace:wqa }
+      - { user: user:qplain, relation: caller, object: workspace:wqa }
+      # A space of another workspace: owning it is not enough from wqa.
+      - { user: workspace:wother, relation: workspace, object: qa_space:q2 }
+      - { user: user:qowner, relation: owner, object: qa_space:q2 }
+    check:
+      - user: user:qowner
+        object: qa_space:q
+        assertions: { can_manage: true, can_edit: true, can_run: true, can_view: true }
+      - user: user:qedit
+        object: qa_space:q
+        assertions: { can_manage: false, can_edit: true, can_run: true, can_view: true }
+      - user: user:qrun
+        object: qa_space:q
+        assertions: { can_manage: false, can_edit: false, can_run: true, can_view: true }
+      - user: user:qviewer
+        object: qa_space:q
+        assertions: { can_manage: false, can_edit: false, can_run: false, can_view: true }
+      - user: user:qadmin
+        object: qa_space:q
+        assertions: { can_manage: true, can_run: true, can_view: true }
+      - user: user:qplain
+        object: qa_space:q
+        assertions: { can_manage: false, can_edit: false, can_run: false, can_view: false }
+      - user: user:qowner
+        object: qa_space:q2
+        assertions: { can_manage: false, can_view: false }
+
   - name: vector search endpoint ladder CAN_USE < CAN_MANAGE, creator and workspace admins manage (workspace_objects vector_search_endpoint)
     tuples:
       - { user: workspace:wai, relation: workspace, object: vector_search_endpoint:v }

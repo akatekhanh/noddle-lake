@@ -1,4 +1,4 @@
-import { screen, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import { db, seedCatalog, seedSchema } from "@/test/msw/fake-db";
 import { seedModel, seedVolume, ucObjects } from "@/test/msw/fake-uc-objects";
 import { currentUrl } from "@/test/navigation-mock";
@@ -7,6 +7,12 @@ import { SchemaDetail } from "../schema/schema-detail";
 import { FunctionDetail } from "./function-detail";
 import { ModelDetail } from "./model-detail";
 import { VolumeDetail } from "./volume-detail";
+
+/** A gated create button, once the schema's effective permissions have enabled it. */
+async function enabledButton(name: string) {
+  await waitFor(() => expect(screen.getByRole("button", { name })).toBeEnabled());
+  return screen.getByRole("button", { name });
+}
 
 beforeEach(() => {
   seedCatalog("sales", "ann");
@@ -17,7 +23,7 @@ describe("Catalog explorer > volumes", () => {
   it("creates a managed volume from the schema's Volumes tab and opens it", async () => {
     const { user } = renderWithProviders(<SchemaDetail catalog="sales" schema="raw" />, { url: "/w/default/catalog/sales/raw?tab=volumes" });
     expect(await screen.findByText("No volumes you can see")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Create volume" }));
+    await user.click(await enabledButton("Create volume"));
     const dialog = screen.getByRole("dialog", { name: "Create volume" });
     await user.type(within(dialog).getByLabelText("Name"), "landing");
     await user.click(within(dialog).getByRole("button", { name: "Create" }));
@@ -31,7 +37,7 @@ describe("Catalog explorer > volumes", () => {
 
   it("requires a storage location for an external volume", async () => {
     const { user } = renderWithProviders(<SchemaDetail catalog="sales" schema="raw" />, { url: "/w/default/catalog/sales/raw?tab=volumes" });
-    await user.click(await screen.findByRole("button", { name: "Create volume" }));
+    await user.click(await enabledButton("Create volume"));
     const dialog = screen.getByRole("dialog", { name: "Create volume" });
     await user.type(within(dialog).getByLabelText("Name"), "partner_drop");
     await user.click(within(dialog).getByRole("combobox", { name: "Type" }));
@@ -65,10 +71,57 @@ describe("Catalog explorer > volumes", () => {
   });
 });
 
+describe("Catalog explorer > object access cues", () => {
+  it("shows the owner's access on a volume and keeps Delete enabled", async () => {
+    seedVolume("sales", "raw", "landing");
+    renderWithProviders(<VolumeDetail catalog="sales" schema="raw" volume="landing" />, { url: "/w/default/catalog/sales/raw/landing?type=volume" });
+    const chips = await screen.findByLabelText("Your access");
+    expect(await within(chips).findByText("READ VOLUME")).toBeInTheDocument();
+    expect(within(chips).getByText("owner")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Delete" })).toBeEnabled());
+  });
+
+  it("shows a function seen through a schema grant as EXECUTE only, Delete disabled with the reason", async () => {
+    seedCatalog("ops", "bob");
+    seedSchema("ops", "ml", "bob");
+    ucObjects.current.functions.push({
+      name: "score",
+      full_name: "ops.ml.score",
+      catalog_name: "ops",
+      schema_name: "ml",
+      owner: "bob",
+      comment: null,
+      created_at: 1,
+      created_by: "bob",
+      updated_at: null,
+      input_params: [],
+      data_type: "DOUBLE",
+      routine_body: "SQL",
+      routine_definition: "1",
+    });
+    db.current.grants["schema:ops.ml"] = [{ principal: "ann", privileges: ["EXECUTE", "USE SCHEMA"] }];
+    renderWithProviders(<FunctionDetail catalog="ops" schema="ml" fn="score" />, { url: "/w/default/catalog/ops/ml/score?type=function" });
+    const chips = await screen.findByLabelText("Your access");
+    expect(await within(chips).findByText("EXECUTE")).toBeInTheDocument();
+    expect(await screen.findByText(/Needs MANAGE on function ops\.ml\.score\./)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Delete" })).toBeDisabled();
+  });
+});
+
+describe("Catalog explorer > create cues", () => {
+  it("shows Create volume disabled with the missing privilege to a caller without it", async () => {
+    seedSchema("sales", "ext", "bob");
+    renderWithProviders(<SchemaDetail catalog="sales" schema="ext" />, { url: "/w/default/catalog/sales/ext?tab=volumes" });
+    const button = await screen.findByRole("button", { name: "Create volume" });
+    expect(await screen.findByText(/Needs USE SCHEMA and CREATE VOLUME on schema sales\.ext/)).toBeInTheDocument();
+    expect(button).toBeDisabled();
+  });
+});
+
 describe("Catalog explorer > functions", () => {
   it("creates a SQL function with parsed parameters and shows its signature", async () => {
     const { user } = renderWithProviders(<SchemaDetail catalog="sales" schema="raw" />, { url: "/w/default/catalog/sales/raw?tab=functions" });
-    await user.click(await screen.findByRole("button", { name: "Create function" }));
+    await user.click(await enabledButton("Create function"));
     const dialog = screen.getByRole("dialog", { name: "Create function" });
     await user.type(within(dialog).getByLabelText("Name"), "mask_email");
     await user.type(within(dialog).getByLabelText("Parameters"), "email string");
@@ -86,7 +139,7 @@ describe("Catalog explorer > functions", () => {
 describe("Catalog explorer > models", () => {
   it("creates a model from the Models tab", async () => {
     const { user } = renderWithProviders(<SchemaDetail catalog="sales" schema="raw" />, { url: "/w/default/catalog/sales/raw?tab=models" });
-    await user.click(await screen.findByRole("button", { name: "Create model" }));
+    await user.click(await enabledButton("Create model"));
     const dialog = screen.getByRole("dialog", { name: "Create model" });
     await user.type(within(dialog).getByLabelText("Name"), "churn");
     await user.click(within(dialog).getByRole("button", { name: "Create" }));
@@ -103,7 +156,7 @@ describe("Catalog explorer > models", () => {
     expect(await within(table).findByText("Failed registration")).toBeInTheDocument();
     expect(within(table).getByText("@champion")).toBeInTheDocument();
 
-    await user.click(await screen.findByRole("button", { name: "New version" }));
+    await user.click(await enabledButton("New version"));
     const create = screen.getByRole("dialog", { name: "New version" });
     await user.type(within(create).getByLabelText("Source"), "s3://lake/models/churn/v3");
     await user.click(within(create).getByRole("button", { name: "Register" }));
@@ -124,6 +177,22 @@ describe("Catalog explorer > models", () => {
     expect(await screen.findByText("Alias @champion removed from sales.raw.churn.")).toBeInTheDocument();
     expect(ucObjects.current.models[0]!.aliases).toEqual([]);
     expect(await screen.findByText(/No aliases yet/)).toBeInTheDocument();
+  });
+
+  it("shows the caller's access and gates version, alias and delete actions with the reason (G1)", async () => {
+    seedCatalog("ops", "bob");
+    seedSchema("ops", "ml", "bob");
+    seedModel("ops", "ml", "churn", [{}], { owner: "bob", aliases: [{ alias_name: "champion", version_num: 1 }] });
+    db.current.grants["registered_model:ops.ml.churn"] = [{ principal: "ann", privileges: ["EXECUTE"] }];
+    renderWithProviders(<ModelDetail catalog="ops" schema="ml" model="churn" />, { url: "/w/default/catalog/ops/ml/churn?type=model" });
+    const chips = await screen.findByLabelText("Your access");
+    expect(await within(chips).findByText("EXECUTE")).toBeInTheDocument();
+    expect(within(chips).queryByText("MANAGE")).not.toBeInTheDocument();
+    expect(await screen.findByText(/Needs CREATE MODEL VERSION on model ops\.ml\.churn/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "New version" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Move @champion" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Delete" })).toBeDisabled();
+    expect(screen.getAllByText(/Needs MANAGE on model ops\.ml\.churn\. Ask its owner bob or a catalog admin\./).length).toBeGreaterThan(0);
   });
 
   it("offers CREATE MODEL VERSION and EXECUTE on a model's Permissions tab", async () => {

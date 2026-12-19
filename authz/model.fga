@@ -416,6 +416,40 @@ type vector_search_endpoint
     define can_manage: (g_can_manage or owner or can_workspace_admin from workspace) and acting from workspace
     define can_use: (g_can_use and acting from workspace) or can_manage
 
+# workspace_objects.dashboard (phase 15): CAN_VIEW < CAN_RUN < CAN_EDIT <
+# CAN_MANAGE < IS_OWNER, every level only from the dashboard's own workspace.
+# The creator owns it; WORKSPACE_ADMINs manage it. No level reads data: the
+# dataset queries run as the viewer on the warehouse.
+type dashboard
+  relations
+    define workspace: [workspace]
+    define owner: [user]
+    define g_can_manage: [user, group#member]
+    define g_can_edit: [user, group#member]
+    define g_can_run: [user, group#member]
+    define g_can_view: [user, group#member]
+    define can_manage: (g_can_manage or owner or can_workspace_admin from workspace) and acting from workspace
+    define can_edit: (g_can_edit and acting from workspace) or can_manage
+    define can_run: (g_can_run and acting from workspace) or can_edit
+    define can_view: (g_can_view and acting from workspace) or can_run
+
+# workspace_objects.qa_space (phase 16): the dashboard ladder - CAN_VIEW <
+# CAN_RUN < CAN_EDIT < CAN_MANAGE < IS_OWNER, every level only from the
+# space's own workspace. The creator owns it; WORKSPACE_ADMINs manage it.
+# No level reads data: answers run as the asker on the warehouse.
+type qa_space
+  relations
+    define workspace: [workspace]
+    define owner: [user]
+    define g_can_manage: [user, group#member]
+    define g_can_edit: [user, group#member]
+    define g_can_run: [user, group#member]
+    define g_can_view: [user, group#member]
+    define can_manage: (g_can_manage or owner or can_workspace_admin from workspace) and acting from workspace
+    define can_edit: (g_can_edit and acting from workspace) or can_manage
+    define can_run: (g_can_run and acting from workspace) or can_edit
+    define can_view: (g_can_view and acting from workspace) or can_run
+
 # admin_scopes.service_principal (identity_objects.roles): not a ladder.
 # Account admins manage every service principal of their account.
 type service_principal

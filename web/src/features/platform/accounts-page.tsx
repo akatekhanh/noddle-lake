@@ -3,8 +3,9 @@
 import { Building, Plus } from "lucide-react";
 import { useState } from "react";
 import { Button, Card, PageBody, PageHeader, Select, Toolbar, type SelectOption } from "@/components/kit";
+import { FilterTiles, useListShortcuts } from "@/components/patterns";
 import { DEPLOYMENT_MODES, MODE_LABEL } from "@/features/tenancy/labels";
-import { includesText } from "@/lib/format";
+import { countBy, includesText } from "@/lib/format";
 import type { AccountStatus, DeploymentMode } from "@/lib/api/types";
 import { useUrlState } from "@/lib/url-state";
 import { AccountSlideOver } from "./account-slide-over";
@@ -43,6 +44,10 @@ export function AccountsPage() {
   const filter = get("q") ?? "";
   const accounts = useAccounts(status);
   const [creating, setCreating] = useState(false);
+  useListShortcuts({ onNew: () => setCreating(true) });
+  // Tiles count every account (the unfiltered list, cached); a tile sets the server-side status filter.
+  const everyone = useAccounts(null);
+  const byStatus = everyone.data ? countBy(everyone.data, (a) => a.status) : undefined;
   const rows = accounts.data?.filter(
     (a) => (mode === null || a.deployment_mode === mode) && (includesText(a.name, filter) || includesText(a.display_name ?? "", filter)),
   );
@@ -54,10 +59,24 @@ export function AccountsPage() {
         icon={Building}
         description="Every tenant on the platform, as a record. Creating an account provisions its metastore, default workspace and system catalog, and makes its first admin; from then on the account's own admins run it."
         actions={
-          <Button variant="primary" icon={Plus} onClick={() => setCreating(true)}>
+          <Button variant="primary" icon={Plus} onClick={() => setCreating(true)} aria-keyshortcuts="n">
             Create account
           </Button>
         }
+      />
+      <FilterTiles<AccountStatus>
+        aria-label="Accounts by status"
+        value={status}
+        onChange={(next) => patch({ status: next, page: null })}
+        tiles={[
+          { value: null, label: "Accounts", count: everyone.data?.length, hint: everyone.data ? `${everyone.data.reduce((n, a) => n + a.workspace_count, 0)} workspaces` : undefined },
+          ...STATUSES.filter((s) => s !== "deleted").map((s) => ({
+            value: s,
+            label: STATUS_OPTIONS.find((o) => o.value === s)!.label,
+            count: byStatus ? (byStatus[s] ?? 0) : undefined,
+            alert: s === "suspended",
+          })),
+        ]}
       />
       <Toolbar search={{ value: filter, onChange: (value) => patch({ q: value, page: null }), placeholder: "Filter accounts" }}>
         <div className="w-36">
@@ -74,6 +93,7 @@ export function AccountsPage() {
           onRetry={() => void accounts.refetch()}
           onOpen={(account) => patch({ drawer: account.id }, "push")}
           filtered={filter !== "" || status !== null || mode !== null}
+          activeId={get("drawer")}
         />
       </Card>
       <CreateAccountDialog open={creating} onOpenChange={setCreating} />

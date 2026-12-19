@@ -84,11 +84,12 @@ describe("DeleteCatalogDialog", () => {
     expect(screen.queryByRole("button", { name: "Delete catalog" })).not.toBeInTheDocument();
   });
 
-  it("is not offered without MANAGE", async () => {
+  it("is disabled without MANAGE, naming the privilege and the owner to ask", async () => {
     seedCatalog("hr", "carl");
     const { client } = renderWithProviders(<CatalogDetail catalog="hr" />, { url: "/w/default/catalog/hr" });
     await effectiveLoaded(client, "hr");
     expect((await screen.findAllByText("carl")).length).toBeGreaterThan(0);
-    expect(screen.queryByRole("button", { name: "Delete catalog" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Delete catalog" })).toBeDisabled();
+    expect(screen.getByText("Needs MANAGE on catalog hr. Ask its owner carl or a metastore admin.")).toBeInTheDocument();
   });
 });

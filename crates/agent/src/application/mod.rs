@@ -1,7 +1,9 @@
 //! Use cases of the agent: decide what to claim (`dispatcher`) and run a
 //! claimed job to an outcome (`executor`). Talks only to ports.
 
+mod ai_sql;
 pub mod dispatcher;
+mod evaluation;
 pub mod executor;
 mod gateway_log;
 mod oltp;
@@ -12,6 +14,8 @@ mod query_log;
 mod stream_ingest;
 mod vector_sync;
 
+#[cfg(test)]
+mod ai_tests;
 #[cfg(test)]
 mod oltp_tests;
 #[cfg(test)]
